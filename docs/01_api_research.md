@@ -1,0 +1,146 @@
+# Исследование Ozon API для сборщика статистики (FBO)
+
+Источник: официальные спецификации с docs.ozon.ru, скачанные **4 декабря 2026**:
+- Seller API: `https://docs.ozon.ru/api/seller/swagger.json` (500 методов), снимок в `docs/api_specs/seller_swagger_2026-12-04.json.gz`
+- Performance API: `https://docs.ozon.ru/api/performance/swagger.json` (47 методов), снимок в `docs/api_specs/performance_swagger_2026-12-04.json.gz`
+
+Всё ниже взято из этих файлов, не по памяти. Где документация чего-то не говорит, так и написано.
+
+Условные обозначения:
+- **И**: история, данные за период;
+- **С**: снимок, только текущее состояние;
+- **Подписка**: Premium, Premium Plus (P+), Premium Pro (PPro), «Управление отзывами» (УО).
+
+## Общие лимиты
+
+| API | Лимит |
+|---|---|
+| Seller API | Если у метода не указан свой лимит: **50 запросов/сек на Client-Id** суммарно на все методы. На 429 приходит заголовок `Retry-After`, а в ответах есть `Ratelimit-Remaining`. |
+| Seller API | **Ключ действует 3 месяца**, дату окончания отдаёт `/v1/roles` (`expires_at`). Сборщик будет предупреждать об этом заранее. |
+| Performance API | OAuth `POST /api/client/token` (client_credentials), токен живёт 1800 с. Не больше 100 000 запросов в сутки. Выгрузки статистики: не больше 62 дней в одной выгрузке, не больше 10 кампаний в отчёте, 1 одновременная выгрузка на аккаунт (5 на организацию), не больше 2000 выгрузок в сутки и не больше «активные кампании × 240». |
+
+## Методы Seller API
+
+### Товары и справочники
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v3/product/list` | все product_id и offer_id, фильтр по видимости и архиву | С | до 1000 за запрос; `total` отключат 7.12.2026, переходим на `total_items` | — |
+| `POST /v3/product/info/list` | карточка: sku, name, barcodes, category, created_at, price, old_price, min_price, statuses, stocks, promotions, price_indexes, is_super, model_info | С | до 1000 id | — |
+| `POST /v4/product/info/attributes` | характеристики, бренд, модель | С | — | — |
+| `POST /v1/product/rating-by-sku` | **контент-рейтинг** карточки (это не звёзды покупателей) | С | — | — |
+| `POST /v1/product/related-sku/get` | связанные SKU (FBO, FBS, уценка) | С | — | — |
+| `POST /v1/description-category/tree` | дерево категорий | С | — | — |
+| `POST /v1/warehouse/ozon/list`, `POST /v1/cluster/list`, `POST /v2/cluster/list` | склады Ozon, кластеры, макролокальные кластеры | С | — | — |
+| `POST /v1/seller/info` | данные кабинета | С | — | — |
+| `POST /v1/roles` | роли и методы ключа, `expires_at` | С | — | — |
+
+### Цены и индекс цен
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v5/product/info/prices` | price (предельная цена без акций), old_price (зачёркнутая), min_price, **marketing_seller_price** (цена с акциями продавца, без скидки Ozon), net_price, auto_action_enabled, auto_add_to_ozon_actions_list_enabled, акции продавца, `ozon_actions_exist`, комиссии FBO (% и логистика), эквайринг, **price_indexes**: итоговый color_index и для Ozon, внешних площадок и своих площадок отдельно: min_price конкурента, индекс и цвет | С | курсор, до 1000; история цен есть **только в ЛК** (так сказано в документации) | — |
+| `POST /v1/product/prices/details` | **customer_price** (цена, которую видит покупатель), **discount_percent** (скидка за счёт Ozon), индексы со ссылками на конкурентов, индекс WB | С | — | **PPro** |
+| `POST /v1/pricing-strategy/product/info`, `/competitors/list` | цена конкурента для товаров в вашей стратегии ценообразования | С | — | — (нужна стратегия) |
+| `POST /v1/product/info/discounted` | уценённые FBO-товары и их основной SKU | С | — | — |
+
+> **Важно:** в v5 больше нет `marketing_price` (цены покупателя). Цену покупателя на текущий момент отдаёт только `/v1/product/prices/details`, а он требует Premium Pro. Без него фактическую цену покупателя можно брать по каждой продаже из начислений (`sale_price`), см. раздел «Финансы».
+
+### Акции
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `GET /v1/actions` | акции Ozon: тип, даты, is_participating, кол-во товаров, discount_type/value, даты автодобавления, freeze_date | С | — | — |
+| `POST /v2/actions/products` | товары в акции: action_price, max_action_price, add_mode (SELLER/AUTO), action_price_before_auto_add, marketplace_seller_price, min_seller_price, буст, website_prices | С | пагинация last_id. v1 помечен deprecated | — |
+| `POST /v2/actions/candidates` | кандидаты в акцию | С | — | — |
+| `POST /v2/actions/auto-add/products/list`, `/candidates` | товары в автодобавлении | С | — | — |
+| `POST /v1/seller-actions/list`, `/products/list` | акции продавца и их товары | С | — | — |
+| `POST /v2/actions/discounts-task/list` | заявки покупателей на скидку | И (по статусам) | beta | — |
+
+### Заказы FBO
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v3/posting/fbo/list` | отправления: status, substatus, created_at, in_process_at, cancellation (причина, инициатор, тип), склад, способ оплаты, is_premium покупателя; `financial_data`: **cluster_from/cluster_to**, по товару price (цена с акциями, кроме акций за счёт Ozon), old_price, payout, commission, total_discount_value/percent, **список акций** | И | период в одном запросе не больше 1 года (иначе `PERIOD_IS_TOO_LONG`), курсор; общая глубина не указана, можно идти назад по годам | — |
+| `POST /v2/posting/fbo/get` | одно отправление подробно | И | — | — |
+| `POST /v1/report/postings/create` → `/v1/report/info` | асинхронный CSV-отчёт по отправлениям (как в ЛК) | И | — | — |
+| `/v2/posting/fbo/list` | — | — | **deprecated**, используем v3 | — |
+
+### Финансы
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v1/finance/accrual/by-day` | **все начисления за день**. По каждому товару в отправлении: **sale_price (цена покупателя)**, seller_price, sale_amount, sale_commission (комиссия по прайсу), commission (итог), **bonus (баллы за скидки)**, **coinvestment (партнёрские программы)**, доставка по услугам; также начисления без привязки к товару (реклама, хранение и т.п.) | И | **с 01.01.2022**, 1 день на запрос, last_id живёт 15 мин, данные за свежие даты ещё меняются | beta |
+| `POST /v1/finance/accrual/postings` | начисления по номерам отправлений | И | — | beta |
+| `POST /v1/finance/accrual/types` | справочник типов начислений | С | — | beta |
+| `POST /v1/report/finance/realization/list` → `/number/create` или `/number/posting/create` → `/v1/report/info` | месячный отчёт о реализации (позаказный тоже). Строки: seller_price_per_instance, bonus, standard_fee, bank_coinvestment (зелёные цены), stars, pick_up_point_coinvestment | И | с сентября 2023, выходит до 5-го числа следующего месяца | beta |
+| `POST /v1/finance/realization/by-day` | реализация за день | И | не больше 32 дней назад | **P+ / PPro** |
+| `POST /v1/finance/balance` | баланс (замена cash-flow) | И | — | — |
+| `POST /v1/finance/compensation`, `/decompensation` | компенсации | И | — | — |
+| `/v3/finance/transaction/list`, `/totals` | — | — | **отключены с 8.09.2026**, замена: accrual/* | — |
+| `/v2/finance/realization`, `/v1/finance/realization/posting` | — | — | **отключат 17.01.2027**, замена: report/finance/realization/* | — |
+| `/v1/finance/cash-flow-statement/list` | — | — | **отключат 3.02.2027**, замена: finance/balance | — |
+
+### Аналитика по дням и SKU
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v1/analytics/data` (dimension `sku`,`day`) | без подписки только `revenue`, `ordered_units`. **С P+/PPro**: показы (поиск, карточка, всего), корзины, сессии, конверсии, **position_category**, returns, cancellations, delivered_units | И | **1 запрос в минуту**, до 14 метрик и 1000 строк за запрос. **Без P+: только 3 месяца назад и 50 запросов в сутки** | частично **P+** |
+| `POST /v1/analytics/product-queries` (+`/details`) | поисковые запросы, по которым находят товар | И | месяц назад по дням, раньше только по неделям и с подпиской | частично Premium |
+| `POST /v1/search-queries/text`, `/top` | поисковые запросы | И | — | **PPro** |
+| `POST /v1/analytics/category/comparison` | сравнение с категорией | И | — | **PPro** |
+| `POST /v1/analytics/local-sale/*` | локальность продаж по кластерам | С | beta | — |
+
+### Остатки FBO
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v1/analytics/stocks` | остатки по **складу и кластеру**: доступно, в пути (transit), в перемещении, в заявках, возвраты, брак, ads (продажи в день за 28 дн.), idc (на сколько дней хватит), turnover_grade, days_without_sales | С (в реальном времени) | — | — |
+| `POST /v1/analytics/turnover/stocks` | оборачиваемость, ads за 60 дн., idc, grade | С | **1 запрос в минуту** | — |
+| `POST /v1/product/info/stocks-by-warehouse/fbo` | present и reserved по складам | С | курсор | — |
+| `POST /v4/product/info/stocks` | итог FBO/FBS: present, reserved | С | — | — |
+| `/v2/analytics/stock_on_warehouses` | — | — | **отключат 28.12.2026**, замена: `/v1/analytics/stocks` | — |
+| `POST /v1/report/placement/by-products/create` | стоимость размещения | И | не больше 5 раз в день | — |
+
+### Поставки
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v3/supply-order/list`, `/v3/supply-order/get` | заявки, статусы, склад, таймслот | И | 1800 запросов в час | — |
+| `POST /v1/supply-order/bundle` | состав поставки | И | 1 поставка за запрос | — |
+| `POST /v1/supply-order/act/*` | акты приёмки, расхождения | И | — | — |
+
+### Возвраты и отмены
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v1/returns/list` (`return_schema=FBO`) | тип (отмена, полный отказ, частичный, возврат), причина, даты (return_date, final_moment и др.), склад, цена, комиссия, статус компенсации | И | до 500 на страницу, фильтр по дате создания или изменения статуса | — |
+| `POST /v2/report/returns/create` | CSV-отчёт о возвратах | И | — | — |
+| Отмены FBO | приходят в `/v3/posting/fbo/list` (`cancellation`) и в `/v1/returns/list` (type `Cancellation`) | И | — | — |
+
+### Рейтинг и отзывы
+| Метод | Что отдаёт | И/С | Лимиты, глубина | Подписка |
+|---|---|---|---|---|
+| `POST /v1/rating/summary` | текущие рейтинги продавца (в т.ч. индекс цен, отмены, вовремя), индекс локализации, **флаги premium / premium_plus** | С | — | — |
+| `POST /v1/rating/history` | значения рейтингов за период, штрафные баллы | И | глубина не указана | — |
+| `POST /v2/review/list`, `/v2/review/count`, `/v2/review/info`, `/v1/review/comment/list` | отзывы: sku, rating (звёзды), text, published_at, order_status | И | фильтр published_from/to | **УО или PPro** |
+
+> Звёздного рейтинга товара отдельным полем в API нет. Его можно считать по отзывам (нужна подписка УО или PPro). Альтернатива: ручная выгрузка отзывов из ЛК в папку `inbox/`.
+
+## Методы Performance API (реклама)
+
+| Метод | Что отдаёт | И/С | Лимиты, глубина |
+|---|---|---|---|
+| `POST /api/client/token` | токен | — | 30 мин |
+| `GET /api/client/campaign` | кампании: тип (`SKU` = оплата за клик, `SEARCH_PROMO` = оплата за заказ, `BANNER`, `VIDEO_BANNER`), статус, бюджет, размещение | С | — |
+| `GET /api/client/campaign/{id}/v2/products`, `POST /campaign/search_promo/v2/products` | товары и ставки в кампаниях | С | — |
+| `GET /api/client/statistics/daily/json` | по кампании и дню: показы, клики, расход, заказы шт. и ₽ | И | без дат отдаёт последние 7 дней |
+| `GET /api/client/statistics/expense/json` | расход по дням: всего, со счёта, бонусами | И | — |
+| `POST /api/client/statistics/json` (`groupBy=DATE`) → `GET /statistics/{UUID}` → `GET /statistics/report` | асинхронный отчёт **по SKU и дням** для CPC-кампаний | И | до 62 дней и 10 кампаний за выгрузку, 1 одновременная |
+| `POST /api/client/statistics/products/sku` | CPC по SKU и дню: views, clicks, toCart, expense, orders, sales, **drr**, ctr | И, но только **со вчерашнего дня** | не тратит лимиты. Поэтому снимаем каждый день, а историю берём через асинхронный отчёт |
+| `GET /api/client/statistics/campaign/product/json` | сводка CPC-кампаний с ДРР и типом продвижения | И | не тратит лимиты |
+| `POST /api/client/statistic/orders/generate/json`, `GET /statistics/all_sku_promo/orders/generate/json` | **оплата за заказ: каждый заказ** с SKU, стоимостью, ставкой (% и ₽) и расходом | И | асинхронно |
+| `POST /api/client/statistic/products/generate/json`, `GET /statistics/all_sku_promo/products/generate/json` | оплата за заказ по товарам: расход, заказы, продажи, ДРР | И | асинхронно |
+
+Глубину истории рекламы документация не указывает. При первом запуске пойдём назад окнами по 62 дня, пока API отдаёт данные.
+
+## Чего API не даёт и чем заменить
+
+| Что нужно | Статус | Замена |
+|---|---|---|
+| История своих цен | только в ЛК | снимки `/v5/product/info/prices` каждые 3 ч |
+| Цена покупателя «сейчас» и скидка Ozon в % | только PPro | без PPro берём `sale_price` из начислений по факту продажи; плюс папка для ручных выгрузок из ЛК |
+| Аналитика (показы, позиция, конверсии) | P+ | без подписки только заказы и выручка за 3 мес. Замена: ручная выгрузка «Аналитика → Продажи» из ЛК в `inbox/`, программа её подхватит |
+| Отзывы и звёздный рейтинг | УО или PPro | ручная выгрузка отзывов из ЛК в `inbox/` |
+| История остатков, индекса цен, участия в акциях | только текущее | снимки |

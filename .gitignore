@@ -1,0 +1,7 @@
+.env
+data/
+logs/
+inbox/
+__pycache__/
+*.pyc
+.venv/
