@@ -1,0 +1,341 @@
+"""Веб-интерфейс (как у «Поставок Ozon»): HTTP-сервер на стандартной библиотеке + расписание в фоне."""
+import json
+import logging
+import mimetypes
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import threading
+import time
+import traceback
+import sys
+import urllib.request
+from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import collectors, config, db, export, groups, logs, probe, runner, scheduler, shops
+
+sys.path.insert(0, config.ROOT)
+import version  # noqa: E402
+
+log = logging.getLogger("ozondata.server")
+STATIC = os.path.join(config.ROOT, "static")
+BG = {"probe": {}, "collect": None}
+
+
+def _bg(name, fn):
+    def wrap():
+        try:
+            fn()
+        except Exception:
+            log.exception("Фоновая задача %s упала", name)
+    threading.Thread(target=wrap, daemon=True, name=name).start()
+
+
+# ---------------- обновления ----------------
+_upd = {"at": 0, "latest": None}
+
+
+def latest_version():
+    if time.time() - _upd["at"] < 6 * 3600:
+        return _upd["latest"]
+    _upd["at"] = time.time()
+    try:
+        url = "https://raw.githubusercontent.com/%s/main/version.py" % version.REPO
+        with urllib.request.urlopen(url, timeout=8) as r:
+            m = re.search(r'VERSION\s*=\s*"([^"]+)"', r.read().decode("utf-8", "replace"))
+            _upd["latest"] = m.group(1) if m else None
+    except Exception:
+        pass
+    return _upd["latest"]
+
+
+# ---------------- API ----------------
+def api_ping(_):
+    return {"ok": True}
+
+
+def api_state(_):
+    latest = latest_version()
+    st = {
+        "version": version.VERSION, "release_date": version.RELEASE_DATE,
+        "latest": latest if latest and version.parse(latest) > version.parse(version.VERSION) else None,
+        "changes": version.CHANGES[:8],
+        "server": config.SERVER_MODE,
+        "shops": [shops.public(s) for s in shops.all_shops()],
+        "settings": config.settings(),
+        "scheduler": scheduler.STATE,
+        "current": dict(runner.CURRENT),
+        "busy": runner._run_lock.locked(),
+        "probe_running": [k for k, v in BG["probe"].items() if v],
+        "groups": collectors.groups(),
+        "now_msk": config.now_msk().strftime("%Y-%m-%d %H:%M"),
+        "data_dir": config.DATA_DIR,
+        "demo": os.environ.get("OZON_DATA_DEMO") == "1",
+    }
+    st["overview"] = overview()
+    return st
+
+
+def overview():
+    """По магазину: последние слоты, пропуски за 7 дней, сколько строк в основных таблицах."""
+    out = {}
+    week = (config.now_msk() - timedelta(days=7)).strftime("%Y-%m-%d")
+    for s in shops.all_shops():
+        code = s["code"]
+        last = {}
+        for kind in ("prices", "daily"):
+            r = db.rows("SELECT slot, status FROM snapshot_slots WHERE shop=? AND kind=? ORDER BY slot DESC LIMIT 1",
+                        (code, kind))
+            last[kind] = r[0] if r else None
+        missed = db.rows("""SELECT kind, COUNT(*) AS n FROM snapshot_slots WHERE shop=? AND status='missed'
+                            AND slot >= ? GROUP BY kind""", (code, week))
+        counts = {}
+        for t in ("dim_product", "snap_price", "snap_price_details"):
+            counts[t] = db.rows("SELECT COUNT(*) AS n FROM %s WHERE shop=?" % t, (code,))[0]["n"]
+        out[code] = {"last": last, "missed": {m["kind"]: m["n"] for m in missed}, "counts": counts}
+    return out
+
+
+def api_shop_save(b):
+    s = shops.save(b)
+    return {"shop": shops.public(s)}
+
+
+def api_shop_delete(b):
+    shops.delete(b["code"])
+    return {"ok": True}
+
+
+def api_probe(b):
+    targets = shops.resolve(b.get("shop") or "all")
+    for s in targets:
+        if BG["probe"].get(s["code"]):
+            continue
+        BG["probe"][s["code"]] = True
+
+        def go(s=s):
+            try:
+                probe.run(s)
+            finally:
+                BG["probe"][s["code"]] = False
+        _bg("probe-" + s["code"], go)
+    return {"started": [s["code"] for s in targets]}
+
+
+def api_probe_results(b):
+    q = "SELECT * FROM probe_results"
+    args = ()
+    if b.get("shop"):
+        q += " WHERE shop=?"
+        args = (b["shop"],)
+    return {"results": db.rows(q + " ORDER BY shop, seq", args)}
+
+
+def api_collect(b):
+    if runner._run_lock.locked():
+        return {"error": "Сбор уже идёт — дождитесь окончания"}
+    shop, what = b.get("shop") or "all", b.get("what") or "all"
+    collectors.select(what)       # проверка названий до запуска
+    _bg("collect", lambda: runner.run(shop, what, trigger="manual"))
+    return {"started": True}
+
+
+def api_runs(b):
+    lim = int(b.get("limit") or 30)
+    return {"runs": db.rows("SELECT * FROM runs ORDER BY run_id DESC LIMIT ?", (lim,))}
+
+
+def api_run(b):
+    return {"run": (db.rows("SELECT * FROM runs WHERE run_id=?", (b["run_id"],)) or [None])[0],
+            "items": db.rows("SELECT * FROM run_methods WHERE run_id=? ORDER BY shop, started_at", (b["run_id"],))}
+
+
+def api_slots(b):
+    days = int(b.get("days") or 7)
+    since = (config.now_msk() - timedelta(days=days)).strftime("%Y-%m-%d")
+    return {"slots": db.rows("SELECT * FROM snapshot_slots WHERE slot >= ? ORDER BY shop, kind, slot", (since,))}
+
+
+def api_tables(_):
+    counts = db.counts()
+    out = []
+    for t in db.TABLES:
+        out.append({"name": t["name"], "title": t["title"], "kind": t["kind"], "source": t["source"],
+                    "period": t["period"], "key": t["key"], "rows": counts.get(t["name"], 0),
+                    "columns": [{"name": c[0], "type": c[1], "desc": c[2]} for c in t["columns"]]})
+    return {"tables": out}
+
+
+def api_preview(b):
+    t = db.TABLE_BY_NAME[b["table"]]
+    cols = [c[0] for c in t["columns"]]
+    where, args = [], []
+    if b.get("shop") and "shop" in cols:
+        where.append("shop=?")
+        args.append(b["shop"])
+    order = t["period"] or t["key"][0]
+    rows = db.rows("SELECT * FROM %s%s ORDER BY %s DESC LIMIT 200" % (
+        t["name"], (" WHERE " + " AND ".join(where)) if where else "", order), args)
+    return {"columns": cols, "rows": rows}
+
+
+def api_export(b):
+    res = export.export(b.get("tables") or ["all"], b.get("format") or "csv", b.get("from") or None,
+                        b.get("to") or None, b.get("shops") or None, b.get("decimal") or ",")
+    res["download"] = "/exports/" + os.path.basename(res["zip"])
+    return res
+
+
+def api_exports(_):
+    return {"exports": export.list_exports()}
+
+
+def api_groups(b):
+    return {"groups": groups.listing(b["shop"])}
+
+
+def api_group_set(b):
+    groups.set_manual(b["shop"], b["sku"], b.get("group") or "")
+    return {"ok": True}
+
+
+def api_analytics_meta(b):
+    from . import mart
+    shop = b.get("shop") or None
+    q = "SELECT DISTINCT shop, sku, offer_id, name, group_key FROM mart_daily_sku"
+    args = ()
+    if shop:
+        q += " WHERE shop=?"
+        args = (shop,)
+    return {"metrics": [{"id": m[0], "title": m[1], "unit": m[2]} for m in mart.METRICS],
+            "skus": db.rows(q + " ORDER BY group_key, sku", args)}
+
+
+def api_analytics(b):
+    from . import mart
+    return mart.series(b.get("shop") or None, b["metric"], b["from"], b["to"], b.get("skus") or None,
+                       b.get("group") or None)
+
+
+def api_settings(b):
+    return {"settings": config.save_settings(b)}
+
+
+def api_log(b):
+    return {"lines": logs.tail(int(b.get("lines") or 400))}
+
+
+ROUTES = {
+    "/api/ping": api_ping, "/api/state": api_state,
+    "/api/shop/save": api_shop_save, "/api/shop/delete": api_shop_delete,
+    "/api/probe": api_probe, "/api/probe/results": api_probe_results,
+    "/api/collect": api_collect, "/api/runs": api_runs, "/api/run": api_run, "/api/slots": api_slots,
+    "/api/tables": api_tables, "/api/preview": api_preview,
+    "/api/export": api_export, "/api/exports": api_exports,
+    "/api/groups": api_groups, "/api/group/set": api_group_set,
+    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
+    "/api/settings": api_settings, "/api/log": api_log,
+}
+
+
+def _db_snapshot():
+    """Копия базы для скачивания (через backup — согласованная даже во время сбора)."""
+    fd, path = tempfile.mkstemp(suffix=".db", dir=config.EXPORT_DIR)
+    os.close(fd)
+    dst = sqlite3.connect(path)
+    db.connect().backup(dst)
+    dst.close()
+    return path
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ozon-data"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, data, ctype="application/json; charset=utf-8", extra=None):
+        if isinstance(data, (dict, list)):
+            data = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        elif isinstance(data, str):
+            data = data.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _file(self, path, name=None, ctype=None):
+        ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
+        size = os.path.getsize(path)
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        if name:
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/api/ping":
+            return self._send(200, api_ping(None))
+        if p in ("/", "/index.html"):
+            return self._file(os.path.join(STATIC, "index.html"), ctype="text/html; charset=utf-8")
+        if p.startswith("/exports/"):
+            name = os.path.basename(p)
+            path = os.path.join(config.EXPORT_DIR, name)
+            if name.endswith(".zip") and os.path.isfile(path):
+                return self._file(path, name, "application/zip")
+            return self._send(404, {"error": "нет файла"})
+        if p == "/download/ozon.db":
+            path = _db_snapshot()
+            try:
+                return self._file(path, "ozon_%s.db" % config.now_msk().strftime("%Y-%m-%d"),
+                                  "application/octet-stream")
+            finally:
+                os.remove(path)
+        f = os.path.normpath(os.path.join(STATIC, p.lstrip("/")))
+        if f.startswith(STATIC + os.sep) and os.path.isfile(f):
+            return self._file(f)
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        p = self.path.split("?")[0]
+        fn = ROUTES.get(p)
+        if not fn:
+            return self._send(404, {"error": "нет такого действия"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+            return self._send(200, fn(body))
+        except (ValueError, KeyError) as e:
+            return self._send(400, {"error": str(e)})
+        except Exception as e:
+            log.error("Ошибка %s:\n%s", p, traceback.format_exc())
+            return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
+
+
+def main():
+    logs.setup()
+    config.ensure_dirs()
+    db.connect()
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8765"))
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.daemon_threads = True
+    if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
+        scheduler.start()
+    log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s", version.VERSION,
+             " (сервер)" if config.SERVER_MODE else "", host, port, config.DATA_DIR)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass

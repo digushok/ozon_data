@@ -1,0 +1,121 @@
+"""Запуск сборщиков: магазины × сборщики, ошибка одного не останавливает остальные.
+
+В конце — короткий отчёт: что собрано, сколько строк, что упало и почему (таблицы runs, run_methods
+и журнал logs/app.log).
+"""
+import logging
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+
+from . import collectors, config, db, shops
+from .clients import PerformanceClient, SellerClient
+from .http import ApiError
+
+log = logging.getLogger("ozondata.runner")
+
+_run_lock = threading.Lock()     # одновременно идёт один запуск: так проще соблюдать лимиты Озона
+CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None}
+
+
+@dataclass
+class Ctx:
+    shop: dict
+    code: str
+    run_id: int
+    seller: SellerClient
+    perf: PerformanceClient
+    slot: str
+    snapshot_at: str
+    date_msk: str
+    settings: dict
+    extra: dict = field(default_factory=dict)
+
+
+def slot_of(dt_msk, every_hours):
+    """Плановый слот, к которому относится момент: 07:40 при шаге 3 ч → 06:00."""
+    h = (dt_msk.hour // every_hours) * every_hours
+    return dt_msk.replace(hour=h, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M")
+
+
+def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, opener=None, sleep=time.sleep,
+        extra=None):
+    """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily' — только сборщики этого расписания."""
+    with _run_lock:
+        return _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra or {})
+
+
+def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
+    cfg = config.settings()
+    targets = shops.resolve(shop_arg)
+    chosen = collectors.select(what, schedule)
+    started = config.now_utc()
+    now_msk = config.now_msk()
+    slot = slot or slot_of(now_msk, cfg["price_every_hours"])
+    run_id = db.insert("runs", {"trigger": trigger, "what": what if what else "all",
+                                "shops": ",".join(s["code"] for s in targets),
+                                "started_at": config.iso(started), "status": "running"})
+    CURRENT.update(run_id=run_id, what=what, started_at=config.iso(started))
+    log.info("Запуск %s: магазины %s, сборщики %s", run_id, [s["code"] for s in targets],
+             [c.name for c in chosen])
+    report = []
+    for shop in targets:
+        caps = shop.get("caps") or {}
+        seller = SellerClient(shop, run_id, opener=opener, sleep=sleep)
+        perf = PerformanceClient(shop, run_id, opener=opener, sleep=sleep)
+        ctx = Ctx(shop, shop["code"], run_id, seller, perf, slot, config.iso(config.now_utc()),
+                  now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
+        for c in chosen:
+            CURRENT.update(shop=shop["code"], collector=c.name)
+            client = perf if c.api == "performance" else seller
+            before = client.counter.n
+            t0 = time.monotonic()
+            row = {"run_id": run_id, "shop": shop["code"], "collector": c.name,
+                   "started_at": config.iso(config.now_utc()), "rows": 0, "error": None}
+            if not client.configured:
+                row.update(status="skipped", error="ключи не заданы")
+            elif c.needs and caps and not caps.get(c.needs):
+                row.update(status="skipped", error="нет доступа (%s) — по итогам проверки доступа" % c.needs)
+            else:
+                try:
+                    row["rows"] = int(c.run(ctx) or 0)
+                    row["status"] = "ok"
+                except ApiError as e:
+                    row.update(status="skipped" if e.no_access else "error", error=str(e)[:1000])
+                    log.warning("%s/%s: %s", shop["code"], c.name, e)
+                except Exception as e:  # сборщик упал — остальные продолжают
+                    row.update(status="error", error=("%s: %s" % (type(e).__name__, e))[:1000])
+                    log.error("%s/%s упал:\n%s", shop["code"], c.name, traceback.format_exc())
+            row["requests"] = client.counter.n - before
+            row["seconds"] = round(time.monotonic() - t0, 2)
+            db.upsert("run_methods", [row])
+            report.append(row)
+    from . import mart
+    for shop in targets:
+        try:
+            mart.rebuild(shop["code"])
+        except Exception:
+            log.error("Витрина %s не пересчиталась:\n%s", shop["code"], traceback.format_exc())
+    errors = [r for r in report if r["status"] == "error"]
+    oks = [r for r in report if r["status"] == "ok"]
+    status = "ok" if not errors else ("partial" if oks else "error")
+    summary = summarize(report)
+    db.update("runs", {"run_id": run_id}, {"finished_at": config.iso(config.now_utc()), "status": status,
+                                           "summary": summary})
+    CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None)
+    log.info("Запуск %s закончен (%s):\n%s", run_id, status, summary)
+    return {"run_id": run_id, "status": status, "slot": slot, "items": report, "summary": summary}
+
+
+def summarize(report):
+    lines = []
+    for r in report:
+        if r["status"] == "ok":
+            lines.append("✓ %s %s: %d строк, %d запросов, %.0f с" % (r["shop"], r["collector"], r["rows"],
+                                                                    r["requests"], r["seconds"]))
+        elif r["status"] == "skipped":
+            lines.append("– %s %s: пропущено — %s" % (r["shop"], r["collector"], r["error"]))
+        else:
+            lines.append("✗ %s %s: ОШИБКА — %s" % (r["shop"], r["collector"], r["error"]))
+    return "\n".join(lines) or "нечего собирать"

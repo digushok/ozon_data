@@ -1,0 +1,144 @@
+{
+ "items": [
+  {
+   "id": 101,
+   "sku": 9001,
+   "offer_id": "SD64-B1",
+   "name": "Карта памяти microSDXC 64 ГБ",
+   "barcodes": [
+    "4600000101"
+   ],
+   "description_category_id": 17028922,
+   "type_id": 91565,
+   "created_at": "2026-11-01T10:00:00Z",
+   "updated_at": "2026-12-01T10:00:00Z",
+   "is_archived": false,
+   "is_autoarchived": false,
+   "statuses": {
+    "status_name": "Продается",
+    "moderate_status": "approved"
+   },
+   "visibility_details": {
+    "has_price": true,
+    "has_stock": true
+   },
+   "model_info": {
+    "model_id": 555,
+    "count": 2
+   },
+   "vat": "0.2",
+   "volume_weight": 0.1,
+   "sources": [
+    {
+     "sku": 9001,
+     "source": "SDS"
+    }
+   ]
+  },
+  {
+   "id": 102,
+   "sku": 9002,
+   "offer_id": "SD64-B2",
+   "name": "Карта памяти microSDXC 64 ГБ (партия 2)",
+   "barcodes": [
+    "4600000102"
+   ],
+   "description_category_id": 17028922,
+   "type_id": 91565,
+   "created_at": "2026-11-01T10:00:00Z",
+   "updated_at": "2026-12-01T10:00:00Z",
+   "is_archived": false,
+   "is_autoarchived": false,
+   "statuses": {
+    "status_name": "Продается",
+    "moderate_status": "approved"
+   },
+   "visibility_details": {
+    "has_price": true,
+    "has_stock": true
+   },
+   "model_info": {
+    "model_id": 555,
+    "count": 2
+   },
+   "vat": "0.2",
+   "volume_weight": 0.1,
+   "sources": [
+    {
+     "sku": 9002,
+     "source": "SDS"
+    }
+   ]
+  },
+  {
+   "id": 103,
+   "sku": 9003,
+   "offer_id": "USB32-A",
+   "name": "Флешка USB 3.2 32 ГБ",
+   "barcodes": [
+    "4600000103"
+   ],
+   "description_category_id": 17028922,
+   "type_id": 91565,
+   "created_at": "2026-11-01T10:00:00Z",
+   "updated_at": "2026-12-01T10:00:00Z",
+   "is_archived": false,
+   "is_autoarchived": false,
+   "statuses": {
+    "status_name": "Продается",
+    "moderate_status": "approved"
+   },
+   "visibility_details": {
+    "has_price": true,
+    "has_stock": true
+   },
+   "model_info": {
+    "model_id": 555,
+    "count": 2
+   },
+   "vat": "0.2",
+   "volume_weight": 0.1,
+   "sources": [
+    {
+     "sku": 9003,
+     "source": "SDS"
+    }
+   ]
+  },
+  {
+   "id": 104,
+   "sku": 9004,
+   "offer_id": "PB20K",
+   "name": "Повербанк 20000 мА·ч",
+   "barcodes": [
+    "4600000104"
+   ],
+   "description_category_id": 17028922,
+   "type_id": 91565,
+   "created_at": "2026-11-01T10:00:00Z",
+   "updated_at": "2026-12-01T10:00:00Z",
+   "is_archived": false,
+   "is_autoarchived": false,
+   "statuses": {
+    "status_name": "Продается",
+    "moderate_status": "approved"
+   },
+   "visibility_details": {
+    "has_price": true,
+    "has_stock": true
+   },
+   "model_info": {
+    "model_id": 555,
+    "count": 2
+   },
+   "vat": "0.2",
+   "volume_weight": 0.1,
+   "sources": [
+    {
+     "sku": 9004,
+     "source": "SDS"
+    }
+   ]
+  }
+ ]
+}

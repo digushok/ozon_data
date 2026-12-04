@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Статистика">
+<title>Статистика Ozon</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0e8a6d">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="brand"><img src="icon.svg" alt="" class="logo"><div><b>Статистика Ozon</b><span>FBO · сбор по дням</span></div></div>
+    <nav class="tabs">
+      <button data-tab="overview" class="on">Обзор</button>
+      <button data-tab="analytics">Аналитика</button>
+      <button data-tab="data">Данные</button>
+      <button data-tab="groups">Группы SKU</button>
+      <button data-tab="journal">Журнал</button>
+      <button data-tab="settings">Настройки</button>
+    </nav>
+    <div class="shop"><select id="shopSel" title="Магазин"></select></div>
+  </div>
+</header>
+
+<main>
+  <!-- ======================= ОБЗОР ======================= -->
+  <section id="tab-overview" class="tab">
+    <div id="demoNote" class="banner hidden"><b>Демо-режим.</b> Запросы идут в демо-Озон внутри программы — настоящие магазины не опрашиваются.</div>
+    <div id="noShops" class="banner warn hidden">Добавьте магазин во вкладке «Настройки»: Client-Id и API-ключ Seller API, при желании — ключи рекламного Performance API.</div>
+    <div class="card">
+      <div class="card-h"><div><h2>Сбор данных</h2><p class="sub" id="schedSub"></p></div>
+        <div class="actions">
+          <select id="collectWhat" class="pill-select" title="Что собрать"></select>
+          <button class="btn primary" id="collectBtn">Собрать сейчас</button>
+        </div>
+      </div>
+      <div id="runNow" class="muted small"></div>
+    </div>
+    <div class="tiles" id="shopTiles"></div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-h"><div><h2>Снимки за 7 дней</h2><p class="sub">Каждый квадрат — слот расписания. Пропуск — программа была выключена; такие снимки не догоняются.</p></div></div>
+      <div id="slotGrid"></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>собрано</span><span><i style="background:#e0a43a"></i>частично</span><span><i style="background:var(--err)"></i>ошибка</span><span><i class="missed" style="background:repeating-linear-gradient(45deg,#f3c7c3 0 3px,#fff 3px 6px)"></i>пропуск</span></div>
+    </div>
+  </section>
+
+  <!-- ======================= АНАЛИТИКА ======================= -->
+  <section id="tab-analytics" class="tab hidden">
+    <div class="filters">
+      <div class="seg" id="anRange">
+        <button data-days="7">7 дн</button><button data-days="14" class="on">14 дн</button><button data-days="30">30 дн</button><button data-days="90">90 дн</button>
+      </div>
+      <label class="inl">С <input type="date" id="anFrom"></label>
+      <label class="inl">по <input type="date" id="anTo"></label>
+      <select id="anMetric" class="pill-select" title="Показатель"></select>
+      <select id="anGroup" class="pill-select" title="Группа SKU"></select>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2 id="anTitle">—</h2><p class="sub" id="anSub"></p></div>
+        <div class="actions"><button class="btn ghost" id="anCsv" title="Таблица ниже в CSV">CSV</button></div>
+      </div>
+      <div id="anChart" class="chart"></div>
+      <div id="anLegend" class="chart-legend"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Товар × день</h2><p class="sub">Чем темнее ячейка, тем больше значение в пределах таблицы. Галочка — показать товар на графике (до 8).</p></div></div>
+      <div class="scroll" id="anTable"></div>
+    </div>
+    <p class="muted small">Заказы, выручка, ДРР, остатки, рейтинг и отзывы появятся в списке показателей по мере подключения следующих блоков сбора.</p>
+  </section>
+
+  <!-- ======================= ДАННЫЕ ======================= -->
+  <section id="tab-data" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Выгрузка</h2><p class="sub">Выберите таблицы и период. CSV открывается в Excel двойным щелчком (разделитель «;», UTF-8).</p></div>
+        <div class="actions"><a class="btn soft" href="/download/ozon.db" title="Вся база SQLite — для pandas, DBeaver, Power BI">Скачать всю базу</a></div>
+      </div>
+      <div class="opts">
+        <label class="inl">С <input type="date" id="exFrom"></label>
+        <label class="inl">по <input type="date" id="exTo"></label>
+        <div class="seg" id="exFmt" style="margin:0">
+          <label><input type="radio" name="fmt" value="csv" checked><span>CSV</span></label>
+          <label><input type="radio" name="fmt" value="xlsx"><span>Excel</span></label>
+          <label><input type="radio" name="fmt" value="parquet"><span>Parquet</span></label>
+        </div>
+        <label class="inl" id="decWrap">Дробные <select id="exDec"><option value=",">с запятой (Excel)</option><option value=".">с точкой</option></select></label>
+        <button class="btn ghost sm" id="exAll">Выбрать все</button>
+        <button class="btn primary" id="exBtn">Выгрузить</button>
+      </div>
+      <div id="exResult"></div>
+      <div class="tbl-list" id="tblList"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Просмотр таблицы</h2><p class="sub" id="pvSub">Последние 200 строк выбранного магазина</p></div>
+        <div class="actions"><select id="pvTable" class="pill-select"></select></div>
+      </div>
+      <div id="pvDesc" class="muted small"></div>
+      <div class="preview" id="pvBox"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Готовые выгрузки</h2></div></div>
+      <div id="exList" class="muted small"></div>
+    </div>
+  </section>
+
+  <!-- ======================= ГРУППЫ ======================= -->
+  <section id="tab-groups" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Группы SKU</h2><p class="sub">Партии одной модели с разными SKU. Программа предлагает группу по названию товара; впишите свою, чтобы поменять (ручную группу программа не трогает). Пусто — вернуть автоматическую.</p></div></div>
+      <div class="scroll"><table class="grid" id="grpTable"></table></div>
+    </div>
+  </section>
+
+  <!-- ======================= ЖУРНАЛ ======================= -->
+  <section id="tab-journal" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Запуски</h2><p class="sub">Нажмите на строку — подробности по каждому сборщику</p></div></div>
+      <div class="scroll"><table class="grid" id="runTable"></table></div>
+      <div id="runDetail"></div>
+    </div>
+    <details class="card">
+      <summary>Журнал программы (app.log)</summary>
+      <div class="log" id="logBox"></div>
+    </details>
+  </section>
+
+  <!-- ======================= НАСТРОЙКИ ======================= -->
+  <section id="tab-settings" class="tab hidden">
+    <div class="settings">
+      <div class="card">
+        <div class="card-h"><div><h2>Магазины</h2><p class="sub">Каждый магазин — свои ключи. Добавить магазин = новая запись. Ключи хранятся только в папке данных на сервере.</p></div>
+          <div class="actions"><button class="btn soft" id="shopAdd">+ Магазин</button></div></div>
+        <div class="shops" id="shopList"></div>
+      </div>
+      <div class="card hidden" id="shopForm">
+        <div class="card-h"><div><h2 id="sfTitle">Магазин</h2><p class="sub">Seller API: Настройки → Seller API в кабинете продавца. Performance API: Настройки → API-ключи → сервисный аккаунт рекламы.</p></div></div>
+        <div class="form2">
+          <label class="fld">Название<input id="sfName" placeholder="Discon"></label>
+          <label class="fld">Код в таблицах<input id="sfCode" placeholder="M1" maxlength="12"></label>
+          <label class="fld">Client-Id (Seller API)<input id="sfClient"></label>
+          <label class="fld">API-ключ (Seller API)<input id="sfKey" type="password" autocomplete="off" placeholder="не меняется, если пусто"></label>
+          <label class="fld">client_id (Performance API)<input id="sfPerfId" placeholder="…@advertising.performance.ozon.ru"></label>
+          <label class="fld">client_secret (Performance API)<input id="sfPerfSecret" type="password" autocomplete="off" placeholder="не меняется, если пусто"></label>
+          <label class="switch"><input type="checkbox" id="sfEnabled" checked><span class="sw"></span>Собирать данные этого магазина</label>
+        </div>
+        <div class="row"><button class="btn primary" id="sfSave">Сохранить и проверить доступ</button><button class="btn ghost" id="sfCancel">Отмена</button><button class="btn danger" id="sfDelete" style="margin-left:auto">Удалить магазин</button></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><div><h2>Проверка доступа</h2><p class="sub">По одному запросу к каждому методу: хватает ли прав у ключа и какие подписки есть. Ничего не меняет в магазине.</p></div>
+          <div class="actions"><button class="btn soft" id="probeBtn">Проверить</button></div></div>
+        <div id="probeBox"></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><div><h2>Расписание</h2><p class="sub">Время — московское. Программа работает круглосуточно; если сервер был выключен, пропущенные снимки отмечаются как пропуски.</p></div></div>
+        <div class="form2">
+          <label class="fld">Снимки цен и индекса цен, каждые N часов<input type="number" id="stEvery" min="1" max="24"></label>
+          <label class="fld">Ежедневный сбор, время<input type="time" id="stDaily"></label>
+          <label class="fld">Перекачивать историю за последние N дней<input type="number" id="stHist" min="1" max="90"></label>
+          <label class="switch self-end"><input type="checkbox" id="stPaused"><span class="sw"></span>Пауза расписания</label>
+        </div>
+        <div class="row"><button class="btn primary" id="stSave">Сохранить</button></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><div><h2>О программе</h2></div></div>
+        <div id="about"></div>
+      </div>
+    </div>
+  </section>
+</main>
+<div class="foot-bar" id="footBar"></div>
+<script src="app.js"></script>
+<script src="analytics.js"></script>
+</body>
+</html>

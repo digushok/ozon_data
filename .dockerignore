@@ -1,0 +1,10 @@
+.git
+.github
+data
+logs
+inbox
+docs
+tests
+**/__pycache__
+*.pyc
+.env

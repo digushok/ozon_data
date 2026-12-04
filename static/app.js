@@ -1,0 +1,299 @@
+"use strict";
+// Статистика Ozon — интерфейс (одна страница, без библиотек).
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let S = null;            // последнее состояние с сервера
+let TABLES = [];
+let editing = null;      // код магазина в форме
+
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const d = await r.json().catch(() => ({ error: "Сервер не ответил" }));
+  if (!r.ok || d.error) throw new Error(d.error || ("Ошибка " + r.status));
+  return d;
+}
+
+function toast(msg, err) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : "");
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), err ? 6000 : 3000);
+}
+
+const shopSel = () => $("#shopSel").value;
+const fmtTime = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+};
+const STATUS = {
+  ok: ["ok", "собрано"], partial: ["warn", "частично"], error: ["err", "ошибка"], failed: ["err", "ошибка"],
+  running: ["run", "идёт"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
+  no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"],
+};
+const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; return `<span class="chip ${c}">${esc(t)}</span>`; };
+const CAPS = [
+  ["seller", "Seller API"], ["premium", "Premium"], ["premium_plus", "Premium Plus"], ["premium_pro", "Premium Pro"],
+  ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
+  ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"],
+];
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен" };
+
+// ---------------- вкладки ----------------
+$$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+function showTab(name) {
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
+  localStorage.setItem("tab", name);
+  if (name === "analytics") loadAnalytics();
+  if (name === "data") loadData();
+  if (name === "groups") loadGroups();
+  if (name === "journal") loadJournal();
+  if (name === "settings") loadProbe();
+}
+
+// ---------------- состояние ----------------
+async function refresh() {
+  try {
+    S = await api("/api/state");
+  } catch (e) { return; }
+  const sel = $("#shopSel");
+  const cur = sel.value || localStorage.getItem("shop") || "";
+  sel.innerHTML = `<option value="">Все магазины</option>` + S.shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} · ${esc(s.code)}</option>`).join("");
+  sel.value = S.shops.some((s) => s.code === cur) ? cur : "";
+  $("#noShops").classList.toggle("hidden", S.shops.length > 0);
+  const cw = $("#collectWhat");
+  if (!cw.options.length) cw.innerHTML = ["all", ...S.groups].map((g) => `<option value="${g}">${esc(GROUP_TITLES[g] || g)}</option>`).join("");
+  renderOverview();
+  renderFoot();
+  renderShops();
+  renderSettings();
+}
+
+function renderOverview() {
+  const sc = S.scheduler || {};
+  const st = S.settings;
+  $("#schedSub").textContent = st.paused ? "Расписание на паузе — собирается только кнопкой" :
+    `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
+  const cur = S.current || {};
+  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${cur.shop ? ": " + esc(cur.shop) + " / " + esc(cur.collector || "") : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(S.probe_running.join(", "))}` : "");
+  $("#collectBtn").disabled = S.busy;
+  const code = shopSel();
+  const list = S.shops.filter((s) => !code || s.code === code);
+  $("#shopTiles").innerHTML = list.map((s) => {
+    const o = (S.overview || {})[s.code] || { last: {}, missed: {}, counts: {} };
+    const caps = s.caps || {};
+    const capChips = CAPS.filter(([k]) => caps[k]).map(([, t]) => `<span class="chip ok plain">${t}</span>`).join("") || `<span class="muted small">не проверено — «Настройки → Проверка доступа»</span>`;
+    const lp = o.last.prices, ld = o.last.daily;
+    const miss = (o.missed.prices || 0) + (o.missed.daily || 0);
+    const exp = caps.key_expires_at ? new Date(caps.key_expires_at) : null;
+    const days = exp ? Math.round((exp - Date.now()) / 864e5) : null;
+    return `<div class="stile">
+      <div class="h"><b>${esc(s.name)}</b><span class="code">${esc(s.code)}</span>${s.enabled ? "" : '<span class="chip plain">выключен</span>'}${miss ? `<span class="chip err">${miss} пропуск. за 7 дн</span>` : ""}</div>
+      <div class="caps">${capChips}</div>
+      <div class="kv">
+        <span>Цены</span><div>${lp ? fmtSlot(lp.slot) + " " + chip(lp.status) : "ещё не собирались"}</div>
+        <span>Ежедневный</span><div>${ld ? fmtSlot(ld.slot) + " " + chip(ld.status) : "ещё не было"}</div>
+        <span>Ключ Seller API</span><div>${exp ? `до ${exp.toLocaleDateString("ru-RU")}` + (days !== null && days < 14 ? ` <span class="chip warn">осталось ${days} дн</span>` : "") : "—"}</div>
+      </div>
+      <div class="nums">
+        <div class="k"><b>${o.counts.dim_product ?? 0}</b><span>товаров</span></div>
+        <div class="k"><b>${o.counts.snap_price ?? 0}</b><span>строк цен</span></div>
+        <div class="k"><b>${o.counts.snap_price_details ?? 0}</b><span>цен покупателя</span></div>
+      </div>
+    </div>`;
+  }).join("");
+}
+const fmtSlot = (s) => s ? s.slice(8, 10) + "." + s.slice(5, 7) + " " + s.slice(11) : "—";
+
+async function loadSlots() {
+  const d = await api("/api/slots", { days: 7 });
+  const code = shopSel();
+  const by = {};
+  d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[x.shop + " · " + (x.kind === "prices" ? "цены" : "ежедневный")] ||= []).push(x); });
+  const keys = Object.keys(by).sort();
+  $("#slotGrid").innerHTML = keys.length ? keys.map((k) => `<div class="row tight"><span class="small" style="width:150px">${esc(k)}</span><div class="slotbar">${by[k].map((x) => `<i class="${x.status}" title="${esc(fmtSlot(x.slot) + " — " + (STATUS[x.status] || [0, x.status])[1])}"></i>`).join("")}</div></div>`).join("") : `<div class="muted small">Пока нет снимков.</div>`;
+}
+
+$("#collectBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/collect", { shop: shopSel() || "all", what: $("#collectWhat").value });
+    toast("Сбор запущен");
+    setTimeout(tick, 800);
+  } catch (e) { toast(e.message, true); }
+});
+$("#shopSel").addEventListener("change", () => { localStorage.setItem("shop", shopSel()); renderOverview(); loadSlots(); const t = localStorage.getItem("tab"); if (t === "groups") loadGroups(); if (t === "data") loadPreview(); if (t === "analytics") loadAnalytics(); });
+
+// ---------------- данные ----------------
+async function loadData() {
+  const d = await api("/api/tables");
+  TABLES = d.tables;
+  const KIND = { service: "служебная", dim: "справочник", snapshot: "снимок", history: "история", mart: "витрина" };
+  const checked = new Set(JSON.parse(localStorage.getItem("exTables") || "[]"));
+  $("#tblList").innerHTML = TABLES.map((t) => `<label class="tbl"><input type="checkbox" value="${t.name}" ${checked.has(t.name) ? "checked" : ""}><div><b>${t.name}</b><span>${esc(t.title)} · ${KIND[t.kind] || t.kind}</span></div><span class="n">${t.rows.toLocaleString("ru-RU")}</span></label>`).join("");
+  $$("#tblList input").forEach((i) => i.addEventListener("change", saveChecked));
+  const pv = $("#pvTable");
+  const keep = pv.value || "snap_price";
+  pv.innerHTML = TABLES.map((t) => `<option value="${t.name}">${t.name} — ${esc(t.title)}</option>`).join("");
+  pv.value = keep;
+  loadPreview();
+  loadExports();
+}
+function saveChecked() { localStorage.setItem("exTables", JSON.stringify($$("#tblList input:checked").map((i) => i.value))); }
+$("#exAll").addEventListener("click", () => { const all = $$("#tblList input"); const on = all.some((i) => !i.checked); all.forEach((i) => (i.checked = on)); saveChecked(); });
+$$("#exFmt input").forEach((i) => i.addEventListener("change", () => $("#decWrap").classList.toggle("hidden", i.value !== "csv" || !i.checked)));
+$("#exBtn").addEventListener("click", async () => {
+  const tables = $$("#tblList input:checked").map((i) => i.value);
+  if (!tables.length) return toast("Отметьте таблицы", true);
+  const fmt = $("#exFmt input:checked").value;
+  $("#exBtn").disabled = true;
+  $("#exResult").innerHTML = `<div class="muted small">Готовлю файлы…</div>`;
+  try {
+    const r = await api("/api/export", { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value });
+    $("#exResult").innerHTML = `<div class="banner"><b>Готово.</b> ${r.files.map((f) => `${esc(f.table)}: ${f.rows.toLocaleString("ru-RU")}`).join(" · ")} — <a class="link" href="${r.download}">скачать архив</a></div>`;
+    loadExports();
+  } catch (e) { $("#exResult").innerHTML = ""; toast(e.message, true); }
+  $("#exBtn").disabled = false;
+});
+async function loadExports() {
+  const d = await api("/api/exports");
+  $("#exList").innerHTML = d.exports.length ? d.exports.map((x) => `<div><a class="link" href="/exports/${encodeURIComponent(x.name)}">${esc(x.name)}</a> <span class="muted">${(x.size / 1024).toFixed(0)} КБ</span></div>`).join("") : "Выгрузок пока нет.";
+}
+$("#pvTable").addEventListener("change", loadPreview);
+async function loadPreview() {
+  const name = $("#pvTable").value;
+  if (!name) return;
+  const t = TABLES.find((x) => x.name === name);
+  $("#pvDesc").innerHTML = t ? `Источник: <span class="mono">${esc(t.source)}</span> · ключ: <span class="mono">${esc(t.key.join(" + "))}</span>` : "";
+  const d = await api("/api/preview", { table: name, shop: shopSel() });
+  const desc = Object.fromEntries((t?.columns || []).map((c) => [c.name, c.desc]));
+  $("#pvBox").innerHTML = d.rows.length ? `<table><thead><tr>${d.columns.map((c) => `<th title="${esc(desc[c])}">${esc(c)}</th>`).join("")}</tr></thead><tbody>${d.rows.map((r) => `<tr>${d.columns.map((c) => `<td>${esc(r[c] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<div class="muted small" style="padding:14px">Пусто.</div>`;
+}
+
+// ---------------- группы ----------------
+async function loadGroups() {
+  const code = shopSel() || (S && S.shops[0] && S.shops[0].code);
+  if (!code) { $("#grpTable").innerHTML = `<tr class="empty"><td>Нет магазинов</td></tr>`; return; }
+  const d = await api("/api/groups", { shop: code });
+  $("#grpTable").innerHTML = `<thead><tr><th>Магазин</th><th>SKU</th><th>Артикул</th><th>Товар</th><th>Группа</th><th></th></tr></thead><tbody>` +
+    (d.groups.length ? d.groups.map((g) => `<tr><td>${esc(g.shop)}</td><td class="mono">${g.sku}</td><td>${esc(g.offer_id)}</td><td class="pname" title="${esc(g.name)}">${esc(g.name)}</td><td><input class="grp" data-sku="${g.sku}" value="${esc(g.source === "manual" ? g.group_key : "")}" placeholder="${esc(g.group_key)}"></td><td class="small ${g.source === "manual" ? "src-manual" : "muted"}">${g.source === "manual" ? "вручную" : "авто"}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Товаров пока нет — они появятся после первого сбора</td></tr>`) + "</tbody>";
+  $$("#grpTable input.grp").forEach((i) => i.addEventListener("change", async () => {
+    try { await api("/api/group/set", { shop: code, sku: +i.dataset.sku, group: i.value }); toast("Сохранено"); loadGroups(); } catch (e) { toast(e.message, true); }
+  }));
+}
+
+// ---------------- журнал ----------------
+async function loadJournal() {
+  const d = await api("/api/runs", { limit: 50 });
+  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история" };
+  $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
+    (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(r.shops)}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
+  $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));
+  const l = await api("/api/log", { lines: 300 });
+  $("#logBox").innerHTML = l.lines.map((x) => `<div class="${/ ERROR /.test(x) ? "error" : / WARNING /.test(x) ? "warn" : ""}">${esc(x)}</div>`).join("");
+}
+async function showRun(id) {
+  const d = await api("/api/run", { run_id: id });
+  $("#runDetail").innerHTML = `<h3 style="margin:18px 0 8px">Запуск ${id}</h3><table class="grid"><thead><tr><th>Магазин</th><th>Сборщик</th><th>Статус</th><th class="r">Строк</th><th class="r">Запросов</th><th class="r">Секунд</th><th>Ошибка</th></tr></thead><tbody>${d.items.map((x) => `<tr><td>${esc(x.shop)}</td><td>${esc(x.collector)}</td><td class="status">${chip(x.status)}</td><td class="r">${x.rows ?? ""}</td><td class="r">${x.requests ?? ""}</td><td class="r">${x.seconds ?? ""}</td><td class="err-text">${esc(x.error || "")}</td></tr>`).join("")}</tbody></table><pre class="summary-pre">${esc(d.run?.summary || "")}</pre>`;
+}
+
+// ---------------- настройки ----------------
+function renderShops() {
+  $("#shopList").innerHTML = S.shops.length ? S.shops.map((s) => `<div class="shop-row"><b>${esc(s.name)}</b><span class="muted">${esc(s.code)} · Client-Id ${esc(s.client_id || "—")}${s.has_api_key ? " · ключ …" + esc(s.api_key_tail) : " · нет ключа"}${s.perf_client_id ? " · реклама подключена" : ""}</span>${s.enabled ? "" : '<span class="chip plain">выключен</span>'}<div class="acts"><span class="link" data-edit="${esc(s.code)}">Изменить</span></div></div>`).join("") : `<div class="muted small">Магазинов пока нет.</div>`;
+  $$("[data-edit]").forEach((a) => a.addEventListener("click", () => openShop(a.dataset.edit)));
+}
+function openShop(code) {
+  editing = code;
+  const s = S.shops.find((x) => x.code === code) || {};
+  $("#sfTitle").textContent = code ? "Магазин " + (s.name || code) : "Новый магазин";
+  $("#sfName").value = s.name || "";
+  $("#sfCode").value = s.code || "";
+  $("#sfCode").disabled = !!code;
+  $("#sfClient").value = s.client_id || "";
+  $("#sfKey").value = "";
+  $("#sfPerfId").value = s.perf_client_id || "";
+  $("#sfPerfSecret").value = "";
+  $("#sfEnabled").checked = code ? !!s.enabled : true;
+  $("#sfDelete").classList.toggle("hidden", !code);
+  $("#shopForm").classList.remove("hidden");
+  $("#shopForm").scrollIntoView({ behavior: "smooth" });
+}
+$("#shopAdd").addEventListener("click", () => openShop(null));
+$("#sfCancel").addEventListener("click", () => $("#shopForm").classList.add("hidden"));
+$("#sfSave").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/shop/save", { code: editing || $("#sfCode").value, name: $("#sfName").value, client_id: $("#sfClient").value, api_key: $("#sfKey").value, perf_client_id: $("#sfPerfId").value, perf_client_secret: $("#sfPerfSecret").value, enabled: $("#sfEnabled").checked });
+    $("#shopForm").classList.add("hidden");
+    toast("Сохранено — проверяю доступ");
+    await api("/api/probe", { shop: r.shop.code });
+    await refresh();
+    pollProbe();
+  } catch (e) { toast(e.message, true); }
+});
+$("#sfDelete").addEventListener("click", async () => {
+  if (!confirm("Удалить магазин " + editing + " из настроек? Собранные данные останутся в базе.")) return;
+  await api("/api/shop/delete", { code: editing });
+  $("#shopForm").classList.add("hidden");
+  refresh();
+});
+$("#probeBtn").addEventListener("click", async () => {
+  try { await api("/api/probe", { shop: shopSel() || "all" }); toast("Проверка запущена"); pollProbe(); } catch (e) { toast(e.message, true); }
+});
+function pollProbe() {
+  const t = setInterval(async () => {
+    await refresh();
+    await loadProbe();
+    if (!S.probe_running.length) clearInterval(t);
+  }, 2000);
+}
+async function loadProbe() {
+  const d = await api("/api/probe/results", { shop: shopSel() });
+  if (!d.results.length) { $("#probeBox").innerHTML = `<div class="muted small">Проверки ещё не было.</div>`; return; }
+  const by = {};
+  d.results.forEach((r) => (by[r.shop] ||= []).push(r));
+  $("#probeBox").innerHTML = (S.probe_running.length ? `<div class="row tight">${chip("running")} идёт проверка: ${esc(S.probe_running.join(", "))}</div>` : "") + Object.entries(by).map(([code, rows]) => {
+    const s = S.shops.find((x) => x.code === code) || {};
+    const caps = s.caps || {};
+    return `<h3 style="margin:16px 0 6px">${esc(s.name || code)} <span class="muted small">${esc(code)} · проверено ${fmtTime(caps.checked_at)}</span></h3>
+      <div class="caps" style="margin-bottom:8px">${CAPS.map(([k, t]) => `<span class="chip ${caps[k] ? "ok" : "plain"}">${t}${caps[k] ? "" : ": нет"}</span>`).join("")}</div>
+      <div class="scroll"><table class="grid"><thead><tr><th>Блок</th><th>Метод</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.block)}</td><td class="mono">${esc(r.method)}</td><td class="status">${r.status === "ok" ? '<span class="chip ok">доступно</span>' : chip(r.status)}</td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`;
+  }).join("");
+}
+function renderSettings() {
+  const st = S.settings;
+  if (document.activeElement && document.activeElement.closest("#tab-settings .form2")) return;
+  $("#stEvery").value = st.price_every_hours;
+  $("#stDaily").value = st.daily_at;
+  $("#stHist").value = st.history_days;
+  $("#stPaused").checked = !!st.paused;
+  $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
+    <p class="muted small">Папка данных: <span class="mono">${esc(S.data_dir)}</span></p>
+    <details class="changes"><summary>Что нового</summary>${S.changes.map(([v, d, items]) => `<div class="ver"><b>${esc(v)}</b><span>${esc(d)}</span><ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></div>`).join("")}</details>`;
+}
+$("#stSave").addEventListener("click", async () => {
+  try {
+    await api("/api/settings", { price_every_hours: +$("#stEvery").value, daily_at: $("#stDaily").value, history_days: +$("#stHist").value, paused: $("#stPaused").checked });
+    toast("Сохранено");
+    refresh();
+  } catch (e) { toast(e.message, true); }
+});
+
+function renderFoot() {
+  $("#footBar").innerHTML = `Статистика Ozon ${esc(S.version)} · ${esc(S.now_msk)} МСК` + (S.latest ? ` · <span class="link" onclick="showTab('settings')">доступна ${esc(S.latest)}</span>` : "");
+  $("#demoNote").classList.toggle("hidden", !S.demo);
+}
+
+async function tick() {
+  await refresh();
+  if ((localStorage.getItem("tab") || "overview") === "overview") loadSlots();
+}
+
+(async function init() {
+  await refresh();
+  showTab(localStorage.getItem("tab") || "overview");
+  loadSlots();
+  setInterval(tick, 10000);
+})();

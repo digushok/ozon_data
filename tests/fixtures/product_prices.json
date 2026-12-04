@@ -1,0 +1,206 @@
+{
+ "items": [
+  {
+   "product_id": 101,
+   "offer_id": "SD64-B1",
+   "acquiring": 15.5,
+   "volume_weight": 0.1,
+   "commissions": {
+    "sales_percent_fbo": 12,
+    "fbo_deliv_to_customer_amount": 25,
+    "fbo_direct_flow_trans_min_amount": 10,
+    "fbo_direct_flow_trans_max_amount": 30,
+    "fbo_return_flow_amount": 50
+   },
+   "marketing_actions": {
+    "actions": [
+     {
+      "title": "Скидка продавца",
+      "value": 5,
+      "date_from": "2026-12-01T00:00:00Z",
+      "date_to": "2026-12-31T00:00:00Z"
+     }
+    ],
+    "ozon_actions_exist": true
+   },
+   "price": {
+    "price": 1101,
+    "old_price": 2202,
+    "min_price": 880.8000000000001,
+    "marketing_seller_price": 1045.95,
+    "net_price": 0,
+    "currency_code": "RUB",
+    "auto_action_enabled": true,
+    "auto_add_to_ozon_actions_list_enabled": false
+   },
+   "price_indexes": {
+    "color_index": "GREEN",
+    "ozon_index_data": {
+     "min_price": 1067.97,
+     "min_price_in_seller": 1067.97,
+     "price_index_value": 1.03,
+     "price_index_color": "YELLOW"
+    },
+    "external_index_data": {
+     "min_price": 1211.1000000000001,
+     "min_price_in_seller": 1211.1000000000001,
+     "price_index_value": 0.91,
+     "price_index_color": "GREEN"
+    },
+    "self_marketplaces_index_data": {}
+   }
+  },
+  {
+   "product_id": 102,
+   "offer_id": "SD64-B2",
+   "acquiring": 15.5,
+   "volume_weight": 0.1,
+   "commissions": {
+    "sales_percent_fbo": 12,
+    "fbo_deliv_to_customer_amount": 25,
+    "fbo_direct_flow_trans_min_amount": 10,
+    "fbo_direct_flow_trans_max_amount": 30,
+    "fbo_return_flow_amount": 50
+   },
+   "marketing_actions": {
+    "actions": [
+     {
+      "title": "Скидка продавца",
+      "value": 5,
+      "date_from": "2026-12-01T00:00:00Z",
+      "date_to": "2026-12-31T00:00:00Z"
+     }
+    ],
+    "ozon_actions_exist": true
+   },
+   "price": {
+    "price": 1102,
+    "old_price": 2204,
+    "min_price": 881.6,
+    "marketing_seller_price": 1046.8999999999999,
+    "net_price": 0,
+    "currency_code": "RUB",
+    "auto_action_enabled": true,
+    "auto_add_to_ozon_actions_list_enabled": false
+   },
+   "price_indexes": {
+    "color_index": "GREEN",
+    "ozon_index_data": {
+     "min_price": 1068.94,
+     "min_price_in_seller": 1068.94,
+     "price_index_value": 1.03,
+     "price_index_color": "YELLOW"
+    },
+    "external_index_data": {
+     "min_price": 1212.2,
+     "min_price_in_seller": 1212.2,
+     "price_index_value": 0.91,
+     "price_index_color": "GREEN"
+    },
+    "self_marketplaces_index_data": {}
+   }
+  },
+  {
+   "product_id": 103,
+   "offer_id": "USB32-A",
+   "acquiring": 15.5,
+   "volume_weight": 0.1,
+   "commissions": {
+    "sales_percent_fbo": 12,
+    "fbo_deliv_to_customer_amount": 25,
+    "fbo_direct_flow_trans_min_amount": 10,
+    "fbo_direct_flow_trans_max_amount": 30,
+    "fbo_return_flow_amount": 50
+   },
+   "marketing_actions": {
+    "actions": [
+     {
+      "title": "Скидка продавца",
+      "value": 5,
+      "date_from": "2026-12-01T00:00:00Z",
+      "date_to": "2026-12-31T00:00:00Z"
+     }
+    ],
+    "ozon_actions_exist": true
+   },
+   "price": {
+    "price": 1103,
+    "old_price": 2206,
+    "min_price": 882.4000000000001,
+    "marketing_seller_price": 1047.85,
+    "net_price": 0,
+    "currency_code": "RUB",
+    "auto_action_enabled": true,
+    "auto_add_to_ozon_actions_list_enabled": false
+   },
+   "price_indexes": {
+    "color_index": "GREEN",
+    "ozon_index_data": {
+     "min_price": 1069.91,
+     "min_price_in_seller": 1069.91,
+     "price_index_value": 1.03,
+     "price_index_color": "YELLOW"
+    },
+    "external_index_data": {
+     "min_price": 1213.3000000000002,
+     "min_price_in_seller": 1213.3000000000002,
+     "price_index_value": 0.91,
+     "price_index_color": "GREEN"
+    },
+    "self_marketplaces_index_data": {}
+   }
+  },
+  {
+   "product_id": 104,
+   "offer_id": "PB20K",
+   "acquiring": 15.5,
+   "volume_weight": 0.1,
+   "commissions": {
+    "sales_percent_fbo": 12,
+    "fbo_deliv_to_customer_amount": 25,
+    "fbo_direct_flow_trans_min_amount": 10,
+    "fbo_direct_flow_trans_max_amount": 30,
+    "fbo_return_flow_amount": 50
+   },
+   "marketing_actions": {
+    "actions": [
+     {
+      "title": "Скидка продавца",
+      "value": 5,
+      "date_from": "2026-12-01T00:00:00Z",
+      "date_to": "2026-12-31T00:00:00Z"
+     }
+    ],
+    "ozon_actions_exist": true
+   },
+   "price": {
+    "price": 1104,
+    "old_price": 2208,
+    "min_price": 883.2,
+    "marketing_seller_price": 1048.8,
+    "net_price": 0,
+    "currency_code": "RUB",
+    "auto_action_enabled": true,
+    "auto_add_to_ozon_actions_list_enabled": false
+   },
+   "price_indexes": {
+    "color_index": "GREEN",
+    "ozon_index_data": {
+     "min_price": 1070.8799999999999,
+     "min_price_in_seller": 1070.8799999999999,
+     "price_index_value": 1.03,
+     "price_index_color": "YELLOW"
+    },
+    "external_index_data": {
+     "min_price": 1214.4,
+     "min_price_in_seller": 1214.4,
+     "price_index_value": 0.91,
+     "price_index_color": "GREEN"
+    },
+    "self_marketplaces_index_data": {}
+   }
+  }
+ ],
+ "cursor": "",
+ "total_items": 4
+}

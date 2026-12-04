@@ -1,0 +1,179 @@
+"""Пробный режим: по одному запросу к каждому нужному методу.
+
+Показывает, хватает ли прав у ключей, и сам определяет возможности магазина:
+  seller            — ключ Seller API работает;
+  premium, premium_plus — флаги из /v1/rating/summary;
+  premium_pro       — открывается /v1/product/prices/details (цена покупателя);
+  analytics_full    — /v1/analytics/data отдаёт показы и позицию (Premium Plus или Premium Pro);
+  reviews           — открываются отзывы (подписка «Управление отзывами» или Premium Pro);
+  ads, ads_cpc, ads_cpo, ads_banner — Performance API и какие типы кампаний есть.
+Ничего не меняет в магазине — только читает.
+"""
+import logging
+from datetime import timedelta
+
+from . import config, db, shops
+from .clients import PerformanceClient, SellerClient
+from .http import ApiError
+
+log = logging.getLogger("ozondata.probe")
+
+
+def _days(n):
+    return (config.now_msk() - timedelta(days=n)).strftime("%Y-%m-%d")
+
+
+def _seller_probes(ctx):
+    """(блок, метод, глагол, тело или функция, имя возможности или None)."""
+    y = _days(1)
+    since = (config.now_utc() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    to = config.iso(config.now_utc())
+    sku = ctx.get("sku")
+    skus = [str(sku)] if sku else []
+    return [
+        ("Ключ", "/v1/roles", "POST", {}, None),
+        ("Кабинет", "/v1/seller/info", "POST", {}, None),
+        ("Товары", "/v3/product/list", "POST", {"filter": {"visibility": "ALL"}, "last_id": "", "limit": 1}, None),
+        ("Товары", "/v3/product/info/list", "POST", {"sku": skus}, None),
+        ("Товары", "/v1/product/rating-by-sku", "POST", {"skus": skus}, None),
+        ("Цены", "/v5/product/info/prices", "POST", {"cursor": "", "filter": {"visibility": "ALL"}, "limit": 1}, None),
+        ("Цены", "/v1/product/prices/details", "POST", {"skus": skus}, "premium_pro"),
+        ("Акции", "/v1/actions", "GET", None, None),
+        ("Акции", "/v1/seller-actions/list", "POST", {"limit": 1}, None),
+        ("Заказы FBO", "/v3/posting/fbo/list", "POST",
+         {"filter": {"since": since, "to": to}, "limit": 1, "with": {"financial_data": True, "analytics_data": True}}, None),
+        ("Финансы", "/v1/finance/accrual/types", "POST", {}, None),
+        ("Финансы", "/v1/finance/accrual/by-day", "POST", {"date": y, "last_id": ""}, None),
+        ("Финансы", "/v1/report/finance/realization/list", "POST",
+         {"from": _days(70)[:7] + "-01", "to": y}, None),
+        ("Финансы", "/v1/finance/realization/by-day", "POST",
+         {"day": int(y[8:10]), "month": int(y[5:7]), "year": int(y[:4])}, None),
+        ("Аналитика", "/v1/analytics/data", "POST",
+         {"date_from": _days(7), "date_to": y, "dimension": ["sku", "day"],
+          "metrics": ["ordered_units", "hits_view", "position_category"], "limit": 1, "offset": 0}, "analytics_full"),
+        ("Остатки", "/v1/analytics/stocks", "POST", {"skus": skus}, None),
+        ("Остатки", "/v1/analytics/turnover/stocks", "POST", {"limit": 1, "offset": 0}, None),
+        ("Остатки", "/v1/product/info/stocks-by-warehouse/fbo", "POST", {"limit": 1, "skus": skus}, None),
+        ("Остатки", "/v1/cluster/list", "POST", {"cluster_type": "CLUSTER_TYPE_OZON"}, None),
+        ("Остатки", "/v1/warehouse/ozon/list", "POST", {}, None),
+        ("Поставки", "/v3/supply-order/list", "POST",
+         {"filter": {"states": ["COMPLETED", "IN_TRANSIT", "READY_TO_SUPPLY"]}, "limit": 1,
+          "sort_by": "ORDER_CREATION", "sort_dir": "DESC"}, None),
+        ("Возвраты", "/v1/returns/list", "POST",
+         {"filter": {"return_schema": "FBO", "logistic_return_date": {"time_from": since, "time_to": to}}, "limit": 1},
+         None),
+        ("Рейтинг", "/v1/rating/summary", "POST", {}, None),
+        ("Рейтинг", "/v1/rating/history", "POST", lambda: {
+            "date_from": _days(14) + "T00:00:00Z", "date_to": y + "T00:00:00Z",
+            "ratings": ctx.get("ratings") or ["rating_price"], "with_premium_scores": False}, None),
+        ("Отзывы", "/v2/review/count", "POST", {}, "reviews"),
+    ]
+
+
+def _status_of(e):
+    if isinstance(e, ApiError):
+        if e.no_access:
+            return "no_access"
+        if e.status == 0 and "не заданы" in e.message:
+            return "not_configured"
+    return "error"
+
+
+def run(shop, opener=None, save_raw=True):
+    """Проверить один магазин. Возвращает {'caps': {...}, 'results': [...], 'key_expires_at': ...}."""
+    code = shop["code"]
+    seller = SellerClient(shop, opener=opener, save_raw=save_raw)
+    caps = {"seller": False, "premium": False, "premium_plus": False, "premium_pro": False,
+            "analytics_full": False, "reviews": False, "ads": False, "ads_cpc": False,
+            "ads_cpo": False, "ads_banner": False}
+    results, ctx, extra = [], {}, {}
+    stamp = config.iso(config.now_utc())
+
+    def record(api, block, method, status, http_status, message):
+        results.append({"shop": code, "api": api, "method": method, "block": block, "seq": len(results),
+                        "status": status,
+                        "http_status": http_status, "message": (message or "")[:500], "collected_at": stamp})
+
+    # SKU для запросов, которым он нужен
+    if seller.configured:
+        try:
+            r = seller.post("/v3/product/list", {"filter": {"visibility": "ALL"}, "last_id": "", "limit": 1})
+            items = (r.get("result") or {}).get("items") or []
+            if items:
+                info = seller.post("/v3/product/info/list", {"product_id": [str(items[0]["product_id"])]})
+                its = info.get("items") or []
+                ctx["sku"] = its[0].get("sku") if its else items[0].get("sku")
+        except ApiError:
+            pass
+        try:
+            s = seller.post("/v1/rating/summary", {})
+            caps["premium"] = bool(s.get("premium"))
+            caps["premium_plus"] = bool(s.get("premium_plus"))
+            ctx["ratings"] = [i.get("rating") for g in s.get("groups") or [] for i in g.get("items") or []
+                              if i.get("rating")][:20]
+        except ApiError:
+            pass
+
+    for block, method, verb, body, cap in _seller_probes(ctx):
+        if callable(body):
+            body = body()
+        try:
+            if verb == "GET":
+                r = seller.get(method, retries=2)
+            else:
+                r = seller.post(method, body, retries=2)
+            msg = ""
+            if method == "/v1/roles":
+                caps["seller"] = True
+                extra["key_expires_at"] = r.get("expires_at")
+                extra["roles"] = [x.get("name") for x in r.get("roles") or []]
+                msg = "ключ действует до %s; роли: %s" % (r.get("expires_at"), ", ".join(extra["roles"]))
+            if cap:
+                caps[cap] = True
+            record("seller", block, method, "ok", 200, msg)
+        except ApiError as e:
+            record("seller", block, method, _status_of(e), e.status or None, e.message)
+
+    if not caps["seller"] and any(r["status"] == "ok" for r in results):
+        caps["seller"] = True
+    # Premium Pro даёт и полную аналитику
+    if caps["premium_pro"]:
+        caps["analytics_full"] = True
+
+    # ---- реклама ----
+    perf = PerformanceClient(shop, opener=opener, save_raw=save_raw)
+    if not perf.configured:
+        record("performance", "Реклама", "/api/client/token", "not_configured", None,
+               "ключи Performance API не заданы — реклама собираться не будет")
+    else:
+        try:
+            perf._token()
+            caps["ads"] = True
+            record("performance", "Реклама", "/api/client/token", "ok", 200, "")
+            camps = perf.get("/api/client/campaign")
+            lst = camps.get("list") or []
+            types = sorted({c.get("advObjectType") for c in lst if c.get("advObjectType")})
+            caps["ads_cpc"] = "SKU" in types
+            caps["ads_cpo"] = "SEARCH_PROMO" in types
+            caps["ads_banner"] = bool({"BANNER", "VIDEO_BANNER"} & set(types))
+            extra["ad_types"] = types
+            record("performance", "Реклама", "/api/client/campaign", "ok", 200,
+                   "кампаний: %d; типы: %s" % (len(lst), ", ".join(types) or "нет"))
+            for method, verb, params in [
+                ("/api/client/statistics/daily/json", "GET", {"dateFrom": _days(2), "dateTo": _days(1)}),
+                ("/api/client/statistics/expense/json", "GET", {"dateFrom": _days(2), "dateTo": _days(1)}),
+            ]:
+                try:
+                    perf.get(method, params)
+                    record("performance", "Реклама", method, "ok", 200, "")
+                except ApiError as e:
+                    record("performance", "Реклама", method, _status_of(e), e.status or None, e.message)
+        except ApiError as e:
+            record("performance", "Реклама", "/api/client/token", _status_of(e), e.status or None, e.message)
+
+    caps["checked_at"] = stamp
+    caps.update({k: v for k, v in extra.items()})
+    db.upsert("probe_results", results)
+    shops.set_caps(code, caps)
+    log.info("Проверка %s: %s", code, {k: v for k, v in caps.items() if isinstance(v, bool)})
+    return {"shop": code, "caps": caps, "results": results}

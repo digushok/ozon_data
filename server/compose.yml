@@ -1,0 +1,18 @@
+# Статистика Ozon на OMV (Compose-плагин). Порядок установки — в server/README.md.
+services:
+  ozon_data:
+    image: ghcr.io/digushok/ozon_data:latest
+    container_name: ozon_data
+    restart: unless-stopped
+    ports:
+      # только для самого сервера: снаружи — через Tailscale (см. README)
+      - "127.0.0.1:8768:8765"
+    environment:
+      TZ: Europe/Moscow
+    volumes:
+      - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/ozon_data/data:/data
+    # дать текущему запросу к Озону дописаться в базу при обновлении образа
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }

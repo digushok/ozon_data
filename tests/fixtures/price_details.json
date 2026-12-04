@@ -1,0 +1,152 @@
+{
+ "prices": [
+  {
+   "sku": 9001,
+   "offer_id": "SD64-B1",
+   "discount_percent": 18.5,
+   "customer_price": {
+    "amount": "852.45",
+    "currency": "RUB"
+   },
+   "price": {
+    "amount": "1101",
+    "currency": "RUB"
+   },
+   "price_indexes": [
+    {
+     "external_index_data": {
+      "min_price": {
+       "amount": "999",
+       "currency": "RUB"
+      },
+      "price_index": 0.95,
+      "url": "https://example.com/x"
+     },
+     "self_index_data": {}
+    }
+   ],
+   "weight_index": [
+    {
+     "self_wb_index": 1.02,
+     "self_wb_min_competitor_price": [
+      {
+       "amount": "990",
+       "currency": "RUB"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "sku": 9002,
+   "offer_id": "SD64-B2",
+   "discount_percent": 18.5,
+   "customer_price": {
+    "amount": "853.22",
+    "currency": "RUB"
+   },
+   "price": {
+    "amount": "1102",
+    "currency": "RUB"
+   },
+   "price_indexes": [
+    {
+     "external_index_data": {
+      "min_price": {
+       "amount": "999",
+       "currency": "RUB"
+      },
+      "price_index": 0.95,
+      "url": "https://example.com/x"
+     },
+     "self_index_data": {}
+    }
+   ],
+   "weight_index": [
+    {
+     "self_wb_index": 1.02,
+     "self_wb_min_competitor_price": [
+      {
+       "amount": "990",
+       "currency": "RUB"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "sku": 9003,
+   "offer_id": "USB32-A",
+   "discount_percent": 18.5,
+   "customer_price": {
+    "amount": "854.0",
+    "currency": "RUB"
+   },
+   "price": {
+    "amount": "1103",
+    "currency": "RUB"
+   },
+   "price_indexes": [
+    {
+     "external_index_data": {
+      "min_price": {
+       "amount": "999",
+       "currency": "RUB"
+      },
+      "price_index": 0.95,
+      "url": "https://example.com/x"
+     },
+     "self_index_data": {}
+    }
+   ],
+   "weight_index": [
+    {
+     "self_wb_index": 1.02,
+     "self_wb_min_competitor_price": [
+      {
+       "amount": "990",
+       "currency": "RUB"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "sku": 9004,
+   "offer_id": "PB20K",
+   "discount_percent": 18.5,
+   "customer_price": {
+    "amount": "854.77",
+    "currency": "RUB"
+   },
+   "price": {
+    "amount": "1104",
+    "currency": "RUB"
+   },
+   "price_indexes": [
+    {
+     "external_index_data": {
+      "min_price": {
+       "amount": "999",
+       "currency": "RUB"
+      },
+      "price_index": 0.95,
+      "url": "https://example.com/x"
+     },
+     "self_index_data": {}
+    }
+   ],
+   "weight_index": [
+    {
+     "self_wb_index": 1.02,
+     "self_wb_min_competitor_price": [
+      {
+       "amount": "990",
+       "currency": "RUB"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

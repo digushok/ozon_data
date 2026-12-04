@@ -1,0 +1,16 @@
+# Памятка для разработки
+
+- Сбор статистики Ozon FBO по нескольким магазинам. Сервер — OMV на Pentium E2180 (без SSE4):
+  **никаких numpy/pandas/pyarrow/openpyxl в коде программы**, только стандартная библиотека
+  (+ необязательный truststore). Parquet и XLSX — свои писатели (`ozondata/parquet.py`, `ozondata/xlsx.py`).
+- Интерфейс в стиле программ «Поставки»/rFBS: `static/` (одна страница без библиотек), сервер —
+  `ozondata/server.py` (ThreadingHTTPServer), расписание — `ozondata/scheduler.py` (без cron).
+- Ключи — только в `DATA_DIR/shops.json` (вводятся в «Настройках»). `data/`, `.env` в git не попадают.
+- Новая таблица = запись в `db.TABLES` (это и словарь данных: `python -m ozondata dictionary`).
+  Запись — только `db.upsert` по естественному ключу (повторный сбор не плодит дубли).
+- Новый блок сбора = модуль в `ozondata/collectors/` с `register(Collector(...))`, импорт в `load_all()`,
+  проба доступа в `probe.py`, ответ в `mock.py`, тест в `tests/`.
+- Новый показатель для «Аналитики» = колонка в `mart_daily_sku` + расчёт в `mart.rebuild` + строка в `mart.METRICS`.
+- Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
+- Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
+- Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

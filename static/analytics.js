@@ -1,0 +1,170 @@
+"use strict";
+// Вкладка «Аналитика»: линейный график по дням + таблица товар × день с тепловой шкалой.
+// Цвета серий — фиксированный порядок, цвет закреплён за товаром (не за местом в рейтинге).
+
+const PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const HEAT = ["#cce3fd", "#a6cdfa", "#7cb3f4", "#5097ea", "#2f7bd6", "#1b5eaf", "#0e3d7e"];
+const AN = { meta: null, data: null, shown: null, colors: {} };
+
+const UNITS = {
+  rub: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 0 }) + " ₽",
+  pct: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " %",
+  ratio: (v) => (v * 100).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " %",
+  num: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 2 }),
+  int: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 0 }),
+};
+const fmtV = (v, unit) => (v == null ? "" : (UNITS[unit] || UNITS.num)(v));
+const isoDay = (d) => d.toISOString().slice(0, 10);
+const shortDay = (iso) => iso.slice(8, 10) + "." + iso.slice(5, 7);
+const label = (it) => (it.offer_id || String(it.sku)) + (shopSel() ? "" : " · " + it.shop);
+
+function anRange(days) {
+  const to = new Date(Date.now() + 3 * 3600e3);
+  const from = new Date(to - (days - 1) * 86400e3);
+  $("#anFrom").value = isoDay(from);
+  $("#anTo").value = isoDay(to);
+}
+
+async function loadAnalytics() {
+  AN.meta = await api("/api/analytics/meta", { shop: shopSel() });
+  const ms = $("#anMetric");
+  const cur = ms.value || localStorage.getItem("anMetric") || AN.meta.metrics[0].id;
+  ms.innerHTML = AN.meta.metrics.map((m) => `<option value="${m.id}">${esc(m.title)}</option>`).join("");
+  ms.value = AN.meta.metrics.some((m) => m.id === cur) ? cur : AN.meta.metrics[0].id;
+  const gs = $("#anGroup");
+  const g0 = gs.value;
+  const groups = [...new Set(AN.meta.skus.map((s) => s.group_key).filter(Boolean))].sort();
+  gs.innerHTML = `<option value="">Все товары</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+  gs.value = groups.includes(g0) ? g0 : "";
+  if (!$("#anFrom").value) anRange(14);
+  await drawAnalytics();
+}
+
+async function drawAnalytics() {
+  const metric = $("#anMetric").value;
+  const m = AN.meta.metrics.find((x) => x.id === metric);
+  localStorage.setItem("anMetric", metric);
+  AN.data = await api("/api/analytics", { shop: shopSel(), metric, from: $("#anFrom").value, to: $("#anTo").value, group: $("#anGroup").value });
+  AN.unit = m.unit;
+  $("#anTitle").textContent = m.title;
+  const items = AN.data.items;
+  // цвет закрепляется за товаром при первом появлении и больше не меняется
+  for (const it of items) if (!(it.key in AN.colors)) AN.colors[it.key] = Object.keys(AN.colors).length;
+  const withData = items.filter((it) => Object.keys(it.values).length);
+  if (!AN.shown || !AN.shown.some((k) => items.some((i) => i.key === k))) AN.shown = withData.slice(0, 8).map((i) => i.key);
+  AN.shown = AN.shown.filter((k) => items.some((i) => i.key === k));
+  $("#anSub").textContent = `${items.length} товаров · ${AN.data.dates.length} дн · ${shopSel() || "все магазины"}`;
+  renderChart();
+  renderAnTable();
+}
+
+function colorOf(key) {
+  const i = AN.shown.indexOf(key);
+  return i < 0 ? null : PALETTE[i % PALETTE.length];
+}
+
+function niceTicks(lo, hi, n = 5) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step0 = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * p).find((s) => s >= step0);
+  const t = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) t.push(+v.toFixed(10));
+  if (t[t.length - 1] < hi) t.push(t[t.length - 1] + step);
+  return t;
+}
+
+function renderChart() {
+  const box = $("#anChart");
+  const dates = AN.data.dates;
+  const series = AN.shown.map((k) => AN.data.items.find((i) => i.key === k)).filter(Boolean);
+  const vals = series.flatMap((s) => Object.values(s.values));
+  if (!vals.length) {
+    box.innerHTML = `<div class="empty">Нет данных за период. Данные появятся после первого сбора цен.</div>`;
+    $("#anLegend").innerHTML = "";
+    return;
+  }
+  const W = Math.max(box.clientWidth, 320), H = 300, L = 64, R = 16, T = 12, B = 30;
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const ticks = niceTicks(lo, hi);
+  lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const x = (i) => L + (dates.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (dates.length - 1));
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1));
+  const every = Math.ceil(dates.length / Math.max(2, Math.floor((W - L - R) / 56)));
+  let g = ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="gl"/><text x="${L - 8}" y="${y(t) + 4}" class="ax" text-anchor="end">${esc(fmtV(t, AN.unit))}</text>`).join("");
+  g += dates.map((d, i) => (i % every === 0 ? `<text x="${x(i)}" y="${H - 8}" class="ax" text-anchor="middle">${shortDay(d)}</text>` : "")).join("");
+  for (const s of series) {
+    const c = colorOf(s.key);
+    let path = "", pen = false;
+    dates.forEach((d, i) => {
+      const v = s.values[d];
+      if (v == null) { pen = false; return; }
+      path += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1);
+      pen = true;
+    });
+    g += `<path d="${path}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    // точки показываем, только если дней мало — иначе только линия
+    if ((W - L - R) / Math.max(1, dates.length - 1) >= 24) dates.forEach((d, i) => { const v = s.values[d]; if (v != null) g += `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${c}" stroke="#fff" stroke-width="2"/>`; });
+  }
+  g += `<line id="anCross" class="cross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/>`;
+  box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${esc($("#anTitle").textContent)}">${g}<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="anHit"/></svg><div class="tip hidden" id="anTip"></div>`;
+  const hit = $("#anHit"), tip = $("#anTip"), cross = $("#anCross");
+  hit.addEventListener("mousemove", (e) => {
+    const r = hit.getBoundingClientRect();
+    const i = Math.max(0, Math.min(dates.length - 1, Math.round(((e.clientX - r.left) / (W - L - R)) * (dates.length - 1))));
+    const d = dates[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    const rows = series.map((s) => [s, s.values[d]]).sort((a, b) => (b[1] ?? -Infinity) - (a[1] ?? -Infinity));
+    tip.innerHTML = `<b>${shortDay(d)}.${d.slice(0, 4)}</b>` + rows.map(([s, v]) => `<div><i style="background:${colorOf(s.key)}"></i><span>${esc(label(s))}</span><b>${v == null ? "—" : esc(fmtV(v, AN.unit))}</b></div>`).join("");
+    tip.classList.remove("hidden");
+    const px = x(i) + 14, left = px + tip.offsetWidth > W ? x(i) - tip.offsetWidth - 14 : px;
+    tip.style.left = left + "px"; tip.style.top = "8px";
+  });
+  hit.addEventListener("mouseleave", () => { tip.classList.add("hidden"); cross.setAttribute("visibility", "hidden"); });
+  $("#anLegend").innerHTML = series.map((s) => `<span title="${esc(s.name || "")}"><i style="background:${colorOf(s.key)}"></i>${esc(label(s))}</span>`).join("");
+}
+
+function renderAnTable() {
+  const dates = AN.data.dates, items = AN.data.items;
+  const all = items.flatMap((i) => Object.values(i.values));
+  const lo = Math.min(...all), hi = Math.max(...all);
+  const cell = (v) => {
+    if (v == null) return `<td class="hm none"></td>`;
+    const k = hi === lo ? 3 : Math.round(((v - lo) / (hi - lo)) * (HEAT.length - 1));
+    return `<td class="hm" style="background:${HEAT[k]};color:${k >= 4 ? "#fff" : "var(--ink)"}">${esc(fmtV(v, AN.unit))}</td>`;
+  };
+  if (!items.length) { $("#anTable").innerHTML = `<div class="empty">Нет товаров с данными за период.</div>`; return; }
+  $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th>${AN.data.dates.length ? "" : ""}<th class="r">Итог</th>${dates.map((d) => `<th class="r">${shortDay(d)}</th>`).join("")}</tr></thead><tbody>${items.map((it) => {
+    const c = colorOf(it.key);
+    return `<tr><td><label class="sw"><input type="checkbox" data-key="${esc(it.key)}" ${c ? "checked" : ""}><i style="background:${c || "transparent"}"></i></label></td><td class="nm"><b>${esc(it.offer_id || it.sku)}</b><span>${esc(it.name || "")}${shopSel() ? "" : " · " + esc(it.shop)}</span></td><td class="r nw"><b>${esc(fmtV(it.total, AN.unit))}</b></td>${dates.map((d) => cell(it.values[d])).join("")}</tr>`;
+  }).join("")}</tbody></table>`;
+  $$("#anTable input[type=checkbox]").forEach((cb) => cb.addEventListener("change", () => {
+    const k = cb.dataset.key;
+    if (cb.checked) {
+      if (AN.shown.length >= 8) { cb.checked = false; return toast("На графике не больше 8 товаров — снимите галочку с другого", true); }
+      AN.shown.push(k);
+    } else AN.shown = AN.shown.filter((x) => x !== k);
+    renderChart(); renderAnTable();
+  }));
+}
+
+function anCsv() {
+  if (!AN.data) return;
+  const dates = AN.data.dates;
+  const num = (v) => (v == null ? "" : String(v).replace(".", ","));
+  const lines = [["Магазин", "SKU", "Артикул", "Название", "Группа", "Итог", ...dates].join(";")];
+  for (const it of AN.data.items) lines.push([it.shop, it.sku, it.offer_id || "", `"${(it.name || "").replace(/"/g, '""')}"`, it.group || "", num(it.total), ...dates.map((d) => num(it.values[d]))].join(";"));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv" }));
+  a.download = `${$("#anMetric").value}_${$("#anFrom").value}_${$("#anTo").value}.csv`;
+  a.click();
+}
+
+$$("#anRange button").forEach((b) => b.addEventListener("click", () => {
+  $$("#anRange button").forEach((x) => x.classList.toggle("on", x === b));
+  anRange(+b.dataset.days); drawAnalytics();
+}));
+["#anFrom", "#anTo"].forEach((s) => $(s).addEventListener("change", () => { $$("#anRange button").forEach((x) => x.classList.remove("on")); drawAnalytics(); }));
+$("#anMetric").addEventListener("change", drawAnalytics);
+$("#anGroup").addEventListener("change", () => { AN.shown = null; drawAnalytics(); });
+$("#anCsv").addEventListener("click", anCsv);
+window.addEventListener("resize", () => { if (AN.data && !$("#tab-analytics").classList.contains("hidden")) renderChart(); });
