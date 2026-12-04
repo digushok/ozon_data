@@ -34,3 +34,23 @@ class GroupsTest(DataTest):
         self.assertEqual(a, groups.normalize("Карта памяти «microSDXC» 64 ГБ (партия 2)"))
         self.assertEqual(a, groups.normalize("Карта памяти microSDXC 64 ГБ v2"))
         self.assertNotEqual(a, groups.normalize("Карта памяти microSDXC 128 ГБ"))
+
+    def test_propose_by_created_date(self):
+        self.assertEqual(groups.propose("Карта", "A", "2026-11-20T22:30:00Z"), "2026-11-21")  # дата по Москве
+        self.assertEqual(groups.propose("Карта (партия 2)", "A", None), "карта")               # нет даты — по названию
+        self.assertEqual(groups.propose("Карта (партия 2)", "A", "2026-11-20T10:00:00Z", "name"), "карта")
+
+    def test_modes_and_manual(self):
+        from ozondata import runner, shops
+        from ozondata.mock import MockOzon
+        self.add_shops(1)
+        runner.run("M1", "products", opener=MockOzon(), sleep=lambda s: None)
+        g = {r["sku"]: r["group_key"] for r in groups.listing("M1")}
+        self.assertEqual(g, {9001: "2026-11-01", 9003: "2026-11-01", 9002: "2026-11-21", 9004: "2026-11-21"})
+        groups.set_manual("M1", 9004, "Повербанки")
+        groups.set_mode("name")
+        g = {r["sku"]: r["group_key"] for r in groups.listing("M1")}
+        self.assertEqual(g[9001], g[9002])            # по названию партии карт объединились
+        self.assertEqual(g[9004], "Повербанки")       # ручная группа не тронута
+        groups.set_mode("created")
+        self.assertEqual({r["sku"]: r["group_key"] for r in groups.listing("M1")}[9003], "2026-11-01")

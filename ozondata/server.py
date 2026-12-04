@@ -194,7 +194,12 @@ def api_exports(_):
 
 
 def api_groups(b):
-    return {"groups": groups.listing(b["shop"])}
+    return {"groups": groups.listing(b["shop"]), "mode": groups.mode(), "modes": groups.MODES}
+
+
+def api_groups_mode(b):
+    groups.set_mode(b["mode"])
+    return {"ok": True, "mode": groups.mode()}
 
 
 def api_group_set(b):
@@ -236,7 +241,7 @@ ROUTES = {
     "/api/collect": api_collect, "/api/runs": api_runs, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
-    "/api/groups": api_groups, "/api/group/set": api_group_set,
+    "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set,
     "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
     "/api/settings": api_settings, "/api/log": api_log,
 }

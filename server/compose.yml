@@ -5,8 +5,8 @@ services:
     container_name: ozon_data
     restart: unless-stopped
     ports:
-      # только для самого сервера: снаружи — через Tailscale (см. README)
-      - "127.0.0.1:8768:8765"
+      # только для самого сервера (8768 на kucha занят контейнером characteristics); снаружи — через Tailscale, см. README
+      - "127.0.0.1:8769:8765"
     environment:
       TZ: Europe/Moscow
     volumes:

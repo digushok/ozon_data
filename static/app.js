@@ -178,12 +178,21 @@ async function loadGroups() {
   const code = shopSel() || (S && S.shops[0] && S.shops[0].code);
   if (!code) { $("#grpTable").innerHTML = `<tr class="empty"><td>Нет магазинов</td></tr>`; return; }
   const d = await api("/api/groups", { shop: code });
-  $("#grpTable").innerHTML = `<thead><tr><th>Магазин</th><th>SKU</th><th>Артикул</th><th>Товар</th><th>Группа</th><th></th></tr></thead><tbody>` +
-    (d.groups.length ? d.groups.map((g) => `<tr><td>${esc(g.shop)}</td><td class="mono">${g.sku}</td><td>${esc(g.offer_id)}</td><td class="pname" title="${esc(g.name)}">${esc(g.name)}</td><td><input class="grp" data-sku="${g.sku}" value="${esc(g.source === "manual" ? g.group_key : "")}" placeholder="${esc(g.group_key)}"></td><td class="small ${g.source === "manual" ? "src-manual" : "muted"}">${g.source === "manual" ? "вручную" : "авто"}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Товаров пока нет — они появятся после первого сбора</td></tr>`) + "</tbody>";
+  const gm = $("#grpMode");
+  gm.innerHTML = Object.entries(d.modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
+  gm.value = d.mode;
+  const fmtD = (iso) => (iso ? iso.slice(8, 10) + "." + iso.slice(5, 7) + "." + iso.slice(0, 4) : "—");
+  $("#grpTable").innerHTML = `<thead><tr><th>Магазин</th><th>SKU</th><th>Артикул</th><th>Товар</th><th>Карточка создана</th><th>Группа</th><th></th></tr></thead><tbody>` +
+    (d.groups.length ? d.groups.map((g) => `<tr><td>${esc(g.shop)}</td><td class="mono">${g.sku}</td><td>${esc(g.offer_id)}</td><td class="pname" title="${esc(g.name)}">${esc(g.name)}</td><td class="nw">${fmtD(g.created_date)}</td><td><input class="grp" data-sku="${g.sku}" value="${esc(g.source === "manual" ? g.group_key : "")}" placeholder="${esc(g.group_key)}"></td><td class="small ${g.source === "manual" ? "src-manual" : "muted"}">${g.source === "manual" ? "вручную" : "авто"}</td></tr>`).join("") : `<tr class="empty"><td colspan="7">Товаров пока нет — они появятся после первого сбора</td></tr>`) + "</tbody>";
   $$("#grpTable input.grp").forEach((i) => i.addEventListener("change", async () => {
     try { await api("/api/group/set", { shop: code, sku: +i.dataset.sku, group: i.value }); toast("Сохранено"); loadGroups(); } catch (e) { toast(e.message, true); }
   }));
 }
+
+$("#grpMode").addEventListener("change", async (e) => {
+  try { await api("/api/groups/mode", { mode: e.target.value }); toast("Автогруппы пересчитаны"); loadGroups(); }
+  catch (err) { toast(err.message, true); }
+});
 
 // ---------------- журнал ----------------
 async function loadJournal() {

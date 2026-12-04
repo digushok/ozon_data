@@ -21,6 +21,11 @@ PRODUCTS = [
 ]
 
 
+# две партии: первые карточки созданы 1 ноября, вторая партия — 20 ноября (22:30 UTC = 21 ноября по Москве)
+CREATED = {101: "2026-11-01T10:00:00Z", 102: "2026-11-20T22:30:00Z", 103: "2026-11-01T12:00:00Z",
+           104: "2026-11-20T22:40:00Z"}
+
+
 def _days(a, b):
     d, end = date.fromisoformat(a[:10]), date.fromisoformat(b[:10])
     while d <= end:
@@ -99,7 +104,7 @@ class MockOzon:
         for p, s, o, n in PRODUCTS:
             if (ids and p in ids) or (skus and s in skus) or (not ids and not skus):
                 out.append({"id": p, "sku": s, "offer_id": o, "name": n, "barcodes": ["460%07d" % p],
-                            "description_category_id": 17028922, "type_id": 91565, "created_at": "2026-11-01T10:00:00Z",
+                            "description_category_id": 17028922, "type_id": 91565, "created_at": CREATED[p],
                             "updated_at": "2026-12-01T10:00:00Z", "is_archived": False, "is_autoarchived": False,
                             "statuses": {"status_name": "Продается", "moderate_status": "approved"},
                             "visibility_details": {"has_price": True, "has_stock": True},
