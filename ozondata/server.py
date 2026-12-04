@@ -210,7 +210,8 @@ def api_analytics_meta(b):
     if shop:
         q += " WHERE shop=?"
         args = (shop,)
-    return {"metrics": [{"id": m[0], "title": m[1], "unit": m[2]} for m in mart.METRICS],
+    return {"metrics": [{"id": m[0], "title": m[1], "unit": m[2],
+                         "agg": "ratio" if isinstance(m[3], tuple) else m[3]} for m in mart.METRICS],
             "skus": db.rows(q + " ORDER BY group_key, sku", args)}
 
 

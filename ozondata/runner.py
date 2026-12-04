@@ -94,7 +94,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     from . import mart
     for shop in targets:
         try:
-            mart.rebuild(shop["code"])
+            mart.rebuild(shop["code"], extra.get("date_from"))
         except Exception:
             log.error("Витрина %s не пересчиталась:\n%s", shop["code"], traceback.format_exc())
     errors = [r for r in report if r["status"] == "error"]

@@ -265,3 +265,6 @@ main { padding-bottom: 60px; }
   .tabs { overflow-x: auto; max-width: 100%; scrollbar-width: none; }
   .tabs button { white-space: nowrap; padding: 7px 14px; }
 }
+.heat tr.total td { background: #f5f6fa; border-bottom: 2px solid var(--line); }
+.chart-legend i.dash, .sw i.dash, .tip i.dash { width: 16px; height: 0; border: 0; border-top: 2px dashed #3d4150; border-radius: 0; }
+.tip .tot { border-bottom: 1px solid var(--line); padding-bottom: 3px; margin-bottom: 3px; }

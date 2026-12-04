@@ -1,0 +1,230 @@
+"""Реклама (Performance API): кампании, расход по дням, «оплата за клик» по товарам, «оплата за заказ» по заказам.
+
+Каждый день перекачиваются последние history_days дней (данные за последние дни Озон досчитывает).
+Асинхронные отчёты: не больше одного одновременно на аккаунт, до 10 кампаний и 62 дней в отчёте.
+"""
+import logging
+from datetime import date, timedelta
+
+from .. import config, db, perfreport
+from ..http import ApiError
+from . import register
+from .util import chunks, dumps
+
+log = logging.getLogger("ozondata.ads")
+
+REPORT_DAYS = 62
+REPORT_CAMPAIGNS = 10
+
+
+def period(ctx):
+    today = date.fromisoformat(ctx.date_msk)
+    d_from = ctx.extra.get("date_from") or (today - timedelta(days=int(ctx.settings["history_days"]))).isoformat()
+    return d_from, today.isoformat()
+
+
+def windows(d_from, d_to, days=REPORT_DAYS):
+    a, end = date.fromisoformat(d_from), date.fromisoformat(d_to)
+    while a <= end:
+        b = min(end, a + timedelta(days=days - 1))
+        yield a.isoformat(), b.isoformat()
+        a = b + timedelta(days=1)
+
+
+def _rub_micro(v):
+    try:
+        return round(int(v) / 1e6, 2) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def campaigns(ctx):
+    lst, page = [], 1
+    while True:
+        r = ctx.perf.get("/api/client/campaign", {"page": page, "pageSize": 100})
+        part = r.get("list") or []
+        lst += part
+        total = int(r.get("total") or 0)
+        if len(part) < 100 or (total and len(lst) >= total):
+            break
+        page += 1
+    return lst
+
+
+def wait_report(ctx, uuid, timeout=1200):
+    """Ждём готовности асинхронного отчёта и скачиваем его (байты)."""
+    waited, i = 0, 0
+    while True:
+        st = ctx.perf.get("/api/client/statistics/" + uuid)
+        state = st.get("state")
+        if state == "OK":
+            break
+        if state == "ERROR":
+            raise ApiError(0, "Озон не сформировал отчёт: %s" % (st.get("error") or "ошибка"), "/api/client/statistics")
+        if waited >= timeout:
+            raise ApiError(0, "отчёт %s не готов за %d с" % (uuid, timeout), "/api/client/statistics")
+        pause = min(30, 3 * (i + 1))
+        ctx.perf.sleep(pause)
+        waited += pause
+        i += 1
+    return ctx.perf.get("/api/client/statistics/report", {"UUID": uuid}, raw_bytes=True)
+
+
+# ---------------- кампании и расход по дням ----------------
+
+def parse_campaigns(shop, date_msk, lst):
+    out = []
+    for c in lst:
+        out.append({
+            "shop": shop, "date_msk": date_msk, "campaign_id": str(c.get("id")), "title": c.get("title"),
+            "adv_object_type": c.get("advObjectType"), "payment_type": c.get("paymentType"), "state": c.get("state"),
+            "placement": c.get("placement") if isinstance(c.get("placement"), str) else dumps(c.get("placement")),
+            "strategy": c.get("productAutopilotStrategy"),
+            "budget": _rub_micro(c.get("budget")), "daily_budget": _rub_micro(c.get("dailyBudget")),
+            "weekly_budget": _rub_micro(c.get("weeklyBudget")),
+            "from_date": c.get("fromDate"), "to_date": c.get("toDate"),
+            "is_autocreated": 1 if c.get("isAutocreated") else 0 if c.get("isAutocreated") is not None else None,
+            "raw_json": dumps(c),
+        })
+    return out
+
+
+def parse_campaign_days(shop, pairs, fields):
+    out = {}
+    for cid, row in pairs:
+        v, _ = perfreport.normalize(row, perfreport.CAMPAIGN_DAY)
+        cid = v.get("campaign_id") or cid
+        if not cid or not v.get("date"):
+            continue
+        r = out.setdefault((cid, v["date"]), {"shop": shop, "date_msk": v["date"], "campaign_id": str(cid)})
+        for f in fields:
+            if v.get(f) is not None:
+                r[f] = v[f]
+    return list(out.values())
+
+
+@register(name="ads_campaigns", title="Реклама: кампании и расход по дням", group="ads", kind="history",
+          schedule="daily", needs="ads", api="performance", order=60,
+          tables=["ad_campaigns", "hist_ad_campaign_day"])
+def run_campaigns(ctx):
+    lst = campaigns(ctx)
+    n = db.upsert("ad_campaigns", parse_campaigns(ctx.code, ctx.date_msk, lst))
+    d_from, d_to = period(ctx)
+    for a, b in windows(d_from, d_to):
+        r = ctx.perf.get("/api/client/statistics/daily/json", {"dateFrom": a, "dateTo": b})
+        n += db.upsert("hist_ad_campaign_day", parse_campaign_days(
+            ctx.code, perfreport.iter_rows(r),
+            ["title", "views", "clicks", "expense", "avg_bid", "orders", "orders_money"]))
+        r = ctx.perf.get("/api/client/statistics/expense/json", {"dateFrom": a, "dateTo": b})
+        n += db.upsert("hist_ad_campaign_day", parse_campaign_days(
+            ctx.code, perfreport.iter_rows(r), ["title", "expense_bonus", "expense_account"]))
+    return n
+
+
+# ---------------- оплата за клик: товары по дням ----------------
+
+def parse_sku_rows(shop, pairs, source, campaign=None):
+    out = {}
+    for cid, row in pairs:
+        v, extra = perfreport.normalize(row, perfreport.SKU_DAY)
+        cid = v.pop("campaign_id", None) or cid or campaign
+        if not v.get("sku") or not v.get("date") or not cid:
+            continue
+        r = {"shop": shop, "date_msk": v.pop("date"), "campaign_id": str(cid), "source": source,
+             "extra_json": dumps(extra)}
+        r.update(v)
+        out[(r["date_msk"], r["campaign_id"], r["sku"])] = r
+    return list(out.values())
+
+
+def _cpc_campaign_ids(ctx, d_from):
+    """Кампании «оплата за клик», по которым был расход за период (экономим лимиты отчётов)."""
+    ids = {r["campaign_id"] for r in db.rows(
+        """SELECT DISTINCT c.campaign_id FROM hist_ad_campaign_day c
+           JOIN ad_campaigns a ON a.shop=c.shop AND a.campaign_id=c.campaign_id
+           WHERE c.shop=? AND c.date_msk>=? AND COALESCE(c.expense,0)+COALESCE(c.views,0)>0
+             AND a.adv_object_type='SKU'""", (ctx.code, d_from))}
+    if ids:
+        return sorted(ids)
+    return sorted({r["campaign_id"] for r in db.rows(
+        """SELECT campaign_id FROM ad_campaigns WHERE shop=? AND adv_object_type='SKU'
+           AND date_msk=(SELECT MAX(date_msk) FROM ad_campaigns WHERE shop=?)
+           AND COALESCE(state,'') NOT IN ('CAMPAIGN_STATE_ARCHIVED')""", (ctx.code, ctx.code))})
+
+
+@register(name="ads_cpc_sku", title="Реклама «оплата за клик» по товарам и дням", group="ads", kind="history",
+          schedule="daily", needs="ads_cpc", api="performance", order=61, tables=["hist_ad_sku_day"])
+def run_cpc_sku(ctx):
+    d_from, d_to = period(ctx)
+    ids = _cpc_campaign_ids(ctx, d_from)
+    if not ids:
+        return 0
+    n = 0
+    # 1) быстрый метод: только за вчера, зато без очереди отчётов и с готовым ДРР
+    yday = (date.fromisoformat(ctx.date_msk) - timedelta(days=1)).isoformat()
+    quick_err = None
+    try:
+        for part in chunks(ids, 100):
+            r = ctx.perf.post("/api/client/statistics/products/sku",
+                              {"campaignIds": part, "dateFrom": yday, "dateTo": yday})
+            n += db.upsert("hist_ad_sku_day", parse_sku_rows(ctx.code, perfreport.iter_rows(r), "products_sku"))
+    except ApiError as e:
+        quick_err = e
+        log.warning("%s: /statistics/products/sku: %s", ctx.code, e)
+    # 2) асинхронный отчёт с группировкой по дням — за весь период
+    for a, b in windows(d_from, d_to):
+        for part in chunks(ids, REPORT_CAMPAIGNS):
+            r = ctx.perf.post("/api/client/statistics/json",
+                              {"campaigns": part, "dateFrom": a, "dateTo": b, "groupBy": "DATE"})
+            data = wait_report(ctx, r["UUID"])
+            pairs = perfreport.decode(data)
+            n += db.upsert("hist_ad_sku_day", parse_sku_rows(
+                ctx.code, pairs, "report", campaign=part[0] if len(part) == 1 else None))
+    if quick_err and not n:
+        raise quick_err
+    return n
+
+
+# ---------------- оплата за заказ: каждый заказ ----------------
+
+def parse_cpo(shop, pairs, report):
+    out = {}
+    for _, row in pairs:
+        v, extra = perfreport.normalize(row, perfreport.CPO_ORDER)
+        if not v.get("sku") and not v.get("adv_sku"):
+            continue
+        key = v.get("order_id") or v.get("order_number")
+        if not key:
+            key = "%s|%s|%s" % (v.get("date"), v.get("sku"), v.get("price"))
+        r = {"shop": shop, "report": report, "order_key": str(key), "date_msk": v.pop("date", None),
+             "extra_json": dumps(extra)}
+        r.update(v)
+        r["sku"] = r.get("sku") or r.get("adv_sku")
+        out[(r["order_key"], r["sku"])] = r
+    return list(out.values())
+
+
+@register(name="ads_cpo", title="Реклама «оплата за заказ» по заказам", group="ads", kind="history",
+          schedule="daily", needs="ads_cpo", api="performance", order=62, tables=["hist_ad_cpo_order"])
+def run_cpo(ctx):
+    d_from, d_to = period(ctx)
+    n, errors, ok = 0, [], 0
+    for a, b in windows(d_from, d_to):
+        t_from, t_to = a + "T00:00:00+03:00", b + "T23:59:59+03:00"
+        for report, call in (
+            ("selected", lambda: ctx.perf.post("/api/client/statistic/orders/generate/json",
+                                               {"from": t_from, "to": t_to})),
+            ("all_sku", lambda: ctx.perf.get("/api/client/statistics/all_sku_promo/orders/generate/json",
+                                             {"timeBounds.from": t_from, "timeBounds.to": t_to})),
+        ):
+            try:
+                r = call()
+                data = wait_report(ctx, r["UUID"])
+                n += db.upsert("hist_ad_cpo_order", parse_cpo(ctx.code, perfreport.decode(data), report))
+                ok += 1
+            except ApiError as e:
+                errors.append("%s: %s" % (report, e))
+                log.warning("%s: оплата за заказ (%s): %s", ctx.code, report, e)
+    if errors and not ok:
+        raise ApiError(0, "; ".join(errors)[:900], "ads_cpo")
+    return n

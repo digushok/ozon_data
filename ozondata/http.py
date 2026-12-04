@@ -46,7 +46,7 @@ class RateLimiter:
         self.last = 0.0
         self.last_method = {}
 
-    def wait(self, method):
+    def wait(self, method, sleep=time.sleep):
         with self.lock:
             now = time.monotonic()
             t = max(now, self.last + self.interval)
@@ -58,7 +58,7 @@ class RateLimiter:
                 self.last_method[method] = t
         delay = t - time.monotonic()
         if delay > 0:
-            time.sleep(delay)
+            sleep(delay)
 
 
 def _parse(raw):

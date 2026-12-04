@@ -6,6 +6,9 @@
 import io
 import json
 import random
+import re
+import uuid
+from datetime import date, timedelta
 import urllib.error
 import urllib.parse
 from email.message import Message
@@ -16,6 +19,13 @@ PRODUCTS = [
     (103, 9003, "USB32-A", "Флешка USB 3.2 32 ГБ"),
     (104, 9004, "PB20K", "Повербанк 20000 мА·ч"),
 ]
+
+
+def _days(a, b):
+    d, end = date.fromisoformat(a[:10]), date.fromisoformat(b[:10])
+    while d <= end:
+        yield d.isoformat()
+        d += timedelta(days=1)
 
 
 class _Resp:
@@ -48,6 +58,7 @@ class MockOzon:
         self.fail = dict(fail or {})        # путь → HTTP-код ошибки
         self.calls = []
         self.rnd = random.Random(seed)
+        self.reports = {}                   # UUID → (вид, параметры), для асинхронных отчётов рекламы
 
     def __call__(self, req, timeout):
         url = urllib.parse.urlparse(req.full_url)
@@ -56,6 +67,11 @@ class MockOzon:
         self.calls.append(path)
         if path in self.fail:
             raise _err(req, self.fail[path], "mock failure")
+        m = re.fullmatch(r"/api/client/statistics/([0-9a-f-]{36})", path)
+        if m:
+            return _Resp(200, json.dumps(self._report_state(m.group(1))).encode())
+        if path == "/api/client/statistics/report":
+            return self._report_file(urllib.parse.parse_qs(url.query)["UUID"][0])
         fn = getattr(self, "_" + path.strip("/").replace("/", "_").replace("-", "_"), None)
         if fn is None:
             return _Resp(200, b"{}")
@@ -148,9 +164,22 @@ class MockOzon:
         return {"total": 10}
 
     def _v1_analytics_data(self, b, q, r):
-        if not self.premium_pro and any(m not in ("revenue", "ordered_units") for m in b.get("metrics") or []):
+        metrics = b.get("metrics") or []
+        if not self.premium_pro and any(m not in ("revenue", "ordered_units") for m in metrics):
             return _err(r, 403, "metric is not available")
-        return {"result": {"data": [], "totals": []}}
+        rows = []
+        for d in _days(b["date_from"], b["date_to"]):
+            for _, sku, _, name in PRODUCTS:
+                rnd = random.Random("a%s%s" % (sku, d))
+                units = rnd.randint(2, 14)
+                vals = {"revenue": round(units * rnd.uniform(800, 950), 2), "ordered_units": units,
+                        "hits_view": units * rnd.randint(150, 260), "hits_tocart": units * rnd.randint(3, 6),
+                        "session_view": units * rnd.randint(90, 150), "conv_tocart": round(rnd.uniform(2, 6), 2),
+                        "position_category": round(rnd.uniform(5, 60), 1)}
+                rows.append({"dimensions": [{"id": str(sku), "name": name}, {"id": d, "name": ""}],
+                             "metrics": [vals.get(m, rnd.randint(0, 50)) for m in metrics]})
+        off, lim = int(b.get("offset") or 0), int(b.get("limit") or 1000)
+        return {"result": {"data": rows[off:off + lim], "totals": []}}
 
     # ---- Performance API ----
     def _api_client_token(self, b, q, r):
@@ -158,7 +187,101 @@ class MockOzon:
             return _err(r, 401, "invalid client")
         return {"access_token": "demo-token", "expires_in": 1800, "token_type": "Bearer"}
 
+    CAMPAIGNS = [{"id": "1101", "title": "Демо CPC", "advObjectType": "SKU", "paymentType": "CPC",
+                  "state": "CAMPAIGN_STATE_RUNNING", "dailyBudget": "1500000000", "placement": "PLACEMENT_SEARCH_AND_CATEGORY"},
+                 {"id": "1102", "title": "Оплата за заказ", "advObjectType": "SEARCH_PROMO", "paymentType": "CPO",
+                  "state": "CAMPAIGN_STATE_RUNNING"},
+                 {"id": "1103", "title": "Баннер", "advObjectType": "BANNER", "paymentType": "CPM",
+                  "state": "CAMPAIGN_STATE_INACTIVE"}]
+
     def _api_client_campaign(self, b, q, r):
-        return {"list": [{"id": "1", "title": "Демо CPC", "advObjectType": "SKU", "state": "CAMPAIGN_STATE_RUNNING"},
-                         {"id": "2", "title": "Оплата за заказ", "advObjectType": "SEARCH_PROMO",
-                          "state": "CAMPAIGN_STATE_RUNNING"}], "total": "2"}
+        return {"list": self.CAMPAIGNS, "total": str(len(self.CAMPAIGNS))}
+
+    @staticmethod
+    def _cpc(sku, d):
+        rnd = random.Random("c%s%s" % (sku, d))
+        views = rnd.randint(800, 3000)
+        clicks = int(views * rnd.uniform(0.02, 0.05))
+        orders = rnd.randint(0, 4)
+        return {"views": views, "clicks": clicks, "toCart": orders + rnd.randint(0, 3),
+                "expense": round(clicks * rnd.uniform(9, 16), 2), "orders": orders,
+                "sales": round(orders * rnd.uniform(820, 940), 2)}
+
+    def _api_client_statistics_daily_json(self, b, q, r):
+        rows = []
+        for d in _days(q["dateFrom"][0], q["dateTo"][0]):
+            exp = sum(self._cpc(s, d)["expense"] for _, s, _, _ in PRODUCTS)
+            rows.append({"id": "1101", "title": "Демо CPC", "date": d, "views": "10000", "clicks": "300",
+                         "moneySpent": ("%.2f" % exp).replace(".", ","), "avgBid": "12,00", "orders": "5",
+                         "ordersMoney": "4500,00"})
+            rows.append({"id": "1102", "title": "Оплата за заказ", "date": d, "views": "0", "clicks": "0",
+                         "moneySpent": "300,00", "orders": "2", "ordersMoney": "1800,00"})
+        return {"rows": rows}
+
+    def _api_client_statistics_expense_json(self, b, q, r):
+        return {"rows": [{"id": "1101", "date": d, "title": "Демо CPC", "moneySpent": "500,00",
+                          "bonusSpent": "50,00", "prepaymentSpent": "450,00"}
+                         for d in _days(q["dateFrom"][0], q["dateTo"][0])]}
+
+    def _api_client_statistics_products_sku(self, b, q, r):
+        rows = []
+        for d in _days(b["dateFrom"], b["dateTo"]):
+            for _, sku, _, name in PRODUCTS:
+                c = self._cpc(sku, d)
+                rows.append({"campaignId": "1101", "sku": str(sku), "date": d, "views": str(c["views"]),
+                             "clicks": str(c["clicks"]), "toCart": str(c["toCart"]), "expense": str(c["expense"]),
+                             "orders": str(c["orders"]), "sales": str(c["sales"]),
+                             "drr": round(c["expense"] / c["sales"] * 100, 2) if c["sales"] else 0})
+        return {"rows": rows}
+
+    def _new_report(self, kind, params):
+        u = str(uuid.UUID(int=self.rnd.getrandbits(128)))
+        self.reports[u] = [kind, params, 0]
+        return {"UUID": u}
+
+    def _api_client_statistics_json(self, b, q, r):
+        return self._new_report("cpc", b)
+
+    def _api_client_statistic_orders_generate_json(self, b, q, r):
+        return self._new_report("cpo_selected", {"from": b["from"], "to": b["to"]})
+
+    def _api_client_statistics_all_sku_promo_orders_generate_json(self, b, q, r):
+        return self._new_report("cpo_all", {"from": q["timeBounds.from"][0], "to": q["timeBounds.to"][0]})
+
+    def _report_state(self, u):
+        rep = self.reports[u]
+        rep[2] += 1
+        return {"UUID": u, "state": "OK" if rep[2] > 1 else "IN_PROGRESS", "link": "/api/client/statistics/report?UUID=" + u}
+
+    def _report_file(self, u):
+        kind, p, _ = self.reports[u]
+        if kind == "cpc":   # JSON: {id кампании: {report: {rows}}}, числа — как в отчётах Озона, «1 234,56»
+            out = {}
+            for cid in p["campaigns"]:
+                rows = []
+                for d in _days(p["dateFrom"], p["dateTo"]):
+                    for _, sku, _, name in PRODUCTS:
+                        c = self._cpc(sku, d)
+                        rows.append({"date": "%s.%s.%s" % (d[8:], d[5:7], d[:4]), "sku": str(sku), "title": name,
+                                     "views": "{:,}".format(c["views"]).replace(",", " "), "clicks": str(c["clicks"]),
+                                     "toCart": str(c["toCart"]), "moneySpent": ("%.2f" % c["expense"]).replace(".", ","),
+                                     "orders": str(c["orders"]), "ordersMoney": ("%.2f" % c["sales"]).replace(".", ","),
+                                     "avgBid": "11,50"})
+                out[cid] = {"title": "Демо CPC", "report": {"rows": rows, "totals": {"views": "1"}}}
+            return _Resp(200, json.dumps(out, ensure_ascii=False).encode())
+        # оплата за заказ — CSV с русскими заголовками, как в выгрузке из кабинета
+        lines = ["Отчёт по заказам;;;", "Дата;ID заказа;Номер заказа;SKU;SKU продвигаемого товара;Артикул;"
+                 "Наименование;Источник заказа;Количество;Стоимость, ₽;Ставка, %;Ставка, ₽;Расход, ₽"]
+        n = 0
+        for d in _days(p["from"][:10], p["to"][:10]):
+            for _, sku, offer, name in PRODUCTS[:2] if kind == "cpo_selected" else PRODUCTS[2:]:
+                rnd = random.Random("o%s%s%s" % (kind, sku, d))
+                for _ in range(rnd.randint(0, 2)):
+                    n += 1
+                    price = round(rnd.uniform(820, 940), 2)
+                    lines.append(";".join(str(x) for x in [
+                        "%s.%s.%s" % (d[8:], d[5:7], d[:4]), "%s%04d" % (kind[-3:], n), "0%07d-0001-%d" % (sku, n),
+                        sku, sku, offer, name, "Поиск", 1, ("%.2f" % price).replace(".", ","), "8,5",
+                        ("%.2f" % (price * 0.085)).replace(".", ","), ("%.2f" % (price * 0.085)).replace(".", ",")]))
+        lines.append("Всего;;;;;;;;;;;;")
+        return _Resp(200, ("\ufeff" + "\n".join(lines)).encode("utf-8"), {"Content-Type": "text/csv"})

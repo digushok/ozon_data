@@ -1,0 +1,86 @@
+from tests.base import DataTest
+from ozondata import db, mart, perfreport, runner, shops
+from ozondata.collectors import ads
+from ozondata.mock import MockOzon
+
+NOSLEEP = lambda s: None  # noqa: E731
+
+
+class ReportParseTest(DataTest):
+    def test_numbers_and_dates(self):
+        self.assertEqual(perfreport.ru_num("1 234,56"), 1234.56)
+        self.assertEqual(perfreport.ru_num("1\xa0234"), 1234.0)
+        self.assertEqual(perfreport.ru_num("12,5%"), 12.5)
+        self.assertIsNone(perfreport.ru_num("—"))
+        self.assertEqual(perfreport.ru_date("01.12.2026"), "2026-12-01")
+        self.assertEqual(perfreport.ru_date("2026-11-30T21:30:00Z"), "2026-12-01")  # по Москве
+
+    def test_json_report_by_campaign(self):
+        data = ('{"123456": {"title": "К", "report": {"rows": [{"date": "02.12.2026", "sku": "9001", '
+                '"views": "1 000", "clicks": "20", "moneySpent": "250,50", "orders": "2", "ordersMoney": "1 800,00", '
+                '"newField": "x"}], "totals": {"views": "1 000"}}}}').encode()
+        rows = ads.parse_sku_rows("M1", perfreport.decode(data), "report")
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["campaign_id"], r["sku"], r["date_msk"]), ("123456", 9001, "2026-12-02"))
+        self.assertEqual((r["views"], r["expense"], r["sales"]), (1000.0, 250.5, 1800.0))
+        self.assertIn("newField", r["extra_json"])
+
+    def test_csv_with_title_and_totals(self):
+        text = ("Отчёт;;\nДата;Номер заказа;SKU;Стоимость, ₽;Ставка, %;Ставка, ₽;Расход, ₽\n"
+                "03.12.2026;0001-1;9002;900,00;8,5;76,50;76,50\nВсего;;;;;;76,50\n")
+        rows = ads.parse_cpo("M1", perfreport.decode(("﻿" + text).encode()), "all_sku")
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["order_key"], r["sku"], r["price"], r["bid_percent"], r["bid_rub"], r["expense"]),
+                         ("0001-1", 9002, 900.0, 8.5, 76.5, 76.5))
+
+    def test_zip_report(self):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("777.csv", "Дата;SKU;Показы;Расход, ₽\n01.12.2026;9001;10;5,5\n")
+            z.writestr("778.csv", "Дата;SKU;Показы;Расход, ₽\n01.12.2026;9001;20;7\n")
+        rows = ads.parse_sku_rows("M1", perfreport.decode(buf.getvalue()), "report")
+        self.assertEqual(sorted((r["campaign_id"], r["expense"]) for r in rows), [("777", 5.5), ("778", 7.0)])
+
+
+class AdsRunTest(DataTest):
+    def test_collect_and_drr(self):
+        self.add_shops(1, perf=True)
+        shops.set_caps("M1", {"seller": True, "premium_pro": True, "analytics_full": True,
+                              "ads": True, "ads_cpc": True, "ads_cpo": True})
+        r = runner.run("M1", "all", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        n1 = db.counts()
+        for t in ("hist_analytics_sku_day", "ad_campaigns", "hist_ad_campaign_day", "hist_ad_sku_day",
+                  "hist_ad_cpo_order"):
+            self.assertGreater(n1[t], 0, t)
+        camp = db.rows("SELECT * FROM hist_ad_campaign_day WHERE campaign_id='1101' LIMIT 1")[0]
+        self.assertEqual(camp["expense_bonus"], 50.0)          # склеились daily и expense
+        self.assertIsNotNone(camp["views"])
+        m = db.rows("""SELECT * FROM mart_daily_sku WHERE shop='M1' AND ads_expense>0 AND revenue>0
+                       AND ads_sales>0 LIMIT 1""")[0]
+        self.assertAlmostEqual(m["ads_expense"], m["ads_expense_cpc"] + m["ads_expense_cpo"], places=2)
+        self.assertAlmostEqual(m["drr_total"], m["ads_expense"] / m["revenue"] * 100, places=1)
+        self.assertAlmostEqual(m["drr_ads"], m["ads_expense"] / m["ads_sales"] * 100, places=1)
+        # итог ДРР за период — сумма расходов / сумма выручки, а не среднее процентов
+        s = mart.series("M1", "drr_total", m["date_msk"], m["date_msk"])
+        it = next(i for i in s["items"] if i["sku"] == m["sku"])
+        self.assertAlmostEqual(it["total"], m["drr_total"], places=1)
+        rows = db.rows("SELECT SUM(ads_expense) e, SUM(revenue) r FROM mart_daily_sku WHERE date_msk=?",
+                       (m["date_msk"],))[0]
+        self.assertAlmostEqual(s["summary"]["total"], rows["e"] / rows["r"] * 100, places=1)
+        # повтор — без дублей
+        runner.run("M1", "ads,analytics", opener=MockOzon(), sleep=NOSLEEP)
+        n2 = db.counts()
+        for t in ("hist_analytics_sku_day", "hist_ad_campaign_day", "hist_ad_sku_day", "hist_ad_cpo_order",
+                  "mart_daily_sku"):
+            self.assertEqual(n1[t], n2[t], t)
+
+    def test_no_ads_keys_skipped(self):
+        self.add_shops(1)
+        r = runner.run("M1", "ads", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertTrue(all(x["status"] == "skipped" for x in r["items"]))
+        self.assertEqual(r["status"], "ok")

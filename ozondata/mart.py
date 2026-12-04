@@ -8,8 +8,19 @@ from datetime import date, timedelta
 
 from . import config, db
 
-# Метрики для вкладки «Аналитика»: колонка витрины, подпись, единица, как сводить в итог по SKU.
+# Показатели для вкладки «Аналитика»: колонка витрины, подпись, единица, как считать итог.
+# agg: avg — среднее по дням, sum — сумма, ("ratio", числитель, знаменатель) — сумма / сумма × 100.
 METRICS = [
+    ("drr_total", "ДРР общий: реклама / все заказы, %", "pct", ("ratio", "ads_expense", "revenue")),
+    ("drr_ads", "ДРР по рекламным заказам, %", "pct", ("ratio", "ads_expense", "ads_sales")),
+    ("ads_expense", "Расход на рекламу, ₽", "rub", "sum"),
+    ("ads_expense_cpc", "Расход «оплата за клик», ₽", "rub", "sum"),
+    ("ads_expense_cpo", "Расход «оплата за заказ», ₽", "rub", "sum"),
+    ("revenue", "Заказано на сумму, ₽", "rub", "sum"),
+    ("ordered_units", "Заказано, шт", "int", "sum"),
+    ("ads_sales", "Заказы из рекламы, ₽", "rub", "sum"),
+    ("ads_share", "Доля заказов из рекламы, %", "pct", ("ratio", "ads_sales", "revenue")),
+    ("ads_clicks", "Клики в рекламе", "int", "sum"),
     ("buyer_share_avg", "Доля: цена покупателя / цена продавца", "ratio", "avg"),
     ("customer_price_avg", "Цена покупателя (средняя за день)", "rub", "avg"),
     ("seller_price_avg", "Цена с акциями продавца (средняя)", "rub", "avg"),
@@ -19,6 +30,11 @@ METRICS = [
     ("min_price_eod", "Минимальная цена", "rub", "avg"),
     ("idx_ozon_value_eod", "Индекс цены к конкурентам на Ozon", "num", "avg"),
     ("idx_external_value_eod", "Индекс цены к другим площадкам", "num", "avg"),
+    ("hits_view", "Показы товара всего", "int", "sum"),
+    ("session_view", "Посетители карточки и поиска", "int", "sum"),
+    ("hits_tocart", "Добавления в корзину", "int", "sum"),
+    ("conv_tocart", "Конверсия в корзину, %", "pct", "avg"),
+    ("position_category", "Позиция в поиске и каталоге", "num", "avg"),
     ("price_changes", "Смен цены за день", "int", "sum"),
 ]
 METRIC_BY_ID = {m[0]: m for m in METRICS}
@@ -85,6 +101,50 @@ def rebuild(shop, date_from=None, date_to=None):
             "ozon_discount_pct_eod": last["ozon_discount_percent"],
         })
 
+    # ---- аналитика продаж ----
+    for r in db.rows("""SELECT * FROM hist_analytics_sku_day WHERE shop=? AND date_msk BETWEEN ? AND ?""",
+                     (shop, date_from, date_to)):
+        rows[(r["sku"], r["date_msk"])].update(
+            {k: r[k] for k in ("revenue", "ordered_units", "hits_view", "hits_tocart", "session_view",
+                               "conv_tocart", "position_category")})
+        names.setdefault(r["sku"], {"name": r["name"]})
+
+    # ---- реклама ----
+    ads = defaultdict(lambda: defaultdict(float))
+    for r in db.rows("""SELECT sku, date_msk, SUM(expense) e, SUM(views) v, SUM(clicks) c, SUM(orders) o,
+                               SUM(sales) s FROM hist_ad_sku_day WHERE shop=? AND date_msk BETWEEN ? AND ?
+                        GROUP BY sku, date_msk""", (shop, date_from, date_to)):
+        a = ads[(r["sku"], r["date_msk"])]
+        a["ads_expense_cpc"] += r["e"] or 0
+        a["ads_views"] += r["v"] or 0
+        a["ads_clicks"] += r["c"] or 0
+        a["ads_orders"] += r["o"] or 0
+        a["ads_sales"] += r["s"] or 0
+    for r in db.rows("""SELECT COALESCE(adv_sku, sku) AS sku, date_msk, SUM(expense) e,
+                               SUM(COALESCE(quantity, 1)) q, SUM(COALESCE(price, sale_price)) s
+                        FROM hist_ad_cpo_order WHERE shop=? AND date_msk BETWEEN ? AND ?
+                        GROUP BY 1, 2""", (shop, date_from, date_to)):
+        a = ads[(r["sku"], r["date_msk"])]
+        a["ads_expense_cpo"] += r["e"] or 0
+        a["ads_orders"] += r["q"] or 0
+        a["ads_sales"] += r["s"] or 0
+    has_ads = bool(ads) or bool(db.rows("SELECT 1 FROM ad_campaigns WHERE shop=? LIMIT 1", (shop,)))
+    keys = set(rows) | set(ads)
+    for k in keys:
+        r = rows[k]
+        a = ads.get(k)
+        if a is None and not has_ads:
+            continue
+        a = a or {}
+        vals = {f: round(a.get(f, 0.0), 2) for f in ("ads_expense_cpc", "ads_expense_cpo", "ads_views",
+                                                     "ads_clicks", "ads_orders", "ads_sales")}
+        vals["ads_expense"] = round(vals["ads_expense_cpc"] + vals["ads_expense_cpo"], 2)
+        rev = r.get("revenue")
+        vals["drr_total"] = round(vals["ads_expense"] / rev * 100, 2) if rev else None
+        vals["drr_ads"] = round(vals["ads_expense"] / vals["ads_sales"] * 100, 2) if vals["ads_sales"] else None
+        vals["ads_share"] = round(vals["ads_sales"] / rev * 100, 2) if rev else None
+        r.update(vals)
+
     missed = {r["d"] for r in db.rows("""SELECT DISTINCT substr(slot,1,10) AS d FROM snapshot_slots
                                          WHERE shop=? AND status='missed' AND slot BETWEEN ? AND ?""",
                                       (shop, date_from, date_to + "T99"))}
@@ -100,10 +160,12 @@ def rebuild(shop, date_from=None, date_to=None):
 
 
 def series(shop, metric, date_from, date_to, skus=None, group=None):
-    """Данные для графика и таблицы: {sku: {date: value}} + итог по SKU."""
-    col = METRIC_BY_ID[metric][0]
-    q = """SELECT shop, sku, offer_id, name, group_key, date_msk, %s AS v FROM mart_daily_sku
-           WHERE date_msk BETWEEN ? AND ?""" % col
+    """Данные для графика и таблицы: по каждому товару {дата: значение} и итог, плюс строка «Итого»."""
+    mid, _, _, agg = METRIC_BY_ID[metric]
+    ratio = isinstance(agg, tuple)
+    cols = "%s AS v" % mid + (", %s AS n, %s AS d" % (agg[1], agg[2]) if ratio else "")
+    q = """SELECT shop, sku, offer_id, name, group_key, date_msk, %s FROM mart_daily_sku
+           WHERE date_msk BETWEEN ? AND ?""" % cols
     args = [date_from, date_to]
     if shop:
         q += " AND shop=?"
@@ -116,14 +178,33 @@ def series(shop, metric, date_from, date_to, skus=None, group=None):
         args += [int(s) for s in skus]
     rows = db.rows(q + " ORDER BY shop, sku, date_msk", args)
     items = {}
+    day_parts = defaultdict(list)
     for r in rows:
         key = "%s:%s" % (r["shop"], r["sku"])
         it = items.setdefault(key, {"key": key, "shop": r["shop"], "sku": r["sku"], "offer_id": r["offer_id"],
-                                    "name": r["name"], "group": r["group_key"], "values": {}})
+                                    "name": r["name"], "group": r["group_key"], "values": {}, "_p": []})
         if r["v"] is not None:
             it["values"][r["date_msk"]] = r["v"]
-    agg = METRIC_BY_ID[metric][3]
+        part = (r["n"], r["d"]) if ratio else r["v"]
+        it["_p"].append(part)
+        day_parts[r["date_msk"]].append(part)
+
+    def total(parts):
+        if ratio:
+            n = sum(p[0] or 0 for p in parts)
+            d = sum(p[1] or 0 for p in parts)
+            return round(n / d * 100, 2) if d else None
+        vals = [p for p in parts if p is not None]
+        if not vals:
+            return None
+        return sum(vals) if agg == "sum" else sum(vals) / len(vals)
+
+    out = []
     for it in items.values():
-        vals = list(it["values"].values())
-        it["total"] = (sum(vals) if agg == "sum" else sum(vals) / len(vals)) if vals else None
-    return {"metric": metric, "dates": list(_days(date_from, date_to)), "items": list(items.values())}
+        it["total"] = total(it.pop("_p"))
+        out.append(it)
+    dates = list(_days(date_from, date_to))
+    summary = {"values": {d: total(day_parts[d]) for d in dates if d in day_parts},
+               "total": total([p for d in day_parts for p in day_parts[d]])}
+    summary["values"] = {d: v for d, v in summary["values"].items() if v is not None}
+    return {"metric": metric, "dates": dates, "items": out, "summary": summary}

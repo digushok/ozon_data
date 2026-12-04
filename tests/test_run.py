@@ -21,7 +21,7 @@ class RunTest(DataTest):
         for t in ("dim_product", "dim_sku", "snap_price", "snap_price_details", "mart_daily_sku"):
             self.assertGreater(n1[t], 0, t)
             self.assertEqual(n1[t], n2[t], "повтор не должен плодить дубли: " + t)
-        m = db.rows("SELECT * FROM mart_daily_sku WHERE shop='M1' AND sku=9001")[0]
+        m = db.rows("SELECT * FROM mart_daily_sku WHERE shop='M1' AND sku=9001 AND snapshots>0")[0]
         self.assertIsNotNone(m["customer_price_avg"])
         self.assertAlmostEqual(m["buyer_share_avg"], m["customer_price_avg"] / m["seller_price_avg"], places=3)
         s = mart.series("M1", "buyer_share_avg", m["date_msk"], m["date_msk"])

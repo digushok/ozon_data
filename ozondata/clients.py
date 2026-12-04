@@ -1,4 +1,5 @@
 """Клиенты Seller API и Performance API для одного магазина."""
+import base64
 import os
 import threading
 import time
@@ -64,7 +65,7 @@ class SellerClient:
     def call(self, verb, path, body=None, retries=6):
         if not self.configured:
             raise http.ApiError(0, "не заданы Client-Id и API-ключ", path)
-        self.limiter.wait(path)
+        self.limiter.wait(path, self.sleep)
         self.counter.n += 1
 
         def keep(status, parsed, _raw, _h):
@@ -123,15 +124,19 @@ class PerformanceClient:
         url = config.PERF_BASE + path
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
-        self.limiter.wait(path)
+        self.limiter.wait(path, self.sleep)
         self.counter.n += 1
         captured = {}
 
         def keep(status, parsed, rawb, _h):
             captured["raw"] = rawb
             if self.save_raw:
-                saved = parsed if parsed is not None and "_text" not in (parsed or {}) else \
-                    {"_text": rawb.decode("utf-8", "replace")}
+                if parsed is not None and "_text" not in (parsed or {}):
+                    saved = parsed
+                elif rawb[:2] == b"PK":          # ZIP с отчётами — сохраняем байты как есть
+                    saved = {"_base64": base64.b64encode(rawb).decode()}
+                else:
+                    saved = {"_text": rawb.decode("utf-8", "replace")}
                 raw.save(self.code, self.api, path, {"params": params, "body": body}, saved, status, self.run_id)
 
         _, parsed, rawb, _ = http.request(url, verb, {"Authorization": "Bearer " + self._token()}, body,

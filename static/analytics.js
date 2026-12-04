@@ -4,7 +4,8 @@
 
 const PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
 const HEAT = ["#cce3fd", "#a6cdfa", "#7cb3f4", "#5097ea", "#2f7bd6", "#1b5eaf", "#0e3d7e"];
-const AN = { meta: null, data: null, shown: null, colors: {} };
+const AN = { meta: null, data: null, shown: null, colors: {}, showTotal: true };
+const TOTAL_INK = "#3d4150";
 
 const UNITS = {
   rub: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 0 }) + " ₽",
@@ -46,6 +47,7 @@ async function drawAnalytics() {
   localStorage.setItem("anMetric", metric);
   AN.data = await api("/api/analytics", { shop: shopSel(), metric, from: $("#anFrom").value, to: $("#anTo").value, group: $("#anGroup").value });
   AN.unit = m.unit;
+  AN.agg = m.agg;
   $("#anTitle").textContent = m.title;
   const items = AN.data.items;
   // цвет закрепляется за товаром при первом появлении и больше не меняется
@@ -53,7 +55,9 @@ async function drawAnalytics() {
   const withData = items.filter((it) => Object.keys(it.values).length);
   if (!AN.shown || !AN.shown.some((k) => items.some((i) => i.key === k))) AN.shown = withData.slice(0, 8).map((i) => i.key);
   AN.shown = AN.shown.filter((k) => items.some((i) => i.key === k));
-  $("#anSub").textContent = `${items.length} товаров · ${AN.data.dates.length} дн · ${shopSel() || "все магазины"}`;
+  const tot = AN.data.summary?.total;
+  $("#anSub").textContent = `${items.length} товаров · ${AN.data.dates.length} дн · ${shopSel() || "все магазины"}` +
+    (tot != null ? ` · итого за период: ${fmtV(tot, AN.unit)}` : "");
   renderChart();
   renderAnTable();
 }
@@ -77,7 +81,10 @@ function renderChart() {
   const box = $("#anChart");
   const dates = AN.data.dates;
   const series = AN.shown.map((k) => AN.data.items.find((i) => i.key === k)).filter(Boolean);
-  const vals = series.flatMap((s) => Object.values(s.values));
+  // линия «Итого» — только для долей и средних: сумма по всем товарам на одной оси раздавила бы остальные линии
+  const total = AN.showTotal && AN.agg !== "sum" && Object.keys(AN.data.summary?.values || {}).length
+    ? { key: "__total", values: AN.data.summary.values } : null;
+  const vals = series.concat(total ? [total] : []).flatMap((s) => Object.values(s.values));
   if (!vals.length) {
     box.innerHTML = `<div class="empty">Нет данных за период. Данные появятся после первого сбора цен.</div>`;
     $("#anLegend").innerHTML = "";
@@ -105,6 +112,16 @@ function renderChart() {
     // точки показываем, только если дней мало — иначе только линия
     if ((W - L - R) / Math.max(1, dates.length - 1) >= 24) dates.forEach((d, i) => { const v = s.values[d]; if (v != null) g += `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${c}" stroke="#fff" stroke-width="2"/>`; });
   }
+  if (total) {
+    let path = "", pen = false;
+    dates.forEach((d, i) => {
+      const v = total.values[d];
+      if (v == null) { pen = false; return; }
+      path += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1);
+      pen = true;
+    });
+    g += `<path d="${path}" fill="none" stroke="${TOTAL_INK}" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/>`;
+  }
   g += `<line id="anCross" class="cross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/>`;
   box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${esc($("#anTitle").textContent)}">${g}<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="anHit"/></svg><div class="tip hidden" id="anTip"></div>`;
   const hit = $("#anHit"), tip = $("#anTip"), cross = $("#anCross");
@@ -114,13 +131,14 @@ function renderChart() {
     const d = dates[i];
     cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
     const rows = series.map((s) => [s, s.values[d]]).sort((a, b) => (b[1] ?? -Infinity) - (a[1] ?? -Infinity));
-    tip.innerHTML = `<b>${shortDay(d)}.${d.slice(0, 4)}</b>` + rows.map(([s, v]) => `<div><i style="background:${colorOf(s.key)}"></i><span>${esc(label(s))}</span><b>${v == null ? "—" : esc(fmtV(v, AN.unit))}</b></div>`).join("");
+    const head = total ? `<div class="tot"><i class="dash"></i><span>Итого</span><b>${total.values[d] == null ? "—" : esc(fmtV(total.values[d], AN.unit))}</b></div>` : "";
+    tip.innerHTML = `<b>${shortDay(d)}.${d.slice(0, 4)}</b>` + head + rows.map(([s, v]) => `<div><i style="background:${colorOf(s.key)}"></i><span>${esc(label(s))}</span><b>${v == null ? "—" : esc(fmtV(v, AN.unit))}</b></div>`).join("");
     tip.classList.remove("hidden");
     const px = x(i) + 14, left = px + tip.offsetWidth > W ? x(i) - tip.offsetWidth - 14 : px;
     tip.style.left = left + "px"; tip.style.top = "8px";
   });
   hit.addEventListener("mouseleave", () => { tip.classList.add("hidden"); cross.setAttribute("visibility", "hidden"); });
-  $("#anLegend").innerHTML = series.map((s) => `<span title="${esc(s.name || "")}"><i style="background:${colorOf(s.key)}"></i>${esc(label(s))}</span>`).join("");
+  $("#anLegend").innerHTML = (total ? `<span><i class="dash"></i>Итого</span>` : "") + series.map((s) => `<span title="${esc(s.name || "")}"><i style="background:${colorOf(s.key)}"></i>${esc(label(s))}</span>`).join("");
 }
 
 function renderAnTable() {
@@ -133,11 +151,12 @@ function renderAnTable() {
     return `<td class="hm" style="background:${HEAT[k]};color:${k >= 4 ? "#fff" : "var(--ink)"}">${esc(fmtV(v, AN.unit))}</td>`;
   };
   if (!items.length) { $("#anTable").innerHTML = `<div class="empty">Нет товаров с данными за период.</div>`; return; }
-  $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th>${AN.data.dates.length ? "" : ""}<th class="r">Итог</th>${dates.map((d) => `<th class="r">${shortDay(d)}</th>`).join("")}</tr></thead><tbody>${items.map((it) => {
+  $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th>${AN.data.dates.length ? "" : ""}<th class="r">Итог</th>${dates.map((d) => `<th class="r">${shortDay(d)}</th>`).join("")}</tr></thead><tbody>${totalRow(dates)}${items.map((it) => {
     const c = colorOf(it.key);
     return `<tr><td><label class="sw"><input type="checkbox" data-key="${esc(it.key)}" ${c ? "checked" : ""}><i style="background:${c || "transparent"}"></i></label></td><td class="nm"><b>${esc(it.offer_id || it.sku)}</b><span>${esc(it.name || "")}${shopSel() ? "" : " · " + esc(it.shop)}</span></td><td class="r nw"><b>${esc(fmtV(it.total, AN.unit))}</b></td>${dates.map((d) => cell(it.values[d])).join("")}</tr>`;
   }).join("")}</tbody></table>`;
-  $$("#anTable input[type=checkbox]").forEach((cb) => cb.addEventListener("change", () => {
+  $("#anTotalCb")?.addEventListener("change", (e) => { AN.showTotal = e.target.checked; renderChart(); });
+  $$("#anTable input[data-key]").forEach((cb) => cb.addEventListener("change", () => {
     const k = cb.dataset.key;
     if (cb.checked) {
       if (AN.shown.length >= 8) { cb.checked = false; return toast("На графике не больше 8 товаров — снимите галочку с другого", true); }
@@ -147,11 +166,23 @@ function renderAnTable() {
   }));
 }
 
+function totalRow(dates) {
+  const sm = AN.data.summary;
+  if (!sm || AN.data.items.length < 2) return "";
+  const canLine = AN.agg !== "sum";
+  const how = AN.agg === "ratio" ? "сумма / сумма по всем товарам" : AN.agg === "sum" ? "сумма по всем товарам" : "среднее по товарам";
+  return `<tr class="total"><td>${canLine ? `<label class="sw" title="Линия «Итого» на графике"><input type="checkbox" id="anTotalCb" ${AN.showTotal ? "checked" : ""}><i class="dash"></i></label>` : ""}</td>` +
+    `<td class="nm"><b>Итого</b><span>${how}</span></td><td class="r nw"><b>${esc(fmtV(sm.total, AN.unit))}</b></td>` +
+    dates.map((d) => `<td class="r nw">${esc(fmtV(sm.values[d], AN.unit))}</td>`).join("") + `</tr>`;
+}
+
 function anCsv() {
   if (!AN.data) return;
   const dates = AN.data.dates;
   const num = (v) => (v == null ? "" : String(v).replace(".", ","));
   const lines = [["Магазин", "SKU", "Артикул", "Название", "Группа", "Итог", ...dates].join(";")];
+  const sm = AN.data.summary;
+  if (sm) lines.push(["", "", "", "Итого", "", num(sm.total), ...dates.map((d) => num(sm.values[d]))].join(";"));
   for (const it of AN.data.items) lines.push([it.shop, it.sku, it.offer_id || "", `"${(it.name || "").replace(/"/g, '""')}"`, it.group || "", num(it.total), ...dates.map((d) => num(it.values[d]))].join(";"));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv" }));
