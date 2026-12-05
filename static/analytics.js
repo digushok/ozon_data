@@ -145,7 +145,14 @@ function renderPick() {
 function openPick(open) {
   const pop = $("#anPop");
   pop.classList.toggle("hidden", !open);
-  if (open) { renderPick(); $("#anPickQ").focus(); $("#anPickQ").select(); }
+  if (open) {
+    renderPick();
+    // меню не должно вылезать за правый край окна
+    pop.style.left = "0px";
+    const over = pop.getBoundingClientRect().right - (document.documentElement.clientWidth - 8);
+    if (over > 0) pop.style.left = -over + "px";
+    $("#anPickQ").focus(); $("#anPickQ").select();
+  }
 }
 
 function colorOf(key) {
