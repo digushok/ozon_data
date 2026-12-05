@@ -34,7 +34,7 @@ const fmtTime = (iso) => {
 };
 const STATUS = {
   ok: ["ok", "собрано"], partial: ["warn", "частично"], error: ["err", "ошибка"], failed: ["err", "ошибка"],
-  running: ["run", "идёт"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
+  running: ["run", "идёт"], interrupted: ["warn", "прерван"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
   no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"],
 };
 const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; return `<span class="chip ${c}">${esc(t)}</span>`; };

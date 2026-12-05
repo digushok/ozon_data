@@ -5,6 +5,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import tempfile
 import threading
@@ -352,19 +353,52 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
 
 
+def _stop(signum, _frame):
+    """docker stop / compose up: быстро и аккуратно выйти, не дожидаясь принудительной остановки через 60 с.
+
+    Текущая запись в базу дописывается (берём блокировку записи), идущий сбор помечается «прерван»,
+    журнал базы (WAL) сбрасывается в файл — следующий запуск открывает базу сразу.
+    Прерванный сбор безопасен: следующий доберёт то, что не успел (заказы за год, витрину).
+    """
+    log.info("Получен сигнал остановки (%s) — завершаю работу", signum)
+    try:
+        c = sqlite3.connect(config.DB_PATH, timeout=20, isolation_level=None)
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("""UPDATE runs SET status='interrupted', finished_at=?,
+                     summary=COALESCE(summary, 'Прерван: программу остановили или обновили')
+                     WHERE status='running'""", (config.iso(config.now_utc()),))
+        c.execute("COMMIT")
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        c.close()
+    except Exception:
+        log.exception("Не удалось аккуратно закрыть базу")
+    logging.shutdown()
+    os._exit(0)
+
+
 def main():
+    t0 = time.monotonic()
     logs.setup()
     config.ensure_dirs()
-    db.connect()
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8765"))
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
+    signal.signal(signal.SIGTERM, _stop)
+    # страница открывается сразу; запросы к данным подождут, пока база откроется (при первом запуске
+    # новой версии она может достраивать индексы)
+    threading.Thread(target=srv.serve_forever, daemon=True, name="http").start()
+    db.connect()
+    stale = db.rows("SELECT run_id FROM runs WHERE status='running'")
+    if stale:   # сбор шёл, когда программу остановили без предупреждения
+        db.connect().execute("""UPDATE runs SET status='interrupted', summary=COALESCE(summary,
+                                'Прерван: программа была остановлена') WHERE status='running'""")
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()
-    log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s", version.VERSION,
-             " (сервер)" if config.SERVER_MODE else "", host, port, config.DATA_DIR)
+    log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s (запуск %.1f с)", version.VERSION,
+             " (сервер)" if config.SERVER_MODE else "", host, port, config.DATA_DIR, time.monotonic() - t0)
     try:
-        srv.serve_forever()
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
         pass
