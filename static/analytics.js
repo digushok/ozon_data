@@ -19,7 +19,8 @@ const UNITS = {
 const fmtV = (v, unit) => (v == null ? "" : (UNITS[unit] || UNITS.num)(v));
 const isoDay = (d) => d.toISOString().slice(0, 10);
 const shortDay = (iso) => iso.slice(8, 10) + "." + iso.slice(5, 7);
-const label = (it) => (it.offer_id || String(it.sku)) + (shopSel() ? "" : " · " + shopName(it.shop));
+const label = (it) => (it.is_group ? "Группа " + it.group : (it.offer_id || String(it.sku))) + (shopSel() ? "" : " · " + shopName(it.shop));
+const groupItems = (g) => AN.data.items.filter((i) => i.shop === g.shop && i.group === g.group);
 const selKey = () => "anSel:" + (shopSel() || "*") + ":" + ($("#anGroup").value || "*");
 
 function anRange(days) {
@@ -53,7 +54,7 @@ async function drawAnalytics() {
   AN.agg = m.agg;
   $("#anTitle").textContent = m.title;
   const items = AN.data.items;
-  AN.byKey = Object.fromEntries(items.map((i) => [i.key, i]));
+  AN.byKey = Object.fromEntries(items.concat(AN.data.groups || []).map((i) => [i.key, i]));
   const saved = JSON.parse(localStorage.getItem(selKey()) || "null");
   AN.sel = (saved || AN.sel).filter((k) => AN.byKey[k]);
   if (!AN.sel.length && !saved) AN.sel = topKeys(MAX_LINES);
@@ -72,10 +73,22 @@ function renderSelection() {
   AN.shown = AN.sel.slice(0, MAX_LINES);
   localStorage.setItem(selKey(), JSON.stringify(AN.sel));
   const n = AN.sel.length;
-  $("#anPickBtn").innerHTML = `Товары: <b>${n ? n + " из " + AN.data.items.length : "не выбраны"}</b>`;
+  const ng = AN.sel.filter((k) => AN.byKey[k]?.is_group).length;
+  $("#anPickBtn").innerHTML = `Товары: <b>${n ? (n - ng ? (n - ng) + " тов." : "") + (n - ng && ng ? " + " : "") + (ng ? ng + " гр." : "") : "не выбраны"}</b>`;
   renderChart();
   renderAnTable();
   if (!$("#anPop").classList.contains("hidden")) renderPick();
+}
+
+// все товары группы — отдельными линиями (повторное нажатие убирает их)
+function toggleGroupItems(gkey) {
+  const keys = groupItems(AN.byKey[gkey]).map((i) => i.key);
+  if (keys.every((k) => AN.sel.includes(k))) { AN.sel = AN.sel.filter((k) => !keys.includes(k)); return renderSelection(); }
+  const add = keys.filter((k) => !AN.sel.includes(k));
+  const room = MAX_SEL - AN.sel.length;
+  if (add.length > room) toast(`Добавлено ${Math.max(room, 0)} из ${add.length}: всего можно выбрать ${MAX_SEL}`, true);
+  AN.sel = AN.sel.concat(add.slice(0, Math.max(room, 0)));
+  renderSelection();
 }
 
 function toggleSel(key) {
@@ -92,13 +105,25 @@ function renderPick() {
   const q = $("#anPickQ").value.trim().toLowerCase();
   const sel = new Set(AN.sel);
   const match = (i) => !q || [i.name, i.offer_id, String(i.sku), shopName(i.shop)].some((v) => (v || "").toLowerCase().includes(q));
-  const chosen = AN.sel.map((k) => AN.byKey[k]).filter((i) => i && match(i));
+  const chosen = AN.sel.map((k) => AN.byKey[k]).filter((i) => i && !i.is_group && match(i));
   const rest = AN.data.items.filter((i) => !sel.has(i.key) && match(i))
     .sort((a, b) => (b.total ?? -Infinity) - (a.total ?? -Infinity));
   const list = chosen.concat(rest);
   const LIMIT = 200;
+  const gq = (g) => !q || [g.group, shopName(g.shop), "группа"].some((v) => (v || "").toLowerCase().includes(q));
+  const groups = (AN.data.groups || []).filter(gq);
+  const gHtml = groups.length ? `<div class="pick-h">Группы</div>` + groups.map((g) => {
+    const line = sel.has(g.key), keys = groupItems(g).map((i) => i.key);
+    const allIn = keys.length && keys.every((k) => sel.has(k));
+    const c = colorOf(g.key);
+    return `<div class="pick-row grp${line || allIn ? " on" : ""}"><i style="background:${c || "transparent"}"></i>` +
+      `<div class="pk"><b>${esc(g.group)}</b><span class="meta">${g.count} тов.${shopSel() ? "" : " · " + esc(shopName(g.shop))}</span></div>` +
+      `<span class="v">${esc(fmtV(g.total, AN.unit))}</span>` +
+      `<button class="gbtn${line ? " on" : ""}" data-line="${esc(g.key)}" title="Вся группа одной линией: как «Итого», но по товарам группы">${line ? "✓ " : ""}Линия группы</button>` +
+      `<button class="gbtn${allIn ? " on" : ""}" data-items="${esc(g.key)}" title="Каждый товар группы — своей линией">${allIn ? "✓ " : "+ "}по товарам</button></div>`;
+  }).join("") + `<div class="pick-h">Товары</div>` : "";
   $("#anPickN").textContent = `выбрано ${AN.sel.length} из ${MAX_SEL}` + (q ? ` · найдено ${list.length}` : "");
-  $("#anPickList").innerHTML = list.length ? list.slice(0, LIMIT).map((i) => {
+  $("#anPickList").innerHTML = gHtml + (list.length ? list.slice(0, LIMIT).map((i) => {
     const c = colorOf(i.key);
     return `<label class="pick-row${sel.has(i.key) ? " on" : ""}"><input type="checkbox" data-key="${esc(i.key)}" ${sel.has(i.key) ? "checked" : ""}>` +
       `<i style="background:${c || "transparent"}"></i>` +
@@ -106,8 +131,10 @@ function renderPick() {
       `<span class="meta">SKU ${esc(i.sku)}${shopSel() ? "" : " · " + esc(shopName(i.shop))}${i.group ? " · " + esc(i.group) : ""}</span></div>` +
       `<span class="v">${esc(fmtV(i.total, AN.unit))}</span></label>`;
   }).join("") + (list.length > LIMIT ? `<div class="muted small pick-more">Показаны первые ${LIMIT} — уточните поиск</div>` : "")
-    : `<div class="muted small pick-more">Ничего не найдено</div>`;
+    : `<div class="muted small pick-more">${groups.length ? "Товаров не найдено" : "Ничего не найдено"}</div>`);
   $$("#anPickList input").forEach((cb) => cb.addEventListener("change", () => toggleSel(cb.dataset.key)));
+  $$("#anPickList button[data-line]").forEach((b) => b.addEventListener("click", () => toggleSel(b.dataset.line)));
+  $$("#anPickList button[data-items]").forEach((b) => b.addEventListener("click", () => toggleGroupItems(b.dataset.items)));
 }
 
 function openPick(open) {
@@ -134,7 +161,7 @@ function niceTicks(lo, hi, n = 5) {
 function renderChart() {
   const box = $("#anChart");
   const dates = AN.data.dates;
-  const series = AN.shown.map((k) => AN.data.items.find((i) => i.key === k)).filter(Boolean);
+  const series = AN.shown.map((k) => AN.byKey[k]).filter(Boolean);
   // линия «Итого» — только для долей и средних: сумма по всем товарам на одной оси раздавила бы остальные линии
   const total = AN.showTotal && AN.agg !== "sum" && Object.keys(AN.data.summary?.values || {}).length
     ? { key: "__total", values: AN.data.summary.values } : null;
@@ -198,8 +225,10 @@ function renderChart() {
 function renderAnTable() {
   const dates = AN.data.dates;
   const items = AN.sel.map((k) => AN.byKey[k]).filter(Boolean);
-  const all = items.flatMap((i) => Object.values(i.values));
-  const lo = Math.min(...all), hi = Math.max(...all);
+  // у групп и товаров разный масштаб (сумма по группе больше), поэтому цветовая шкала — своя для каждых
+  const range = (grp) => { const a = items.filter((i) => !!i.is_group === grp).flatMap((i) => Object.values(i.values)); return [Math.min(...a), Math.max(...a)]; };
+  const R = { true: range(true), false: range(false) };
+  let lo, hi;
   const cell = (v) => {
     if (v == null) return `<td class="hm none"></td>`;
     const k = hi === lo ? 3 : Math.round(((v - lo) / (hi - lo)) * (HEAT.length - 1));
@@ -207,7 +236,14 @@ function renderAnTable() {
   };
   if (!AN.data.items.length) { $("#anTable").innerHTML = `<div class="empty">Нет товаров с данными за период.</div>`; return; }
   const body = items.map((it) => {
+    [lo, hi] = R[!!it.is_group];
     const c = colorOf(it.key);
+    if (it.is_group) {
+      return `<tr class="grp-row"><td><span class="sw"><i style="background:${c || "transparent"}"></i></span></td>` +
+        `<td class="nm"><b>Группа ${esc(it.group)}</b><span>${it.count} тов.${shopSel() ? "" : " · " + esc(shopName(it.shop))} · одной линией</span></td>` +
+        `<td class="r nw"><b>${esc(fmtV(it.total, AN.unit))}</b></td>${dates.map((d) => cell(it.values[d])).join("")}` +
+        `<td><button class="x" data-del="${esc(it.key)}" title="Убрать из выбора">×</button></td></tr>`;
+    }
     return `<tr><td><span class="sw"><i style="background:${c || "transparent"}" title="${c ? "на графике" : "на графике только первые " + MAX_LINES}"></i></span></td>` +
       `<td class="nm"><b>${esc(it.offer_id || it.sku)}</b><span>${esc(it.name || "")}${shopSel() ? "" : " · " + esc(shopName(it.shop))}</span></td>` +
       `<td class="r nw"><b>${esc(fmtV(it.total, AN.unit))}</b></td>${dates.map((d) => cell(it.values[d])).join("")}` +
@@ -236,7 +272,7 @@ function anCsv() {
   const lines = [["Магазин", "SKU", "Артикул", "Название", "Группа", "Итог", ...dates].join(";")];
   const sm = AN.data.summary;
   if (sm) lines.push(["", "", "", "Итого", "", num(sm.total), ...dates.map((d) => num(sm.values[d]))].join(";"));
-  for (const it of AN.sel.map((k) => AN.byKey[k]).filter(Boolean)) lines.push([shopName(it.shop), it.sku, it.offer_id || "", `"${(it.name || "").replace(/"/g, '""')}"`, it.group || "", num(it.total), ...dates.map((d) => num(it.values[d]))].join(";"));
+  for (const it of AN.sel.map((k) => AN.byKey[k]).filter(Boolean)) lines.push([shopName(it.shop), it.is_group ? "" : it.sku, it.is_group ? "" : it.offer_id || "", `"${(it.is_group ? "Группа " + it.group + " (" + it.count + " тов.)" : it.name || "").replace(/"/g, '""')}"`, it.group || "", num(it.total), ...dates.map((d) => num(it.values[d]))].join(";"));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv" }));
   a.download = `${$("#anMetric").value}_${$("#anFrom").value}_${$("#anTo").value}.csv`;
@@ -261,6 +297,12 @@ $("#anPop").addEventListener("click", (e) => {
   const act = e.target.dataset.act;
   if (act === "top") { AN.sel = topKeys(MAX_LINES); renderSelection(); }
   if (act === "clear") { AN.sel = []; renderSelection(); }
+  if (act === "groups") {
+    const gs = (AN.data.groups || []).filter((g) => g.total != null).map((g) => g.key);
+    if (!gs.length) return toast("Групп с данными за период нет", true);
+    if (gs.length > MAX_SEL) toast(`Показаны первые ${MAX_SEL} групп из ${gs.length}`, true);
+    AN.sel = gs.slice(0, MAX_SEL); renderSelection();
+  }
 });
 document.addEventListener("click", () => openPick(false));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") openPick(false); });

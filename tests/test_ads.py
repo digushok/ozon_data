@@ -72,6 +72,17 @@ class AdsRunTest(DataTest):
         rows = db.rows("SELECT SUM(ads_expense) e, SUM(revenue) r FROM mart_daily_sku WHERE date_msk=?",
                        (m["date_msk"],))[0]
         self.assertAlmostEqual(s["summary"]["total"], rows["e"] / rows["r"] * 100, places=1)
+        # группа одной линией: сумма расходов / сумма выручки по товарам группы
+        s = mart.series("M1", "drr_total", m["date_msk"], m["date_msk"])
+        g = next(x for x in s["groups"] if x["group"] == m["group_key"])
+        rows = db.rows("""SELECT SUM(ads_expense) e, SUM(revenue) r, COUNT(*) n FROM mart_daily_sku
+                          WHERE shop='M1' AND date_msk=? AND group_key=?""", (m["date_msk"], m["group_key"]))[0]
+        self.assertEqual(g["count"], rows["n"])
+        self.assertAlmostEqual(g["values"][m["date_msk"]], rows["e"] / rows["r"] * 100, places=1)
+        self.assertEqual(g["key"], "g:M1:" + m["group_key"])
+        s = mart.series("M1", "ads_expense", m["date_msk"], m["date_msk"])
+        g = next(x for x in s["groups"] if x["group"] == m["group_key"])
+        self.assertAlmostEqual(g["total"], rows["e"], places=1)
         # повтор — без дублей
         runner.run("M1", "ads,analytics", opener=MockOzon(), sleep=NOSLEEP)
         n2 = db.counts()

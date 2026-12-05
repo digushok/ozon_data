@@ -179,6 +179,8 @@ def series(shop, metric, date_from, date_to, skus=None, group=None):
     rows = db.rows(q + " ORDER BY shop, sku, date_msk", args)
     items = {}
     day_parts = defaultdict(list)
+    grp_parts = defaultdict(lambda: defaultdict(list))   # (магазин, группа) → дата → части
+    grp_skus = defaultdict(set)
     for r in rows:
         key = "%s:%s" % (r["shop"], r["sku"])
         it = items.setdefault(key, {"key": key, "shop": r["shop"], "sku": r["sku"], "offer_id": r["offer_id"],
@@ -188,6 +190,9 @@ def series(shop, metric, date_from, date_to, skus=None, group=None):
         part = (r["n"], r["d"]) if ratio else r["v"]
         it["_p"].append(part)
         day_parts[r["date_msk"]].append(part)
+        if r["group_key"]:
+            grp_parts[(r["shop"], r["group_key"])][r["date_msk"]].append(part)
+            grp_skus[(r["shop"], r["group_key"])].add(r["sku"])
 
     def total(parts):
         if ratio:
@@ -207,4 +212,12 @@ def series(shop, metric, date_from, date_to, skus=None, group=None):
     summary = {"values": {d: total(day_parts[d]) for d in dates if d in day_parts},
                "total": total([p for d in day_parts for p in day_parts[d]])}
     summary["values"] = {d: v for d, v in summary["values"].items() if v is not None}
-    return {"metric": metric, "dates": dates, "items": out, "summary": summary}
+    # группа одной линией: считается так же, как «Итого», но по товарам группы
+    groups = []
+    for (gshop, gkey), by_day in sorted(grp_parts.items()):
+        vals = {d: total(by_day[d]) for d in dates if d in by_day}
+        groups.append({"key": "g:%s:%s" % (gshop, gkey), "shop": gshop, "group": gkey, "is_group": True,
+                       "count": len(grp_skus[(gshop, gkey)]), "skus": sorted(grp_skus[(gshop, gkey)]),
+                       "values": {d: v for d, v in vals.items() if v is not None},
+                       "total": total([p for d in by_day for p in by_day[d]])})
+    return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups}
