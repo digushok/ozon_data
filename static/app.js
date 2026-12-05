@@ -318,10 +318,26 @@ $("#grpAll").addEventListener("click", () => {
   GR.visible.forEach((s) => (all ? GR.sel.delete(s) : GR.sel.add(s)));
   renderGroups();
 });
+// выбор в «Аналитике» (линия группы, фильтр по группе) переезжает на новое название
+function renameInAnalytics(shop, from, to) {
+  const oldKey = `g:${shop}:${from}`, newKey = `g:${shop}:${to}`;
+  for (const k of Object.keys(localStorage).filter((k) => k.startsWith("anSel:"))) {
+    let sel; try { sel = JSON.parse(localStorage.getItem(k)); } catch (_) { continue; }
+    if (Array.isArray(sel)) localStorage.setItem(k, JSON.stringify(sel.map((x) => (x === oldKey ? newKey : x))));
+    const parts = k.split(":");     // anSel:магазин:группа
+    if (parts.length >= 3 && parts.slice(2).join(":") === from && (parts[1] === shop || parts[1] === "*")) {
+      localStorage.setItem(parts[0] + ":" + parts[1] + ":" + to, localStorage.getItem(k));
+      localStorage.removeItem(k);
+    }
+  }
+  const gs = $("#anGroup");
+  if (gs.value === from) { gs.add(new Option(to, to)); gs.value = to; }
+}
+
 $("#grpRename").addEventListener("click", async () => {
   const to = prompt(`Новое название группы «${GR.cur}»:`, GR.cur);
   if (to == null || to.trim() === GR.cur) return;
-  try { await api("/api/group/rename", { shop: GR.shop, from: GR.cur, to }); GR.cur = to.trim(); localStorage.setItem("grpCur", GR.cur); toast("Группа переименована"); loadGroups(); }
+  try { await api("/api/group/rename", { shop: GR.shop, from: GR.cur, to }); renameInAnalytics(GR.shop, GR.cur, to.trim()); GR.cur = to.trim(); localStorage.setItem("grpCur", GR.cur); toast("Группа переименована"); loadGroups(); }
   catch (e) { toast(e.message, true); }
 });
 
