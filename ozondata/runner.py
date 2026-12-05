@@ -16,7 +16,20 @@ from .http import ApiError
 log = logging.getLogger("ozondata.runner")
 
 _run_lock = threading.Lock()     # одновременно идёт один запуск: так проще соблюдать лимиты Озона
-CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None}
+CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
+_cur_lock = threading.Lock()
+
+
+def current():
+    with _cur_lock:
+        return dict(CURRENT, active=dict(CURRENT.get("active") or {}))
+
+
+def _guard(fn, shop):
+    try:
+        fn(shop)
+    except Exception:
+        log.error("Сбор %s прервался:\n%s", shop["code"], traceback.format_exc())
 
 
 @dataclass
@@ -59,16 +72,19 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     CURRENT.update(run_id=run_id, what=what, started_at=config.iso(started))
     log.info("Запуск %s: магазины %s, сборщики %s", run_id, [s["code"] for s in targets],
              [c.name for c in chosen])
-    report = []
+    report = {s["code"]: [] for s in targets}
     mart_from = {}
-    for shop in targets:
+
+    def one_shop(shop):
         caps = shop.get("caps") or {}
         seller = SellerClient(shop, run_id, opener=opener, sleep=sleep)
         perf = PerformanceClient(shop, run_id, opener=opener, sleep=sleep)
         ctx = Ctx(shop, shop["code"], run_id, seller, perf, slot, config.iso(config.now_utc()),
                   now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
         for c in chosen:
-            CURRENT.update(shop=shop["code"], collector=c.name)
+            with _cur_lock:
+                CURRENT["active"][shop["code"]] = c.name
+                CURRENT.update(shop=shop["code"], collector=c.name)
             client = perf if c.api == "performance" else seller
             before = client.counter.n
             t0 = time.monotonic()
@@ -91,9 +107,23 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
             row["requests"] = client.counter.n - before
             row["seconds"] = round(time.monotonic() - t0, 2)
             db.upsert("run_methods", [row])
-            report.append(row)
+            report[shop["code"]].append(row)
+        with _cur_lock:
+            CURRENT["active"].pop(shop["code"], None)
         # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
         mart_from[shop["code"]] = ctx.extra.get("mart_from") or extra.get("date_from")
+
+    # магазины собираются параллельно: у каждого свои ключи и свои лимиты Озона
+    CURRENT["active"] = {}
+    if len(targets) == 1:
+        one_shop(targets[0])
+    else:
+        threads = [threading.Thread(target=_guard, args=(one_shop, s), name="collect-" + s["code"]) for s in targets]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    report = [r for s in targets for r in report[s["code"]]]
     from . import mart
     for shop in targets:
         try:
@@ -106,7 +136,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     summary = summarize(report)
     db.update("runs", {"run_id": run_id}, {"finished_at": config.iso(config.now_utc()), "status": status,
                                            "summary": summary})
-    CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None)
+    CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None, active={})
     log.info("Запуск %s закончен (%s):\n%s", run_id, status, summary)
     return {"run_id": run_id, "status": status, "slot": slot, "items": report, "summary": summary}
 

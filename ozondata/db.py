@@ -488,7 +488,7 @@ def upsert(table, rows, c=None):
     sql = "INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO %s" % (
         table, ", ".join(cols), ", ".join("?" * len(cols)), ", ".join(t["key"]),
         ("UPDATE SET " + ", ".join("%s=excluded.%s" % (n, n) for n in upd)) if upd else "NOTHING")
-    c.execute("BEGIN")
+    c.execute("BEGIN IMMEDIATE")      # сразу берём запись: магазины пишут параллельно
     try:
         c.executemany(sql, [tuple(r.get(n) for n in cols) for r in rows])
         c.execute("COMMIT")

@@ -5,7 +5,12 @@
 - 429 и 5xx: повтор с экспоненциальной задержкой (2, 4, 8 … до 120 с); если Озон прислал
   Retry-After — ждём столько, сколько он просит.
 - 401/403: не повторяем — это нет прав у ключа или нет подписки.
+- Соединение с Озоном держится открытым (keep-alive, своё на каждый поток) и ответы приходят сжатыми (gzip):
+  на слабом процессоре новое TLS-соединение на каждый запрос и несжатый JSON — основная потеря времени.
+  Если задан прокси (HTTPS_PROXY), запросы идут обычным путём через urllib.
 """
+import gzip
+import http.client
 import json
 import logging
 import ssl
@@ -13,6 +18,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
+from urllib.parse import urlsplit
 
 log = logging.getLogger("ozondata.http")
 
@@ -61,6 +68,64 @@ class RateLimiter:
             sleep(delay)
 
 
+_pool = threading.local()
+_NET_ERRORS = (http.client.HTTPException, ConnectionError, TimeoutError, ssl.SSLError, OSError)
+
+
+def _direct(scheme, host):
+    """Можно ли ходить своим соединением (нет прокси для этого адреса)."""
+    try:
+        return not urllib.request.getproxies().get(scheme) or urllib.request.proxy_bypass(host)
+    except Exception:
+        return False
+
+
+def _decode(raw, headers):
+    enc = (headers.get("Content-Encoding") or headers.get("content-encoding") or "").lower()
+    if enc == "gzip":
+        return gzip.decompress(raw)
+    if enc == "deflate":
+        return zlib.decompress(raw)
+    return raw
+
+
+def _keepalive(url, method, data, hdrs, timeout):
+    """Запрос через постоянное соединение потока. → (status, raw, headers)."""
+    u = urlsplit(url)
+    key = (u.scheme, u.netloc)
+    conns = getattr(_pool, "conns", None)
+    if conns is None:
+        conns = _pool.conns = {}
+    path = (u.path or "/") + ("?" + u.query if u.query else "")
+    hdrs = dict(hdrs, **{"Accept-Encoding": "gzip", "Connection": "keep-alive"})
+    for fresh in (False, True):
+        c = conns.get(key)
+        reused = c is not None and not fresh
+        if c is None or fresh:
+            if c is not None:
+                c.close()
+            c = (http.client.HTTPSConnection(u.netloc, timeout=timeout, context=_CTX) if u.scheme == "https"
+                 else http.client.HTTPConnection(u.netloc, timeout=timeout))
+            conns[key] = c
+        try:
+            c.timeout = timeout
+            if c.sock is not None:
+                c.sock.settimeout(timeout)
+            c.request(method, path, body=data, headers=hdrs)
+            resp = c.getresponse()
+            raw = resp.read()
+            rh = dict(resp.getheaders())
+            if resp.will_close:
+                c.close()
+                conns.pop(key, None)
+            return resp.status, _decode(raw, rh), rh
+        except _NET_ERRORS:
+            c.close()
+            conns.pop(key, None)
+            if not reused:      # сервер закрыл простаивавшее соединение — один раз пробуем новое
+                raise
+
+
 def _parse(raw):
     if not raw:
         return None
@@ -89,21 +154,26 @@ def request(url, method="POST", headers=None, body=None, timeout=90, retries=6,
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         hdrs["Content-Type"] = "application/json"
     attempt = 0
+    use_pool = opener is None and _direct(urlsplit(url).scheme, urlsplit(url).hostname or "")
     while True:
         attempt += 1
-        req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         status, raw, rh, err = None, b"", {}, None
-        try:
-            if opener:
-                resp = opener(req, timeout)
-            else:
-                resp = urllib.request.urlopen(req, timeout=timeout, context=_CTX)
-            with resp:
-                status, raw, rh = resp.status, resp.read(), dict(resp.headers)
-        except urllib.error.HTTPError as e:
-            status, raw, rh = e.code, e.read() or b"", dict(e.headers or {})
-        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, OSError) as e:
-            err = e
+        if use_pool:
+            try:
+                status, raw, rh = _keepalive(url, method, data, hdrs, timeout)
+            except (_NET_ERRORS + (zlib.error,)) as e:
+                err = e
+                use_pool = False        # повтор — обычным путём, без постоянного соединения
+        else:
+            req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+            try:
+                resp = opener(req, timeout) if opener else urllib.request.urlopen(req, timeout=timeout, context=_CTX)
+                with resp:
+                    status, raw, rh = resp.status, resp.read(), dict(resp.headers)
+            except urllib.error.HTTPError as e:
+                status, raw, rh = e.code, e.read() or b"", dict(e.headers or {})
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, OSError) as e:
+                err = e
         parsed = _parse(raw) if status is not None else None
         if on_response and status is not None:
             on_response(status, parsed, raw, rh)

@@ -67,7 +67,7 @@ def api_state(_):
         "shops": [shops.public(s) for s in shops.all_shops()],
         "settings": config.settings(),
         "scheduler": scheduler.STATE,
-        "current": dict(runner.CURRENT),
+        "current": runner.current(),
         "busy": runner._run_lock.locked(),
         "probe_running": [k for k, v in BG["probe"].items() if v],
         "groups": collectors.groups(),

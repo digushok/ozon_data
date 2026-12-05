@@ -43,6 +43,7 @@ const CAPS = [
   ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
   ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"],
 ];
+const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ" };
 const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы" };
 
 // ---------------- вкладки ----------------
@@ -82,7 +83,10 @@ function renderOverview() {
   $("#schedSub").textContent = st.paused ? "Расписание на паузе — собирается только кнопкой" :
     `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
   const cur = S.current || {};
-  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${cur.shop ? ": " + esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
+  const act = Object.entries(cur.active || {});
+  const what = act.length ? act.map(([s, c]) => esc(shopName(s)) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
+    : cur.shop ? esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : "";
+  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
   $("#collectBtn").disabled = S.busy;
   const code = shopSel();
   const list = S.shops.filter((s) => !code || s.code === code);
