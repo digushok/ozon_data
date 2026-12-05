@@ -147,6 +147,14 @@ def _period(ctx, scheme_list):
     if not have:
         d = since.strftime("%Y-%m-%d")
         ctx.extra["mart_from"] = min(d, ctx.extra.get("mart_from") or d)
+    else:
+        # заказы загружены, а витрина за ранние дни не пересчитана (сбор прервали до конца) — дозаполнить
+        ph = ",".join("?" * len(scheme_list))
+        first = db.rows("SELECT MIN(date_msk) d FROM hist_posting_item WHERE shop=? AND scheme IN (%s)" % ph,
+                        [ctx.code] + list(scheme_list))[0]["d"]
+        if first and not db.rows("""SELECT 1 FROM mart_daily_sku WHERE shop=? AND date_msk=?
+                                    AND orders_all_qty IS NOT NULL LIMIT 1""", (ctx.code, first)):
+            ctx.extra["mart_from"] = min(first, ctx.extra.get("mart_from") or first)
     return since.strftime("%Y-%m-%dT%H:%M:%SZ"), to.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

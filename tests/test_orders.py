@@ -149,3 +149,11 @@ class GroupsBulkTest(DataTest):
         self.assertEqual(first, db.rows("SELECT MIN(date_msk) d FROM hist_posting_item")[0]["d"])
         # после успешного сбора — только последние 30 дней
         self.assertTrue(orders.first_load_done("M1", ["FBO"]))
+
+    def test_mart_backfill_after_interrupt(self):
+        # заказы за год загружены и сбор отмечен успешным, но витрину до конца не пересчитали
+        runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
+        db.connect().execute("DELETE FROM mart_daily_sku")
+        runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
+        first = db.rows("SELECT MIN(date_msk) d FROM mart_daily_sku WHERE orders_all_qty>0")[0]["d"]
+        self.assertEqual(first, db.rows("SELECT MIN(date_msk) d FROM hist_posting_item")[0]["d"])
