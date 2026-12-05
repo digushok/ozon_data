@@ -136,3 +136,16 @@ class GroupsBulkTest(DataTest):
                     return {"postings": [{"posting_number": "1"}], "cursor": "c%d" % cls.n, "has_next": True}
         pages = list(orders._pages(Ctx, "/v3/posting/fbo/list", "a", "b"))
         self.assertEqual(len(pages), 1)
+
+    def test_interrupted_first_load_repeats(self):
+        # прерванная загрузка: в hist_posting что-то есть, но успешного сбора не было → снова год
+        runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertTrue(orders.first_load_done("M1", ["FBO"]))
+        db.connect().execute("DELETE FROM run_methods")
+        self.assertFalse(orders.first_load_done("M1", ["FBO"]))
+        db.connect().execute("DELETE FROM mart_daily_sku")
+        runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
+        first = db.rows("SELECT MIN(date_msk) d FROM mart_daily_sku WHERE orders_all_qty>0")[0]["d"]
+        self.assertEqual(first, db.rows("SELECT MIN(date_msk) d FROM hist_posting_item")[0]["d"])
+        # после успешного сбора — только последние 30 дней
+        self.assertTrue(orders.first_load_done("M1", ["FBO"]))

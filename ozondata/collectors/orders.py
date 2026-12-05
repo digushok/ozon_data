@@ -118,11 +118,25 @@ def parse(shop, postings, scheme_of):
     return heads, out
 
 
+def first_load_done(shop, scheme_list):
+    """Годовая загрузка завершена: есть успешный сбор заказов, начатый до самой ранней записи в hist_posting.
+
+    Если загрузку прервали (обновление, перезапуск), успешного сбора нет — следующий сбор снова возьмёт год
+    (повтор не плодит дубли) и пересчитает витрину. После обновления с 0.6.0 hist_posting пуст — тоже год.
+    """
+    ph = ",".join("?" * len(scheme_list))
+    first = db.rows("SELECT MIN(collected_at) t FROM hist_posting WHERE shop=? AND scheme IN (%s)" % ph,
+                    [shop] + list(scheme_list))
+    first = first and first[0]["t"]
+    if not first:
+        return False
+    return bool(db.rows("""SELECT 1 FROM run_methods WHERE shop=? AND collector='postings' AND status='ok'
+                           AND started_at<=? LIMIT 1""", (shop, first)))
+
+
 def _period(ctx, scheme_list):
     to = config.now_utc()
-    # по hist_posting: после обновления с 0.6.0 (были только товары заказов) год загрузится заново
-    have = db.rows("SELECT 1 FROM hist_posting WHERE shop=? AND scheme IN (%s) LIMIT 1"
-                   % ",".join("?" * len(scheme_list)), [ctx.code] + list(scheme_list))
+    have = first_load_done(ctx.code, scheme_list)
     if ctx.extra.get("date_from"):
         days = (to.date() - date.fromisoformat(ctx.extra["date_from"][:10])).days + 1
     elif have:
