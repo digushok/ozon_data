@@ -117,7 +117,8 @@ def parse(shop, postings, scheme_of):
 
 def _period(ctx, scheme_list):
     to = config.now_utc()
-    have = db.rows("SELECT 1 FROM hist_posting_item WHERE shop=? AND scheme IN (%s) LIMIT 1"
+    # по hist_posting: после обновления с 0.6.0 (были только товары заказов) год загрузится заново
+    have = db.rows("SELECT 1 FROM hist_posting WHERE shop=? AND scheme IN (%s) LIMIT 1"
                    % ",".join("?" * len(scheme_list)), [ctx.code] + list(scheme_list))
     if ctx.extra.get("date_from"):
         days = (to.date() - date.fromisoformat(ctx.extra["date_from"][:10])).days + 1

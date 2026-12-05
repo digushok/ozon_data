@@ -114,3 +114,11 @@ class GroupsBulkTest(DataTest):
         sold = {r["sku"]: r["sold"] for r in groups.listing("M1", ["FBO"])}
         self.assertEqual(sold[9004], 0)
         self.assertEqual(sold[9001], 1)
+
+    def test_upgrade_from_060_loads_year(self):
+        # в 0.6.0 были только товары заказов — первый сбор после обновления должен взять год, а не 30 дней
+        db.upsert("hist_posting_item", [{"shop": "M1", "scheme": "FBO", "posting_number": "x", "sku": 9001,
+                                         "date_msk": config.now_msk().date().isoformat(), "status": "delivered"}])
+        runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
+        first = db.rows("SELECT MIN(date_msk) d FROM hist_posting")[0]["d"]
+        self.assertLess(first, (config.now_msk().date().replace(day=1)).isoformat())
