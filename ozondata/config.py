@@ -70,7 +70,8 @@ DEFAULT_SETTINGS = {
     "price_every_hours": 3,       # снимки цен и индекса цен: 0, 3, 6 … 21 ч по Москве
     "daily_at": "06:30",          # всё остальное — раз в день в это время (по Москве)
     "history_days": 14,           # сколько последних дней истории перекачивать каждый день
-    "group_by": "created",        # автогруппы SKU: created — по дате создания карточки, name — по названию
+    "group_by": "created",
+    "schemes": ["FBO"],           # какие схемы торговли анализировать: FBO, FBS, rFBS        # автогруппы SKU: created — по дате создания карточки, name — по названию
     "keep_raw_days": 0,           # 0 — хранить сырые ответы всегда
     "paused": False,              # пауза расписания (ручной запуск работает)
 }
@@ -113,6 +114,8 @@ def save_settings(new):
                 s[k] = v
         s["price_every_hours"] = max(1, min(24, int(s["price_every_hours"])))
         s["history_days"] = max(1, min(90, int(s["history_days"])))
+        sch = [x for x in ("FBO", "FBS", "rFBS") if x in (s.get("schemes") or [])]
+        s["schemes"] = sch or ["FBO"]
         if s.get("group_by") not in ("created", "name"):
             s["group_by"] = "created"
         hh, mm = str(s["daily_at"]).split(":")

@@ -159,7 +159,27 @@ def rebuild(shop, date_from=None, date_to=None):
     return db.upsert("mart_daily_sku", out)
 
 
-def series(shop, metric, date_from, date_to, skus=None, group=None):
+def scheme_filter(schemes, alias="mart_daily_sku"):
+    """Условие «товар хоть раз продавался по выбранным схемам» (по таблице отправлений).
+
+    Для магазина, по которому отправления по этим схемам ещё не собирались, фильтр не применяется —
+    иначе до первого сбора заказов список товаров был бы пустым. Возвращает (sql, args, магазины без данных).
+    """
+    if not schemes:
+        return "", [], []
+    ph = ",".join("?" * len(schemes))
+    have = {r["shop"] for r in db.rows("SELECT DISTINCT shop FROM hist_posting_item WHERE scheme IN (%s)" % ph,
+                                       list(schemes))}
+    all_shops = {r["shop"] for r in db.rows("SELECT DISTINCT shop FROM mart_daily_sku")}
+    if not have:
+        return "", [], sorted(all_shops)
+    sql = (""" AND ({a}.shop NOT IN ({h}) OR EXISTS (SELECT 1 FROM hist_posting_item p
+               WHERE p.shop={a}.shop AND p.sku={a}.sku AND p.scheme IN ({ph})
+               AND COALESCE(p.status,'') NOT LIKE 'cancelled%'))""".format(a=alias, h=",".join("?" * len(have)), ph=ph))
+    return sql, sorted(have) + list(schemes), sorted(all_shops - have)
+
+
+def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None):
     """Данные для графика и таблицы: по каждому товару {дата: значение} и итог, плюс строка «Итого»."""
     mid, _, _, agg = METRIC_BY_ID[metric]
     ratio = isinstance(agg, tuple)
@@ -176,6 +196,9 @@ def series(shop, metric, date_from, date_to, skus=None, group=None):
     if skus:
         q += " AND sku IN (%s)" % ",".join("?" * len(skus))
         args += [int(s) for s in skus]
+    fsql, fargs, no_data = scheme_filter(schemes)
+    q += fsql
+    args += fargs
     rows = db.rows(q + " ORDER BY shop, sku, date_msk", args)
     items = {}
     day_parts = defaultdict(list)
@@ -220,4 +243,7 @@ def series(shop, metric, date_from, date_to, skus=None, group=None):
                        "count": len(grp_skus[(gshop, gkey)]), "skus": sorted(grp_skus[(gshop, gkey)]),
                        "values": {d: v for d, v in vals.items() if v is not None},
                        "total": total([p for d in by_day for p in by_day[d]])})
-    return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups}
+    if shop:
+        no_data = [x for x in no_data if x == shop]
+    return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups,
+            "schemes": list(schemes or []), "schemes_unknown": no_data}

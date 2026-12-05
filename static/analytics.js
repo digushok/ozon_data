@@ -59,6 +59,11 @@ async function drawAnalytics() {
   AN.sel = (saved || AN.sel).filter((k) => AN.byKey[k]);
   if (!AN.sel.length && !saved) AN.sel = topKeys(MAX_LINES);
   const tot = AN.data.summary?.total;
+  const sch = (AN.data.schemes || []).join(" + ");
+  const unk = (AN.data.schemes_unknown || []).map(shopName);
+  $("#anScheme").innerHTML = sch ? `Схема: <b>${esc(sch)}</b> — только товары, которые хоть раз продавались по ней` +
+    (unk.length ? ` · <span class="warn-text">по ${esc(unk.join(", "))} заказы ещё не собраны — показаны все товары</span>` : "") +
+    ` · <span class="link" onclick="showTab('settings')">изменить</span>` : "";
   $("#anSub").textContent = `${items.length} товаров · ${AN.data.dates.length} дн · ${shopSel() ? shopName(shopSel()) : "все магазины"}` +
     (tot != null ? ` · итого по всем товарам за период: ${fmtV(tot, AN.unit)}` : "");
   renderSelection();

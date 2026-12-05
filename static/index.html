@@ -69,6 +69,7 @@
         </div>
       </div>
     </div>
+    <p class="muted small" id="anScheme" style="margin:-6px 0 12px"></p>
     <div class="card">
       <div class="card-h"><div><h2 id="anTitle">—</h2><p class="sub" id="anSub"></p></div>
         <div class="actions"><button class="btn ghost" id="anCsv" title="Таблица ниже в CSV">CSV</button></div>
@@ -165,6 +166,15 @@
         <div class="card-h"><div><h2>Проверка доступа</h2><p class="sub">По одному запросу к каждому методу: хватает ли прав у ключа и какие подписки есть. Ничего не меняет в магазине.</p></div>
           <div class="actions"><button class="btn soft" id="probeBtn">Проверить</button></div></div>
         <div id="probeBox"></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><div><h2>Схемы торговли</h2><p class="sub">Какие продажи анализировать. В «Аналитике» остаются только товары, которые хоть раз продавались по выбранным схемам (по заказам за последний год, без отменённых). Заказы собираются только по выбранным схемам.</p></div></div>
+        <div class="schemes">
+          <label class="chk"><input type="checkbox" name="scheme" value="FBO"><span><b>FBO</b> — со склада Озона</span></label>
+          <label class="chk"><input type="checkbox" name="scheme" value="FBS"><span><b>FBS</b> — со своего склада, доставляет Озон</span></label>
+          <label class="chk"><input type="checkbox" name="scheme" value="rFBS"><span><b>rFBS</b> — со своего склада, доставляете вы или другая служба</span></label>
+        </div>
+        <div class="row"><button class="btn primary" id="schSave">Сохранить</button><span class="muted small" id="schNote"></span></div>
       </div>
       <div class="card">
         <div class="card-h"><div><h2>Расписание</h2><p class="sub">Время — московское. Программа работает круглосуточно; если сервер был выключен, пропущенные снимки отмечаются как пропуски.</p></div></div>

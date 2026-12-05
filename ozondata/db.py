@@ -172,6 +172,24 @@ TABLES = [
         ("indexes_json", "TEXT", "Все индексы как пришли (JSON)"),
         COLLECTED,
     ], period="date_msk"),
+    # ---------------- заказы ----------------
+    T("hist_posting_item", "Отправления: товары в заказах по схемам FBO / FBS / rFBS", "history",
+      "/v3/posting/fbo/list, /v4/posting/fbs/list", ["shop", "posting_number", "sku"], [
+        SHOP,
+        ("scheme", "TEXT", "Схема: FBO, FBS или rFBS (rFBS — доставка не службой Озона)"),
+        ("posting_number", "TEXT", "Номер отправления"),
+        ("order_number", "TEXT", "Номер заказа"),
+        ("sku", "INTEGER", "SKU"),
+        ("offer_id", "TEXT", "Артикул"),
+        ("name", "TEXT", "Название товара"),
+        ("created_at", "TEXT", "Создано / начало обработки, UTC"),
+        ("date_msk", "TEXT", "Дата заказа по Москве"),
+        ("status", "TEXT", "Статус отправления"),
+        ("quantity", "REAL", "Количество"),
+        ("price", "REAL", "Цена товара с акциями продавца (без акций за счёт Озона), ₽ за шт"),
+        COLLECTED,
+    ], period="date_msk", note="При первом сборе по схеме — за последний год, дальше — последние 14 дней. "
+                               "По ней определяется, какие товары продавались по выбранным схемам."),
     # ---------------- аналитика продаж ----------------
     T("hist_analytics_sku_day", "Аналитика продаж по SKU и дням (как «Аналитика → Продажи» в ЛК)", "history",
       "/v1/analytics/data", ["shop", "date_msk", "sku"], [

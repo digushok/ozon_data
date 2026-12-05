@@ -210,11 +210,12 @@ def api_group_set(b):
 def api_analytics_meta(b):
     from . import mart
     shop = b.get("shop") or None
-    q = "SELECT DISTINCT shop, sku, offer_id, name, group_key FROM mart_daily_sku"
-    args = ()
+    fsql, fargs, _ = mart.scheme_filter(config.settings()["schemes"])
+    q = "SELECT DISTINCT shop, sku, offer_id, name, group_key FROM mart_daily_sku WHERE 1=1" + fsql
+    args = list(fargs)
     if shop:
-        q += " WHERE shop=?"
-        args = (shop,)
+        q += " AND shop=?"
+        args.append(shop)
     return {"metrics": [{"id": m[0], "title": m[1], "unit": m[2],
                          "agg": "ratio" if isinstance(m[3], tuple) else m[3]} for m in mart.METRICS],
             "skus": db.rows(q + " ORDER BY group_key, sku", args)}
@@ -223,7 +224,7 @@ def api_analytics_meta(b):
 def api_analytics(b):
     from . import mart
     return mart.series(b.get("shop") or None, b["metric"], b["from"], b["to"], b.get("skus") or None,
-                       b.get("group") or None)
+                       b.get("group") or None, config.settings()["schemes"])
 
 
 def api_settings(b):

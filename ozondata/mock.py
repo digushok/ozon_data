@@ -186,6 +186,29 @@ class MockOzon:
         off, lim = int(b.get("offset") or 0), int(b.get("limit") or 1000)
         return {"result": {"data": rows[off:off + lim], "totals": []}}
 
+    def _postings(self, b, items, extra=None):
+        out, n = [], 0
+        for d in _days(b["filter"]["since"], b["filter"]["to"]):
+            for sku, offer, name in items:
+                rnd = random.Random("p%s%s" % (sku, d))
+                for _ in range(rnd.randint(0, 2)):
+                    n += 1
+                    out.append(dict({"posting_number": "%d-%04d-1" % (sku, n), "order_number": "%d-%04d" % (sku, n),
+                                     "created_at": d + "T09:00:00Z", "in_process_at": d + "T09:00:00Z",
+                                     "status": "delivered" if rnd.random() > .1 else "cancelled",
+                                     "products": [{"sku": sku, "offer_id": offer, "name": name, "quantity": 1,
+                                                   "price": {"amount": "%.2f" % rnd.uniform(820, 940), "currency": "RUB"}}]},
+                                    **(extra(sku) if extra else {})))
+        return {"postings": out, "cursor": "", "has_next": False}
+
+    # FBO продаются карты и флешка; повербанк — только со своего склада (FBS), флешка ещё и rFBS
+    def _v3_posting_fbo_list(self, b, q, r):
+        return self._postings(b, [(s, o, n) for _, s, o, n in PRODUCTS if s != 9004])
+
+    def _v4_posting_fbs_list(self, b, q, r):
+        return self._postings(b, [(s, o, n) for _, s, o, n in PRODUCTS if s in (9003, 9004)],
+                              lambda sku: {"tpl_integration_type": "ozon" if sku == 9004 else "non_integrated"})
+
     # ---- Performance API ----
     def _api_client_token(self, b, q, r):
         if not self.ads:

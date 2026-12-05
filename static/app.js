@@ -43,7 +43,7 @@ const CAPS = [
   ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
   ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"],
 ];
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -281,6 +281,7 @@ function renderSettings() {
   $("#stDaily").value = st.daily_at;
   $("#stHist").value = st.history_days;
   $("#stPaused").checked = !!st.paused;
+  if (!document.activeElement?.closest(".schemes")) $$("input[name=scheme]").forEach((c) => { c.checked = (st.schemes || ["FBO"]).includes(c.value); });
   $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
     <p class="muted small">Папка данных: <span class="mono">${esc(S.data_dir)}</span></p>
     <details class="changes"><summary>Что нового</summary>${S.changes.map(([v, d, items]) => `<div class="ver"><b>${esc(v)}</b><span>${esc(d)}</span><ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></div>`).join("")}</details>`;
@@ -289,6 +290,16 @@ $("#stSave").addEventListener("click", async () => {
   try {
     await api("/api/settings", { price_every_hours: +$("#stEvery").value, daily_at: $("#stDaily").value, history_days: +$("#stHist").value, paused: $("#stPaused").checked });
     toast("Сохранено");
+    refresh();
+  } catch (e) { toast(e.message, true); }
+});
+
+$("#schSave").addEventListener("click", async () => {
+  const schemes = $$("input[name=scheme]:checked").map((c) => c.value);
+  if (!schemes.length) return toast("Выберите хотя бы одну схему", true);
+  try {
+    await api("/api/settings", { schemes });
+    $("#schNote").textContent = "Сохранено. Заказы по новым схемам загрузятся при следующем сборе — кнопка «Собрать сейчас» → «Заказы».";
     refresh();
   } catch (e) { toast(e.message, true); }
 });

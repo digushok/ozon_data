@@ -296,3 +296,6 @@ main { padding-bottom: 60px; }
 .gbtn:hover { border-color: var(--accent); color: var(--accent); }
 .gbtn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .heat tr.grp-row td.nm b { color: var(--accent-2); }
+.schemes { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.chk { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.warn-text { color: var(--warn); }
