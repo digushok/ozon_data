@@ -10,12 +10,15 @@ hist_posting_item — товары отправления: цена, зачёр�
 обновляются статусы, отмены и выплаты.
 По этой таблице «Аналитика» показывает только товары, которые хоть раз продавались по выбранным схемам.
 """
+import logging
 from datetime import date, timedelta
 
 from .. import config, db
 from ..perfreport import ru_date
 from . import register
 from .util import dumps, flag, intv, money, num
+
+log = logging.getLogger("ozondata.orders")
 
 SCHEMES = ("FBO", "FBS", "rFBS")
 PAGE = 100
@@ -134,14 +137,31 @@ def _period(ctx, scheme_list):
 
 
 def _pages(ctx, path, since, to):
-    cursor = ""
+    """Страницы по курсору. В журнал — ход загрузки каждые 20 страниц (первая загрузка за год идёт долго).
+    Защита от зацикливания: курсор повторился или страница целиком из уже виденных отправлений — стоп."""
+    cursor, seen_cursors, seen, page, total = "", set(), set(), 0, 0
     while True:
         r = ctx.seller.post(path, {"cursor": cursor, "filter": {"since": since, "to": to}, "limit": PAGE,
                                    "sort_dir": "ASC", "with": WITH})
-        yield r.get("postings") or []
-        cursor = r.get("cursor") or ""
-        if not r.get("has_next") or not cursor:
+        postings = r.get("postings") or []
+        page += 1
+        total += len(postings)
+        nums = {p.get("posting_number") for p in postings}
+        repeat = bool(nums) and nums <= seen
+        seen |= nums
+        if page % 20 == 0:
+            log.info("%s %s: страница %d, отправлений %d, дошли до %s", ctx.code, path, page, total,
+                     (postings[-1].get("created_at") or "")[:10] if postings else "—")
+        if repeat:
+            log.warning("%s %s: Озон вернул уже загруженные отправления — останавливаюсь на странице %d",
+                        ctx.code, path, page)
             break
+        yield postings
+        cursor = r.get("cursor") or ""
+        if not r.get("has_next") or not cursor or cursor in seen_cursors:
+            break
+        seen_cursors.add(cursor)
+    log.info("%s %s: загружено %d отправлений, %d страниц", ctx.code, path, total, page)
 
 
 @register(name="postings", title="Заказы по схемам FBO / FBS / rFBS", group="orders", kind="history",

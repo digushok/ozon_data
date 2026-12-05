@@ -122,3 +122,17 @@ class GroupsBulkTest(DataTest):
         runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
         first = db.rows("SELECT MIN(date_msk) d FROM hist_posting")[0]["d"]
         self.assertLess(first, (config.now_msk().date().replace(day=1)).isoformat())
+
+    def test_cursor_loop_guard(self):
+        class Ctx:  # Озон всё время отдаёт одну и ту же страницу с has_next
+            code = "M1"
+
+            class seller:
+                n = 0
+
+                @classmethod
+                def post(cls, path, body):
+                    cls.n += 1
+                    return {"postings": [{"posting_number": "1"}], "cursor": "c%d" % cls.n, "has_next": True}
+        pages = list(orders._pages(Ctx, "/v3/posting/fbo/list", "a", "b"))
+        self.assertEqual(len(pages), 1)
