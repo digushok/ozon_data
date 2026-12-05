@@ -194,7 +194,8 @@ def api_exports(_):
 
 
 def api_groups(b):
-    return {"groups": groups.listing(b["shop"]), "mode": groups.mode(), "modes": groups.MODES}
+    sch = config.settings()["schemes"]
+    return {"groups": groups.listing(b["shop"], sch), "mode": groups.mode(), "modes": groups.MODES, "schemes": sch}
 
 
 def api_groups_mode(b):
@@ -203,8 +204,14 @@ def api_groups_mode(b):
 
 
 def api_group_set(b):
+    if "skus" in b:
+        return {"ok": True, "n": groups.set_many(b["shop"], b["skus"], b.get("group") or "")}
     groups.set_manual(b["shop"], b["sku"], b.get("group") or "")
     return {"ok": True}
+
+
+def api_group_rename(b):
+    return {"ok": True, "n": groups.rename(b["shop"], b["from"], b.get("to") or "")}
 
 
 def api_analytics_meta(b):
@@ -228,7 +235,22 @@ def api_analytics(b):
 
 
 def api_settings(b):
-    return {"settings": config.save_settings(b)}
+    old = config.settings().get("schemes")
+    s = config.save_settings(b)
+    if s.get("schemes") != old:
+        threading.Thread(target=_rebuild_all_marts, daemon=True).start()
+    return {"settings": s}
+
+
+def _rebuild_all_marts():
+    """Схемы поменялись — заказы в витрине пересчитываются за всё, что собрано."""
+    from . import mart
+    for s in shops.all_shops():
+        try:
+            first = db.rows("SELECT MIN(date_msk) d FROM hist_posting_item WHERE shop=?", (s["code"],))
+            mart.rebuild(s["code"], (first and first[0]["d"]) or None)
+        except Exception:
+            log.exception("Витрина %s не пересчиталась", s["code"])
 
 
 def api_log(b):
@@ -242,7 +264,7 @@ ROUTES = {
     "/api/collect": api_collect, "/api/runs": api_runs, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
-    "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set,
+    "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
     "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
     "/api/settings": api_settings, "/api/log": api_log,
 }

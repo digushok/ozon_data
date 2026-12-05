@@ -60,6 +60,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     log.info("Запуск %s: магазины %s, сборщики %s", run_id, [s["code"] for s in targets],
              [c.name for c in chosen])
     report = []
+    mart_from = {}
     for shop in targets:
         caps = shop.get("caps") or {}
         seller = SellerClient(shop, run_id, opener=opener, sleep=sleep)
@@ -91,10 +92,12 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
             row["seconds"] = round(time.monotonic() - t0, 2)
             db.upsert("run_methods", [row])
             report.append(row)
+        # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
+        mart_from[shop["code"]] = ctx.extra.get("mart_from") or extra.get("date_from")
     from . import mart
     for shop in targets:
         try:
-            mart.rebuild(shop["code"], extra.get("date_from"))
+            mart.rebuild(shop["code"], mart_from.get(shop["code"]))
         except Exception:
             log.error("Витрина %s не пересчиталась:\n%s", shop["code"], traceback.format_exc())
     errors = [r for r in report if r["status"] == "error"]

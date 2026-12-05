@@ -193,11 +193,30 @@ class MockOzon:
                 rnd = random.Random("p%s%s" % (sku, d))
                 for _ in range(rnd.randint(0, 2)):
                     n += 1
+                    price = round(rnd.uniform(820, 940), 2)
+                    old = round(price * 1.4, 2)
+                    cancelled = rnd.random() < .1
+                    pay = rnd.choice(["карта Ozon Банка", "картой онлайн", "карта Ozon Банка", "Система Быстрых Платежей",
+                                      "автосписание с карты Ozon Банка при выдаче", "SberPay"])
                     out.append(dict({"posting_number": "%d-%04d-1" % (sku, n), "order_number": "%d-%04d" % (sku, n),
+                                     "order_id": sku * 10000 + n,
                                      "created_at": d + "T09:00:00Z", "in_process_at": d + "T09:00:00Z",
-                                     "status": "delivered" if rnd.random() > .1 else "cancelled",
+                                     "status": "cancelled" if cancelled else "delivered",
+                                     "cancellation": {"cancel_reason": "Покупатель передумал", "cancellation_initiator": "Клиент",
+                                                      "cancellation_type": "client"} if cancelled else {},
                                      "products": [{"sku": sku, "offer_id": offer, "name": name, "quantity": 1,
-                                                   "price": {"amount": "%.2f" % rnd.uniform(820, 940), "currency": "RUB"}}]},
+                                                   "price": {"amount": "%.2f" % price, "currency": "RUB"}}],
+                                     "analytics_data": {"city": rnd.choice(["Москва", "Санкт-Петербург", "Казань", "Екатеринбург"]),
+                                                        "delivery_type": rnd.choice(["PVZ", "Courier"]),
+                                                        "is_premium": rnd.random() < .3, "is_legal": rnd.random() < .05,
+                                                        "payment_type_group_name": pay, "warehouse_id": 1020,
+                                                        "warehouse_name": "ХОРУГВИНО_РФЦ"},
+                                     "financial_data": {"cluster_from": "Москва, МО и Дальние регионы", "cluster_to": "Москва",
+                                                        "products": [{"product_id": sku, "price": price, "old_price": old,
+                                                                      "total_discount_value": round(old - price, 2),
+                                                                      "total_discount_percent": round((old - price) / old * 100, 2),
+                                                                      "commission": {"amount": round(price * .19, 2), "percent": 19, "currency": "RUB"},
+                                                                      "payout": round(price * .81, 2), "actions": ["Скидка 30%"]}]}},
                                     **(extra(sku) if extra else {})))
         return {"postings": out, "cursor": "", "has_next": False}
 

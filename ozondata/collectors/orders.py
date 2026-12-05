@@ -1,8 +1,13 @@
-"""Отправления по схемам торговли (FBO / FBS / rFBS): какие товары и когда заказывали.
+"""Заказы по схемам торговли (FBO / FBS / rFBS) — как отчёт заказов в личном кабинете.
+
+hist_posting — отправление: способ оплаты (в т.ч. карта Ozon Банка), Premium, юрлицо, доставка, город,
+               кластеры, склад, отмена и кто отменил;
+hist_posting_item — товары отправления: цена, зачёркнутая цена, скидка, комиссия, выплата, акции.
 
 Собираются только схемы, выбранные в «Настройках» (по умолчанию — только FBO).
 Первый сбор по схеме — за последний год (Озон отдаёт не больше года за запрос),
-дальше каждый день — последние history_days дней.
+дальше каждый день — последние 30 дней (или history_days, если больше): за это время
+обновляются статусы, отмены и выплаты.
 По этой таблице «Аналитика» показывает только товары, которые хоть раз продавались по выбранным схемам.
 """
 from datetime import date, timedelta
@@ -10,10 +15,18 @@ from datetime import date, timedelta
 from .. import config, db
 from ..perfreport import ru_date
 from . import register
-from .util import intv, money
+from .util import dumps, flag, intv, money, num
 
 SCHEMES = ("FBO", "FBS", "rFBS")
 PAGE = 100
+REFETCH_DAYS = 30
+WITH = {"analytics_data": True, "financial_data": True}
+
+
+def is_ozon_bank(payment):
+    """«карта Ozon Банка», «автосписание с карты Ozon Банка при выдаче» → 1."""
+    p = (payment or "").lower().replace("ё", "е")
+    return 1 if "ozon банк" in p else 0
 
 
 def selected_schemes(settings=None):
@@ -27,20 +40,79 @@ def fbs_scheme(posting):
     return "FBS" if t == "ozon" else "rFBS"
 
 
-def parse(shop, postings, scheme_of):
+def _fin_for(products, fin):
+    """Финансовые данные товара: по SKU (в financial_data он называется product_id), иначе по порядку."""
+    by_sku = {intv(f.get("product_id")): f for f in fin}
+    for i, it in enumerate(products):
+        f = by_sku.get(intv(it.get("sku")))
+        if f is None and i < len(fin) and len(fin) == len(products):
+            f = fin[i]
+        yield it, f or {}
+
+
+def _actions(f):
     out = []
+    for a in f.get("actions") or []:
+        out.append(a if isinstance(a, str) else (a.get("title") or a.get("name") or a.get("id")) if isinstance(a, dict) else a)
+    return dumps([a for a in out if a])
+
+
+def parse(shop, postings, scheme_of):
+    """→ (строки hist_posting, строки hist_posting_item)."""
+    heads, out = [], []
     for p in postings:
         scheme = scheme_of(p)
         created = p.get("created_at") or p.get("in_process_at")
-        for it in p.get("products") or []:
+        an = p.get("analytics_data") or {}
+        fd = p.get("financial_data") or {}
+        cn = p.get("cancellation") or {}
+        ext = p.get("external_order") or {}
+        items = amount = payout = 0
+        has_payout = False
+        for it, f in _fin_for(p.get("products") or [], fd.get("products") or []):
             sku = intv(it.get("sku"))
             if not sku:
                 continue
+            com = f.get("commission") or {}
+            q = num(it.get("quantity")) or 0
+            price = money(it.get("price"))
+            if price is None:
+                price = num(f.get("price"))
+            items += q
+            amount += (price or 0) * q
+            if f.get("payout") is not None:
+                has_payout = True
+                payout += num(f.get("payout")) or 0
             out.append({"shop": shop, "scheme": scheme, "posting_number": p.get("posting_number"),
                         "order_number": p.get("order_number"), "sku": sku, "offer_id": it.get("offer_id"),
                         "name": it.get("name"), "created_at": created, "date_msk": ru_date(created),
-                        "status": p.get("status"), "quantity": it.get("quantity"), "price": money(it.get("price"))})
-    return out
+                        "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
+                        "old_price": num(f.get("old_price")),
+                        "total_discount_value": num(f.get("total_discount_value")),
+                        "total_discount_percent": num(f.get("total_discount_percent")),
+                        "commission_amount": num(com.get("amount") if isinstance(com, dict) else f.get("commission_amount")),
+                        "commission_percent": num(com.get("percent") if isinstance(com, dict) else f.get("commission_percent")),
+                        "payout": num(f.get("payout")), "actions": _actions(f),
+                        "is_marketplace_buyout": flag(it.get("is_marketplace_buyout"))})
+        pay = an.get("payment_type_group_name")
+        heads.append({
+            "shop": shop, "posting_number": p.get("posting_number"), "scheme": scheme,
+            "order_id": intv(p.get("order_id")), "order_number": p.get("order_number"),
+            "created_at": created, "in_process_at": p.get("in_process_at"), "date_msk": ru_date(created),
+            "status": p.get("status"), "substatus": p.get("substatus"),
+            "payment_type": pay, "is_ozon_bank": is_ozon_bank(pay) if pay else None,
+            "is_premium": flag(an.get("is_premium")), "is_legal": flag(an.get("is_legal")),
+            "delivery_type": an.get("delivery_type"), "city": an.get("city"), "region": an.get("region"),
+            "cluster_from": fd.get("cluster_from"), "cluster_to": fd.get("cluster_to"),
+            "warehouse_id": intv(an.get("warehouse_id")),
+            "warehouse_name": an.get("warehouse_name") or an.get("warehouse"),
+            "delivery_date_begin": an.get("client_delivery_date_begin") or an.get("delivery_date_begin"),
+            "delivery_date_end": an.get("client_delivery_date_end") or an.get("delivery_date_end"),
+            "cancel_reason": cn.get("cancel_reason"), "cancellation_initiator": cn.get("cancellation_initiator"),
+            "cancellation_type": cn.get("cancellation_type"),
+            "is_external": flag(ext.get("is_external")), "platform_name": ext.get("platform_name"),
+            "items": items, "amount": round(amount, 2), "payout": round(payout, 2) if has_payout else None})
+    return heads, out
 
 
 def _period(ctx, scheme_list):
@@ -50,10 +122,13 @@ def _period(ctx, scheme_list):
     if ctx.extra.get("date_from"):
         days = (to.date() - date.fromisoformat(ctx.extra["date_from"][:10])).days + 1
     elif have:
-        days = int(ctx.settings["history_days"]) + 1
+        days = max(int(ctx.settings["history_days"]), REFETCH_DAYS) + 1
     else:
         days = 364          # первый сбор — «хоть раз продавался» за последний год
     since = to - timedelta(days=min(days, 364))
+    if not have:
+        d = since.strftime("%Y-%m-%d")
+        ctx.extra["mart_from"] = min(d, ctx.extra.get("mart_from") or d)
     return since.strftime("%Y-%m-%dT%H:%M:%SZ"), to.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -61,7 +136,7 @@ def _pages(ctx, path, since, to):
     cursor = ""
     while True:
         r = ctx.seller.post(path, {"cursor": cursor, "filter": {"since": since, "to": to}, "limit": PAGE,
-                                   "sort_dir": "ASC"})
+                                   "sort_dir": "ASC", "with": WITH})
         yield r.get("postings") or []
         cursor = r.get("cursor") or ""
         if not r.get("has_next") or not cursor:
@@ -69,18 +144,21 @@ def _pages(ctx, path, since, to):
 
 
 @register(name="postings", title="Заказы по схемам FBO / FBS / rFBS", group="orders", kind="history",
-          schedule="daily", order=30, tables=["hist_posting_item"])
+          schedule="daily", order=30, tables=["hist_posting", "hist_posting_item"])
 def run(ctx):
     schemes = selected_schemes(ctx.settings)
     n = 0
     if "FBO" in schemes:
         since, to = _period(ctx, ["FBO"])
         for part in _pages(ctx, "/v3/posting/fbo/list", since, to):
-            n += db.upsert("hist_posting_item", parse(ctx.code, part, lambda p: "FBO"))
+            heads, items = parse(ctx.code, part, lambda p: "FBO")
+            db.upsert("hist_posting", heads)
+            n += db.upsert("hist_posting_item", items)
     fbs_kinds = [s for s in schemes if s in ("FBS", "rFBS")]
     if fbs_kinds:
         since, to = _period(ctx, fbs_kinds)
         for part in _pages(ctx, "/v4/posting/fbs/list", since, to):
-            rows = [r for r in parse(ctx.code, part, fbs_scheme) if r["scheme"] in fbs_kinds]
-            n += db.upsert("hist_posting_item", rows)
+            heads, items = parse(ctx.code, part, fbs_scheme)
+            db.upsert("hist_posting", [r for r in heads if r["scheme"] in fbs_kinds])
+            n += db.upsert("hist_posting_item", [r for r in items if r["scheme"] in fbs_kinds])
     return n

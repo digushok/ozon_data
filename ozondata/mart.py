@@ -9,7 +9,8 @@ from datetime import date, timedelta
 from . import config, db
 
 # Показатели для вкладки «Аналитика»: колонка витрины, подпись, единица, как считать итог.
-# agg: avg — среднее по дням, sum — сумма, ("ratio", числитель, знаменатель) — сумма / сумма × 100.
+# agg: avg — среднее по дням, sum — сумма, ("ratio", числитель, знаменатель[, множитель]) — сумма / сумма × 100
+# (или × множитель: для средней цены — × 1).
 METRICS = [
     ("drr_total", "ДРР общий: реклама / все заказы, %", "pct", ("ratio", "ads_expense", "revenue")),
     ("drr_ads", "ДРР по рекламным заказам, %", "pct", ("ratio", "ads_expense", "ads_sales")),
@@ -21,6 +22,14 @@ METRICS = [
     ("ads_sales", "Заказы из рекламы, ₽", "rub", "sum"),
     ("ads_share", "Доля заказов из рекламы, %", "pct", ("ratio", "ads_sales", "revenue")),
     ("ads_clicks", "Клики в рекламе", "int", "sum"),
+    ("orders_qty", "Заказы по выбранным схемам, шт (без отмен)", "int", "sum"),
+    ("orders_sum", "Заказы по выбранным схемам, ₽ (без отмен)", "rub", "sum"),
+    ("order_price_avg", "Средняя цена продавца в заказах, ₽", "rub", ("ratio", "orders_sum", "orders_qty", 1)),
+    ("ozon_bank_share", "Доля оплат картой Ozon Банка, %", "pct", ("ratio", "orders_ozon_bank_qty", "orders_qty")),
+    ("premium_share", "Доля покупателей с Ozon Premium, %", "pct", ("ratio", "orders_premium_qty", "orders_qty")),
+    ("cancel_share", "Доля отмен, %", "pct", ("ratio", "orders_cancelled_qty", "orders_all_qty")),
+    ("orders_payout", "Выплата продавцу по заказам, ₽", "rub", "sum"),
+    ("orders_commission", "Комиссия Озона по заказам, ₽", "rub", "sum"),
     ("buyer_share_avg", "Доля: цена покупателя / цена продавца", "ratio", "avg"),
     ("customer_price_avg", "Цена покупателя (средняя за день)", "rub", "avg"),
     ("seller_price_avg", "Цена с акциями продавца (средняя)", "rub", "avg"),
@@ -128,6 +137,38 @@ def rebuild(shop, date_from=None, date_to=None):
         a["ads_expense_cpo"] += r["e"] or 0
         a["ads_orders"] += r["q"] or 0
         a["ads_sales"] += r["s"] or 0
+    # ---- заказы по выбранным схемам (отчёт заказов) ----
+    schemes = config.settings().get("schemes") or ["FBO"]
+    ph = ",".join("?" * len(schemes))
+    for r in db.rows("""SELECT i.sku, i.date_msk,
+               SUM(i.quantity) all_q,
+               SUM(CASE WHEN c THEN i.quantity END) canc_q,
+               SUM(CASE WHEN NOT c THEN i.quantity END) q,
+               SUM(CASE WHEN NOT c THEN i.price * i.quantity END) s,
+               SUM(CASE WHEN NOT c THEN i.old_price * i.quantity END) os,
+               SUM(CASE WHEN NOT c THEN i.payout END) pay,
+               SUM(CASE WHEN NOT c THEN i.commission_amount END) com,
+               SUM(CASE WHEN NOT c AND h.is_premium=1 THEN i.quantity END) prem,
+               SUM(CASE WHEN NOT c AND h.is_ozon_bank=1 THEN i.quantity END) bank,
+               SUM(CASE WHEN NOT c AND h.is_legal=1 THEN i.quantity END) legal
+           FROM (SELECT *, COALESCE(status,'') LIKE 'cancelled%%' AS c FROM hist_posting_item
+                 WHERE shop=? AND date_msk BETWEEN ? AND ? AND scheme IN (%s)) i
+           LEFT JOIN hist_posting h ON h.shop=i.shop AND h.posting_number=i.posting_number
+           GROUP BY i.sku, i.date_msk""" % ph, [shop, date_from, date_to] + list(schemes)):
+        q = r["q"] or 0
+        rd = lambda v: round(v, 2) if v is not None else None
+        rows[(r["sku"], r["date_msk"])].update({
+            "orders_qty": q, "orders_sum": rd(r["s"] or 0), "orders_old_sum": rd(r["os"]),
+            "orders_payout": rd(r["pay"]), "orders_commission": rd(r["com"]),
+            "orders_premium_qty": r["prem"] or 0, "orders_ozon_bank_qty": r["bank"] or 0,
+            "orders_legal_qty": r["legal"] or 0, "orders_all_qty": r["all_q"] or 0,
+            "orders_cancelled_qty": r["canc_q"] or 0,
+            "order_price_avg": rd(r["s"] / q) if q and r["s"] is not None else None,
+            "premium_share": rd((r["prem"] or 0) / q * 100) if q else None,
+            "ozon_bank_share": rd((r["bank"] or 0) / q * 100) if q else None,
+            "cancel_share": rd((r["canc_q"] or 0) / r["all_q"] * 100) if r["all_q"] else None,
+        })
+
     has_ads = bool(ads) or bool(db.rows("SELECT 1 FROM ad_campaigns WHERE shop=? LIMIT 1", (shop,)))
     keys = set(rows) | set(ads)
     for k in keys:
@@ -221,7 +262,7 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
         if ratio:
             n = sum(p[0] or 0 for p in parts)
             d = sum(p[1] or 0 for p in parts)
-            return round(n / d * 100, 2) if d else None
+            return round(n / d * (agg[3] if len(agg) > 3 else 100), 2) if d else None
         vals = [p for p in parts if p is not None]
         if not vals:
             return None

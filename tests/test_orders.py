@@ -47,3 +47,70 @@ class SchemesTest(DataTest):
         self.assertEqual(config.save_settings({"schemes": ["XYZ"]})["schemes"], ["FBO"])
         self.assertEqual(orders.fbs_scheme({"tpl_integration_type": "3pl_tracking"}), "rFBS")
         self.assertEqual(orders.fbs_scheme({"tpl_integration_type": "ozon"}), "FBS")
+
+
+class ReportTest(DataTest):
+    """Отчёт заказов «как в ЛК»: оплата, Premium, скидка, комиссия — и показатели витрины."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_shops(1)
+
+    def test_posting_fields(self):
+        heads, items = orders.parse("M1", [{
+            "posting_number": "1-1", "order_number": "1", "order_id": 7, "created_at": "2026-11-30T22:30:00Z",
+            "status": "delivered",
+            "analytics_data": {"payment_type_group_name": "автосписание с карты Ozon Банка при выдаче",
+                               "is_premium": True, "city": "Казань", "warehouse_name": "Казань_РФЦ"},
+            "financial_data": {"cluster_to": "Казань", "products": [
+                {"product_id": 9001, "old_price": 1400, "price": 1000, "payout": 810,
+                 "commission": {"amount": 190, "percent": 19}, "actions": [{"title": "Скидка 30%"}]}]},
+            "products": [{"sku": 9001, "quantity": 2, "price": {"amount": "1000.00"}}]}], lambda p: "FBO")
+        h, i = heads[0], items[0]
+        self.assertEqual((h["date_msk"], h["is_ozon_bank"], h["is_premium"], h["city"], h["amount"], h["items"]),
+                         ("2026-12-01", 1, 1, "Казань", 2000, 2))
+        self.assertEqual((i["old_price"], i["commission_amount"], i["payout"], i["actions"]),
+                         (1400, 190, 810, '["Скидка 30%"]'))
+        self.assertEqual(orders.is_ozon_bank("картой онлайн"), 0)
+
+    def test_mart_metrics(self):
+        runner.run("M1", "products,orders", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertGreater(db.rows("SELECT COUNT(*) n FROM hist_posting WHERE payment_type IS NOT NULL")[0]["n"], 0)
+        # первая загрузка заказов за год попадает в витрину целиком
+        first = db.rows("SELECT MIN(date_msk) d FROM mart_daily_sku WHERE orders_all_qty>0")[0]["d"]
+        self.assertEqual(first, db.rows("SELECT MIN(date_msk) d FROM hist_posting_item")[0]["d"])
+        r = db.rows("""SELECT SUM(orders_qty) q, SUM(orders_sum) s, SUM(orders_ozon_bank_qty) b FROM mart_daily_sku""")[0]
+        it = db.rows("""SELECT SUM(i.quantity) q, SUM(i.price*i.quantity) s, SUM(CASE WHEN h.is_ozon_bank=1 THEN i.quantity END) b
+                        FROM hist_posting_item i JOIN hist_posting h USING (shop, posting_number)
+                        WHERE i.status NOT LIKE 'cancelled%'""")[0]
+        self.assertEqual(r["q"], it["q"])
+        self.assertAlmostEqual(r["s"], it["s"], 1)
+        self.assertEqual(r["b"], it["b"])
+        d = config.now_msk().date().isoformat()
+        s = mart.series("M1", "order_price_avg", "2000-01-01", d)
+        self.assertTrue(820 <= s["summary"]["total"] <= 940)    # средняя цена, а не ×100
+        s = mart.series("M1", "ozon_bank_share", "2000-01-01", d)
+        self.assertTrue(0 < s["summary"]["total"] < 100)
+
+
+class GroupsBulkTest(DataTest):
+    def setUp(self):
+        super().setUp()
+        self.add_shops(1)
+
+    def test_move_rename_auto(self):
+        from ozondata import groups
+        runner.run("M1", "products,orders", opener=MockOzon(), sleep=NOSLEEP)
+        g = lambda: {r["sku"]: (r["group_key"], r["source"]) for r in groups.listing("M1")}  # noqa: E731
+        auto = g()
+        self.assertEqual(groups.set_many("M1", [9001, 9004], "Карты"), 2)
+        self.assertEqual(g()[9001], ("Карты", "manual"))
+        groups.rename("M1", "Карты", "Карты памяти")
+        self.assertEqual({k for k, v in g().items() if v[0] == "Карты памяти"}, {9001, 9004})
+        self.assertEqual(db.rows("SELECT DISTINCT group_key FROM mart_daily_sku WHERE sku=9001")[0]["group_key"],
+                         "Карты памяти")
+        groups.set_many("M1", [9001, 9004], "")
+        self.assertEqual(g(), auto)
+        sold = {r["sku"]: r["sold"] for r in groups.listing("M1", ["FBO"])}
+        self.assertEqual(sold[9004], 0)
+        self.assertEqual(sold[9001], 1)

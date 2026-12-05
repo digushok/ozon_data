@@ -91,12 +91,47 @@ def set_manual(shop, sku, group_key):
     sync_mart(shop)
 
 
-def listing(shop):
+def set_many(shop, skus, group_key):
+    """Перенести несколько товаров в группу (новую или существующую). Пустая группа — вернуть автоматические."""
+    group_key = (group_key or "").strip()
+    skus = [int(x) for x in skus]
+    if not group_key:
+        for sku in skus:
+            db.update("sku_groups", {"shop": shop, "sku": sku}, {"source": "auto"})
+        refresh_auto(shop)
+        return len(skus)
+    off = {r["sku"]: r["offer_id"] for r in db.rows("SELECT sku, offer_id FROM dim_sku WHERE shop=?", (shop,))}
+    now = config.iso(config.now_utc())
+    db.upsert("sku_groups", [{"shop": shop, "sku": sku, "offer_id": off.get(sku), "group_key": group_key,
+                              "source": "manual", "collected_at": now} for sku in skus])
+    sync_mart(shop)
+    return len(skus)
+
+
+def rename(shop, old, new):
+    """Переименовать группу: все её товары получают новую группу (становятся ручными)."""
+    skus = [r["sku"] for r in db.rows("SELECT sku FROM sku_groups WHERE shop=? AND group_key=?", (shop, old))]
+    if not (new or "").strip():
+        raise ValueError("Укажите новое название группы")
+    return set_many(shop, skus, new)
+
+
+def listing(shop, schemes=None):
+    """Товары магазина с группами. sold: 1/0 — продавался ли по выбранным схемам, None — заказы не собраны."""
     rows = db.rows("""SELECT g.shop, g.sku, g.offer_id, g.group_key, g.source, p.name, p.created_at
                       FROM sku_groups g
                       LEFT JOIN dim_sku s ON s.shop=g.shop AND s.sku=g.sku
                       LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
                       WHERE g.shop=? ORDER BY g.group_key, p.created_at, g.sku""", (shop,))
+    sold = None
+    if schemes:
+        ph = ",".join("?" * len(schemes))
+        args = [shop] + list(schemes)
+        if db.rows("SELECT 1 FROM hist_posting_item WHERE shop=? AND scheme IN (%s) LIMIT 1" % ph, args):
+            sold = {r["sku"] for r in db.rows(
+                """SELECT DISTINCT sku FROM hist_posting_item WHERE shop=? AND scheme IN (%s)
+                   AND COALESCE(status,'') NOT LIKE 'cancelled%%'""" % ph, args)}
     for r in rows:
         r["created_date"] = created_date(r.pop("created_at"))
+        r["sold"] = None if sold is None else (1 if r["sku"] in sold else 0)
     return rows

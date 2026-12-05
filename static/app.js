@@ -177,20 +177,149 @@ async function loadPreview() {
 }
 
 // ---------------- группы ----------------
+// Слева — группы, справа — товары выбранной группы. Отмечаете товары → «Перенести» в другую или новую группу
+// (или перетаскиваете на группу слева). Поиск ищет по всем группам.
+const GR = { shop: null, data: null, cur: localStorage.getItem("grpCur") ?? "", sel: new Set(), last: null };
+const fmtDate = (iso) => (iso ? iso.slice(8, 10) + "." + iso.slice(5, 7) + "." + iso.slice(0, 4) : "");
+
 async function loadGroups() {
-  const code = shopSel() || (S && S.shops[0] && S.shops[0].code);
-  if (!code) { $("#grpTable").innerHTML = `<tr class="empty"><td>Нет магазинов</td></tr>`; return; }
+  const all = S ? S.shops : [];
+  if (!all.length) { $("#grpList").innerHTML = ""; $("#grpItems").innerHTML = `<div class="muted small pad">Нет магазинов</div>`; return; }
+  const gs = $("#grpShop");
+  gs.classList.toggle("hidden", !!shopSel() || all.length < 2);
+  if (!gs.options.length || gs.options.length !== all.length) gs.innerHTML = all.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
+  const code = shopSel() || gs.value || all[0].code;
+  gs.value = code;
+  if (GR.shop !== code) { GR.sel.clear(); GR.shop = code; }
   const d = await api("/api/groups", { shop: code });
+  GR.data = d;
   const gm = $("#grpMode");
   gm.innerHTML = Object.entries(d.modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
   gm.value = d.mode;
-  const fmtD = (iso) => (iso ? iso.slice(8, 10) + "." + iso.slice(5, 7) + "." + iso.slice(0, 4) : "—");
-  $("#grpTable").innerHTML = `<thead><tr><th>Магазин</th><th>SKU</th><th>Артикул</th><th>Товар</th><th>Карточка создана</th><th>Группа</th><th></th></tr></thead><tbody>` +
-    (d.groups.length ? d.groups.map((g) => `<tr><td>${esc(shopName(g.shop))}</td><td class="mono">${g.sku}</td><td>${esc(g.offer_id)}</td><td class="pname" title="${esc(g.name)}">${esc(g.name)}</td><td class="nw">${fmtD(g.created_date)}</td><td><input class="grp" data-sku="${g.sku}" value="${esc(g.source === "manual" ? g.group_key : "")}" placeholder="${esc(g.group_key)}"></td><td class="small ${g.source === "manual" ? "src-manual" : "muted"}">${g.source === "manual" ? "вручную" : "авто"}</td></tr>`).join("") : `<tr class="empty"><td colspan="7">Товаров пока нет — они появятся после первого сбора</td></tr>`) + "</tbody>";
-  $$("#grpTable input.grp").forEach((i) => i.addEventListener("change", async () => {
-    try { await api("/api/group/set", { shop: code, sku: +i.dataset.sku, group: i.value }); toast("Сохранено"); loadGroups(); } catch (e) { toast(e.message, true); }
-  }));
+  const known = d.groups.some((g) => g.sold != null);
+  $("#grpSoldL").classList.toggle("hidden", !known);
+  $("#grpSoldT").textContent = `Только продававшиеся по ${(d.schemes || ["FBO"]).join(" + ")}`;
+  const skus = new Set(d.groups.map((g) => g.sku));
+  GR.sel.forEach((s) => { if (!skus.has(s)) GR.sel.delete(s); });
+  renderGroups();
 }
+
+function grItems() {
+  const soldOnly = !$("#grpSoldL").classList.contains("hidden") && $("#grpSold").checked;
+  return GR.data.groups.filter((g) => !soldOnly || g.sold !== 0);
+}
+
+function renderGroups() {
+  if (!GR.data) return;
+  const q = $("#grpQ").value.trim().toLowerCase();
+  const items = grItems();
+  const hit = (g) => [g.name, g.offer_id, String(g.sku), g.group_key].some((v) => (v || "").toLowerCase().includes(q));
+  // группы
+  const by = new Map();
+  for (const g of items) {
+    if (!by.has(g.group_key)) by.set(g.group_key, { key: g.group_key, n: 0, manual: 0, hits: 0 });
+    const x = by.get(g.group_key); x.n++; if (g.source === "manual") x.manual++; if (q && hit(g)) x.hits++;
+  }
+  let groups = [...by.values()];
+  if (q) groups = groups.filter((x) => x.hits || x.key.toLowerCase().includes(q));
+  if (GR.cur && !by.has(GR.cur)) GR.cur = "";
+  const gRow = (key, title, n, extra) => `<div class="gb-g${GR.cur === key ? " on" : ""}" data-g="${esc(key)}"><span class="t">${esc(title)}</span>${extra || ""}<span class="n">${n}</span></div>`;
+  $("#grpList").innerHTML = gRow("", "Все товары", items.length) +
+    (groups.length ? groups.map((x) => gRow(x.key, x.key, q && x.hits ? x.hits + " из " + x.n : x.n,
+      x.manual ? `<span class="m" title="${x.manual} тов. задано вручную">вручную</span>` : "")).join("") : `<div class="muted small pad">Групп не найдено</div>`);
+  // товары
+  let list = items.filter((g) => !GR.cur || g.group_key === GR.cur);
+  if (q) list = list.filter(hit);
+  GR.visible = list.map((g) => g.sku);
+  $("#grpTitle").textContent = GR.cur ? "Группа " + GR.cur : q ? "Найдено" : "Все товары";
+  $("#grpSub").textContent = `${list.length} тов.` + (GR.cur && q ? " по запросу" : "");
+  $("#grpRename").classList.toggle("hidden", !GR.cur);
+  const sch = (GR.data.schemes || ["FBO"]).join(" + ");
+  $("#grpItems").innerHTML = list.length ? list.map((g) => `<div class="gb-it${GR.sel.has(g.sku) ? " on" : ""}${g.sold === 0 ? " dim" : ""}" draggable="true" data-sku="${g.sku}">
+      <input type="checkbox" ${GR.sel.has(g.sku) ? "checked" : ""} tabindex="-1">
+      <div class="pk"><b>${esc(g.offer_id || g.sku)}</b><span class="nm" title="${esc(g.name)}">${esc(g.name || "")}</span>
+        <span class="meta">SKU ${g.sku}${g.created_date ? " · создана " + fmtDate(g.created_date) : ""}${g.sold === 0 ? " · не продавался по " + esc(sch) : ""}</span></div>
+      ${!GR.cur || q ? `<span class="gtag" title="Группа">${esc(g.group_key)}</span>` : ""}
+      <span class="src ${g.source === "manual" ? "src-manual" : ""}">${g.source === "manual" ? "вручную" : "авто"}</span>
+    </div>`).join("") : `<div class="muted small pad">${GR.data.groups.length ? "Ничего не найдено" : "Товаров пока нет — они появятся после первого сбора"}</div>`;
+  renderGrpBar();
+}
+
+function renderGrpBar() {
+  const n = GR.sel.size;
+  $("#grpBar").classList.toggle("hidden", !n);
+  $("#grpN").textContent = `Выбрано ${n} тов.`;
+  const keys = [...new Set(GR.data.groups.map((g) => g.group_key))].sort();
+  const to = $("#grpTo"), keep = to.value;
+  to.innerHTML = `<option value="__new">Новая группа…</option>` + keys.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
+  to.value = keys.includes(keep) ? keep : GR.cur && keys.includes(GR.cur) && keep !== "__new" ? GR.cur : "__new";
+  $("#grpAll").textContent = GR.visible && GR.visible.length && GR.visible.every((s) => GR.sel.has(s)) ? "Снять отметки" : "Отметить все";
+}
+
+async function moveTo(group, skus) {
+  skus = skus || [...GR.sel];
+  if (!skus.length) return;
+  if (group === "__new") {
+    group = prompt("Название новой группы:", "");
+    if (group == null) return;
+    if (!group.trim()) return toast("Пустое название", true);
+  }
+  try {
+    await api("/api/group/set", { shop: GR.shop, skus, group });
+    toast(group ? `Перенесено в «${group}»: ${skus.length} тов.` : `Группы определены автоматически: ${skus.length} тов.`);
+    skus.forEach((s) => GR.sel.delete(s));
+    await loadGroups();
+  } catch (e) { toast(e.message, true); }
+}
+
+$("#grpList").addEventListener("click", (e) => {
+  const g = e.target.closest(".gb-g"); if (!g) return;
+  GR.cur = g.dataset.g; localStorage.setItem("grpCur", GR.cur); renderGroups();
+});
+$("#grpItems").addEventListener("click", (e) => {
+  const row = e.target.closest(".gb-it"); if (!row) return;
+  const sku = +row.dataset.sku;
+  if (e.shiftKey && GR.last != null && GR.visible) {      // Shift — отметить диапазон
+    const a = GR.visible.indexOf(GR.last), b = GR.visible.indexOf(sku);
+    if (a >= 0 && b >= 0) GR.visible.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((s) => GR.sel.add(s));
+  } else if (GR.sel.has(sku)) GR.sel.delete(sku); else GR.sel.add(sku);
+  GR.last = sku;
+  renderGroups();
+});
+// перетаскивание на группу слева
+$("#grpItems").addEventListener("dragstart", (e) => {
+  const row = e.target.closest(".gb-it"); if (!row) return;
+  const sku = +row.dataset.sku;
+  const skus = GR.sel.has(sku) ? [...GR.sel] : [sku];
+  e.dataTransfer.setData("text/plain", JSON.stringify(skus));
+  e.dataTransfer.effectAllowed = "move";
+  $("#grpList").classList.add("dropping");
+});
+$("#grpItems").addEventListener("dragend", () => $("#grpList").classList.remove("dropping"));
+$("#grpList").addEventListener("dragover", (e) => { const g = e.target.closest(".gb-g"); if (g && g.dataset.g) { e.preventDefault(); $$(".gb-g.over").forEach((x) => x.classList.remove("over")); g.classList.add("over"); } });
+$("#grpList").addEventListener("dragleave", (e) => { const g = e.target.closest(".gb-g"); if (g) g.classList.remove("over"); });
+$("#grpList").addEventListener("drop", (e) => {
+  const g = e.target.closest(".gb-g"); if (!g || !g.dataset.g) return;
+  e.preventDefault(); g.classList.remove("over"); $("#grpList").classList.remove("dropping");
+  try { moveTo(g.dataset.g, JSON.parse(e.dataTransfer.getData("text/plain"))); } catch (_) {}
+});
+$("#grpQ").addEventListener("input", renderGroups);
+$("#grpSold").addEventListener("change", renderGroups);
+$("#grpShop").addEventListener("change", loadGroups);
+$("#grpMove").addEventListener("click", () => moveTo($("#grpTo").value));
+$("#grpAuto").addEventListener("click", () => moveTo(""));
+$("#grpClear").addEventListener("click", () => { GR.sel.clear(); renderGroups(); });
+$("#grpAll").addEventListener("click", () => {
+  const all = GR.visible.every((s) => GR.sel.has(s));
+  GR.visible.forEach((s) => (all ? GR.sel.delete(s) : GR.sel.add(s)));
+  renderGroups();
+});
+$("#grpRename").addEventListener("click", async () => {
+  const to = prompt(`Новое название группы «${GR.cur}»:`, GR.cur);
+  if (to == null || to.trim() === GR.cur) return;
+  try { await api("/api/group/rename", { shop: GR.shop, from: GR.cur, to }); GR.cur = to.trim(); localStorage.setItem("grpCur", GR.cur); toast("Группа переименована"); loadGroups(); }
+  catch (e) { toast(e.message, true); }
+});
 
 $("#grpMode").addEventListener("change", async (e) => {
   try { await api("/api/groups/mode", { mode: e.target.value }); toast("Автогруппы пересчитаны"); loadGroups(); }
