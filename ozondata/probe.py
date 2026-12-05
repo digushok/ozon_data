@@ -56,6 +56,8 @@ def _seller_probes(ctx):
         ("Остатки", "/v1/analytics/stocks", "POST", {"skus": skus}, None),
         ("Остатки", "/v1/analytics/turnover/stocks", "POST", {"limit": 1, "offset": 0}, None),
         ("Остатки", "/v1/product/info/stocks-by-warehouse/fbo", "POST", {"limit": 1, "skus": skus}, None),
+        ("Остатки", "/v1/analytics/local-sale/items-clusters/info", "POST",
+         {"filter": {"period": {"from": _days(7), "to": y}, "skus": skus or ["0"], "delivery_schema": "ALL"}, "limit": 1}, None),
         ("Остатки", "/v1/cluster/list", "POST", {"cluster_type": "CLUSTER_TYPE_OZON"}, None),
         ("Остатки", "/v1/warehouse/ozon/list", "POST", {}, None),
         ("Поставки", "/v3/supply-order/list", "POST",

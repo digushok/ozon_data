@@ -10,7 +10,8 @@ from . import config, db
 
 # Показатели для вкладки «Аналитика»: колонка витрины, подпись, единица, как считать итог.
 # agg: avg — среднее по дням, sum — сумма, ("ratio", числитель, знаменатель[, множитель]) — сумма / сумма × 100
-# (или × множитель: для средней цены — × 1).
+# (или × множитель: для средней цены — × 1); level — уровень (остаток): за день — сумма по товарам,
+# за период — в среднем за день.
 METRICS = [
     ("drr_total", "ДРР общий: реклама / все заказы, %", "pct", ("ratio", "ads_expense", "revenue")),
     ("drr_ads", "ДРР по рекламным заказам, %", "pct", ("ratio", "ads_expense", "ads_sales")),
@@ -39,6 +40,17 @@ METRICS = [
     ("min_price_eod", "Минимальная цена", "rub", "avg"),
     ("idx_ozon_value_eod", "Индекс цены к конкурентам на Ozon", "num", "avg"),
     ("idx_external_value_eod", "Индекс цены к другим площадкам", "num", "avg"),
+    ("stock_available", "Остаток FBO в наличии, шт", "int", "level"),
+    ("stock_clusters", "В скольких кластерах есть в наличии", "num", "avg"),
+    ("stock_idc", "На сколько дней хватит остатка", "num", "avg"),
+    ("local_index", "Индекс локальных продаж товара, %", "pct", ("ratio", "local_qty", "local_total_qty")),
+    ("local_overpayment", "Переплата за нелокальную логистику, ₽", "rub", "sum"),
+    ("ozon_actions", "В скольких акциях Озона участвует", "num", "avg"),
+    ("action_price_min", "Цена по акции Озона (самая низкая), ₽", "rub", "avg"),
+    ("content_rating", "Контент-рейтинг карточки, 0–100", "num", "avg"),
+    ("shop_localization", "Индекс локализации магазина, %", "pct", "avg"),
+    ("shop_review_avg", "Средняя оценка товаров магазина", "num", "avg"),
+    ("shop_price_green", "Рейтинг продавца: выгодный индекс цен", "num", "avg"),
     ("hits_view", "Показы товара всего", "int", "sum"),
     ("session_view", "Посетители карточки и поиска", "int", "sum"),
     ("hits_tocart", "Добавления в корзину", "int", "sum"),
@@ -169,6 +181,47 @@ def rebuild(shop, date_from=None, date_to=None):
             "cancel_share": rd((r["canc_q"] or 0) / r["all_q"] * 100) if r["all_q"] else None,
         })
 
+    # ---- остатки по кластерам (снимок дня) ----
+    for r in db.rows("""SELECT sku, date_msk, SUM(available) a, SUM(COALESCE(transit,0)+COALESCE(requested,0)) t,
+                               COUNT(DISTINCT CASE WHEN available>0 THEN cluster_id END) c, MAX(idc) idc
+                        FROM snap_stock_cluster WHERE shop=? AND date_msk BETWEEN ? AND ? GROUP BY sku, date_msk""",
+                     (shop, date_from, date_to)):
+        rows[(r["sku"], r["date_msk"])].update({"stock_available": r["a"], "stock_transit": r["t"],
+                                                "stock_clusters": r["c"], "stock_idc": r["idc"]})
+    for r in db.rows("""SELECT sku, date_msk, SUM(local_qty) l, SUM(total_qty) t, SUM(overpayment) o
+                        FROM hist_local_sale WHERE shop=? AND date_msk BETWEEN ? AND ? GROUP BY sku, date_msk""",
+                     (shop, date_from, date_to)):
+        rows[(r["sku"], r["date_msk"])].update({
+            "local_qty": r["l"], "local_total_qty": r["t"], "local_overpayment": r["o"],
+            "local_index": round(r["l"] / r["t"] * 100, 2) if r["t"] and r["l"] is not None else None})
+    # ---- акции Озона и контент-рейтинг ----
+    for r in db.rows("""SELECT sku, date_msk, COUNT(DISTINCT action_id) n, MIN(action_price) p
+                        FROM snap_action_product WHERE shop=? AND date_msk BETWEEN ? AND ? AND sku IS NOT NULL
+                        GROUP BY sku, date_msk""", (shop, date_from, date_to)):
+        rows[(r["sku"], r["date_msk"])].update({"ozon_actions": r["n"], "action_price_min": r["p"]})
+    act_days = {r["date_msk"] for r in db.rows("SELECT DISTINCT date_msk FROM snap_action WHERE shop=? "
+                                               "AND date_msk BETWEEN ? AND ?", (shop, date_from, date_to))}
+    for (sku, d), r in rows.items():          # акции собирались, а товара в них нет — 0, а не пусто
+        if d in act_days and "ozon_actions" not in r:
+            r["ozon_actions"] = 0
+    for r in db.rows("""SELECT sku, date_msk, rating FROM snap_content_rating
+                        WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to)):
+        rows[(r["sku"], r["date_msk"])]["content_rating"] = r["rating"]
+    # ---- рейтинг магазина: значение на день (или последнее известное до него) ----
+    shop_vals = {}
+    for name, col in (("localization_index", "shop_localization"), ("rating_review_avg_score_total", "shop_review_avg"),
+                      ("rating_price_green", "shop_price_green")):
+        hist = db.rows("""SELECT date_msk, value FROM hist_seller_rating WHERE shop=? AND rating=? AND date_msk<=?
+                          AND value IS NOT NULL ORDER BY date_msk""", (shop, name, date_to))
+        shop_vals[col] = [(h["date_msk"], h["value"]) for h in hist]
+    if any(shop_vals.values()):
+        import bisect
+        for (sku, d), r in rows.items():
+            for col, hist in shop_vals.items():
+                i = bisect.bisect_right([h[0] for h in hist], d) - 1
+                if i >= 0:
+                    r[col] = hist[i][1]
+
     has_ads = bool(ads) or bool(db.rows("SELECT 1 FROM ad_campaigns WHERE shop=? LIMIT 1", (shop,)))
     keys = set(rows) | set(ads)
     for k in keys:
@@ -258,6 +311,21 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
             grp_parts[(r["shop"], r["group_key"])][r["date_msk"]].append(part)
             grp_skus[(r["shop"], r["group_key"])].add(r["sku"])
 
+    level = agg == "level"
+
+    def day_total(parts):
+        if level:
+            vals = [p for p in parts if p is not None]
+            return sum(vals) if vals else None
+        return total(parts)
+
+    def period_total(by_day):
+        if level:      # остаток: в среднем за день от суммы по товарам
+            vals = [day_total(ps) for ps in by_day.values()]
+            vals = [v for v in vals if v is not None]
+            return sum(vals) / len(vals) if vals else None
+        return total([p for ps in by_day.values() for p in ps])
+
     def total(parts):
         if ratio:
             n = sum(p[0] or 0 for p in parts)
@@ -273,17 +341,17 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
         it["total"] = total(it.pop("_p"))
         out.append(it)
     dates = list(_days(date_from, date_to))
-    summary = {"values": {d: total(day_parts[d]) for d in dates if d in day_parts},
-               "total": total([p for d in day_parts for p in day_parts[d]])}
+    summary = {"values": {d: day_total(day_parts[d]) for d in dates if d in day_parts},
+               "total": period_total(day_parts)}
     summary["values"] = {d: v for d, v in summary["values"].items() if v is not None}
     # группа одной линией: считается так же, как «Итого», но по товарам группы
     groups = []
     for (gshop, gkey), by_day in sorted(grp_parts.items()):
-        vals = {d: total(by_day[d]) for d in dates if d in by_day}
+        vals = {d: day_total(by_day[d]) for d in dates if d in by_day}
         groups.append({"key": "g:%s:%s" % (gshop, gkey), "shop": gshop, "group": gkey, "is_group": True,
                        "count": len(grp_skus[(gshop, gkey)]), "skus": sorted(grp_skus[(gshop, gkey)]),
                        "values": {d: v for d, v in vals.items() if v is not None},
-                       "total": total([p for d in by_day for p in by_day[d]])})
+                       "total": period_total(by_day)})
     if shop:
         no_data = [x for x in no_data if x == shop]
     return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups,

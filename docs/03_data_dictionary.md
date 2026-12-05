@@ -305,6 +305,161 @@
 | `is_marketplace_buyout` | INTEGER | 1 — товар выкупил Озон |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
+## `snap_stock_cluster` — Остатки FBO по кластерам и складам (снимок раз в день)
+
+- Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
+- Источник: `/v1/analytics/stocks`
+- Ключ (повтор не создаёт дублей): `shop + date_msk + sku + cluster_id + warehouse_id`
+- Период при выгрузке: по колонке `date_msk`
+- Остатки в реальном времени на момент сбора; один снимок в день (повторный сбор в тот же день его обновляет).
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `date_msk` | TEXT | Дата снимка по Москве |
+| `snapshot_at` | TEXT | Момент снимка, UTC |
+| `sku` | INTEGER | SKU |
+| `cluster_id` | INTEGER | ID кластера (0 — не указан) |
+| `warehouse_id` | INTEGER | ID склада (0 — не указан) |
+| `offer_id` | TEXT | Артикул |
+| `cluster_name` | TEXT | Кластер |
+| `warehouse_name` | TEXT | Склад |
+| `available` | INTEGER | Доступно к продаже, шт |
+| `valid` | INTEGER | Готовится к продаже, шт |
+| `transit` | INTEGER | В поставках в пути, шт |
+| `requested` | INTEGER | В заявках на поставку, шт |
+| `replenishment` | INTEGER | В перемещении между складами, шт |
+| `returns_in` | INTEGER | В процессе возврата от покупателей, шт |
+| `not_sold` | INTEGER | Снято с продажи, шт |
+| `ads` | REAL | Среднесуточные продажи за 28 дней по всем кластерам, шт |
+| `ads_cluster` | REAL | Среднесуточные продажи за 28 дней в кластере, шт |
+| `idc` | REAL | На сколько дней хватит остатка (все кластеры) |
+| `idc_cluster` | REAL | На сколько дней хватит остатка в кластере |
+| `days_without_sales` | INTEGER | Дней без продаж (все кластеры) |
+| `days_without_sales_cluster` | INTEGER | Дней без продаж в кластере |
+| `turnover_grade` | TEXT | Статус ликвидности (все кластеры) |
+| `turnover_grade_cluster` | TEXT | Статус ликвидности в кластере |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `hist_local_sale` — Локальность продаж по товарам и кластерам доставки, по дням
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v1/analytics/local-sale/items-clusters/info`
+- Ключ (повтор не создаёт дублей): `shop + date_msk + sku + cluster_to_id`
+- Период при выгрузке: по колонке `date_msk`
+- Метод Озона в бета-версии. Первый сбор — 14 дней, дальше последние 3 дня.
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `date_msk` | TEXT | День |
+| `sku` | INTEGER | SKU |
+| `cluster_to_id` | INTEGER | Кластер доставки (макролокальный) |
+| `local_index` | REAL | Индекс локальных продаж, % |
+| `local_qty` | INTEGER | Доставлено локально, шт |
+| `total_qty` | INTEGER | Доставлено всего, шт |
+| `overpayment` | REAL | Переплата за логистику, ₽ |
+| `non_local_delivery` | REAL | Наценка за нелокальную продажу, ₽ |
+| `impact_share` | REAL | Доля влияния на переплату, % |
+| `recommended_supply` | INTEGER | Рекомендуемая поставка, шт |
+| `attention_level` | TEXT | Уровень внимания по Озону |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `snap_action` — Акции Озона (снимок раз в день)
+
+- Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
+- Источник: `/v1/actions`
+- Ключ (повтор не создаёт дублей): `shop + date_msk + action_id`
+- Период при выгрузке: по колонке `date_msk`
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `date_msk` | TEXT | Дата снимка |
+| `action_id` | INTEGER | ID акции |
+| `title` | TEXT | Название |
+| `action_type` | TEXT | Тип акции |
+| `date_start` | TEXT | Начало |
+| `date_end` | TEXT | Окончание |
+| `freeze_date` | TEXT | Дата заморозки цен |
+| `is_participating` | INTEGER | 1 — вы участвуете |
+| `participating_products_count` | INTEGER | Товаров участвует |
+| `potential_products_count` | INTEGER | Товаров может участвовать |
+| `discount_type` | TEXT | Тип скидки |
+| `discount_value` | REAL | Размер скидки |
+| `is_voucher_action` | INTEGER | 1 — нужен промокод |
+| `with_targeting` | INTEGER | 1 — для части покупателей |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `snap_action_product` — Товары в акциях Озона (снимок раз в день)
+
+- Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
+- Источник: `/v2/actions/products`
+- Ключ (повтор не создаёт дублей): `shop + date_msk + action_id + product_id`
+- Период при выгрузке: по колонке `date_msk`
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `date_msk` | TEXT | Дата снимка |
+| `action_id` | INTEGER | ID акции |
+| `product_id` | INTEGER | ID товара |
+| `sku` | INTEGER | SKU |
+| `action_price` | REAL | Цена по акции, ₽ |
+| `price` | REAL | Цена товара, ₽ |
+| `max_action_price` | REAL | Максимальная цена для участия, ₽ |
+| `marketplace_seller_price` | REAL | Цена с акциями продавца, ₽ |
+| `min_seller_price` | REAL | Минимальная цена продавца, ₽ |
+| `current_boost` | REAL | Бустинг, % |
+| `add_mode` | TEXT | Как добавлен: вручную или автоматически |
+| `is_quarantined` | INTEGER | 1 — в карантине |
+| `stock` | INTEGER | Остаток для акции «Скидка на сток» |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `hist_seller_rating` — Рейтинги продавца по дням
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v1/rating/summary, /v1/rating/history`
+- Ключ (повтор не создаёт дублей): `shop + date_msk + rating`
+- Период при выгрузке: по колонке `date_msk`
+- Первый сбор — история за 90 дней. Сюда же — индекс локализации и подписки.
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `date_msk` | TEXT | День |
+| `rating` | TEXT | Системное название (rating_on_time, rating_price_green, localization_index…) |
+| `name` | TEXT | Название |
+| `group_name` | TEXT | Группа |
+| `value` | REAL | Значение |
+| `past_value` | REAL | Прошлое значение (по summary) |
+| `status` | TEXT | Статус: OK / WARNING / CRITICAL, danger, warning, premium |
+| `value_type` | TEXT | Тип: INDEX, PERCENT, TIME, RATING, FLAG |
+| `good_direction` | TEXT | Каким должно быть значение, чтобы считалось хорошим |
+| `change_direction` | TEXT | Как изменилось |
+| `change_meaning` | TEXT | Хорошо это или плохо |
+| `danger_threshold` | REAL | Порог блокировки |
+| `warning_threshold` | REAL | Порог предупреждения |
+| `premium_threshold` | REAL | Порог для Premium-программы |
+| `source` | TEXT | summary — текущее значение, history — история |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `snap_content_rating` — Контент-рейтинг карточек (раз в день)
+
+- Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
+- Источник: `/v1/product/rating-by-sku`
+- Ключ (повтор не создаёт дублей): `shop + date_msk + sku`
+- Период при выгрузке: по колонке `date_msk`
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `date_msk` | TEXT | Дата снимка |
+| `sku` | INTEGER | SKU |
+| `rating` | REAL | Контент-рейтинг, 0–100 |
+| `groups_json` | TEXT | Рейтинг по группам характеристик |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
 ## `hist_analytics_sku_day` — Аналитика продаж по SKU и дням (как «Аналитика → Продажи» в ЛК)
 
 - Тип: история — за период, догружается и обновляется (upsert)
@@ -509,6 +664,20 @@
 | `premium_share` | REAL | Доля покупателей с Premium, % (по шт) |
 | `ozon_bank_share` | REAL | Доля оплат картой Ozon Банка, % (по шт) |
 | `cancel_share` | REAL | Доля отмен, % (по шт) |
+| `stock_available` | REAL | Остаток FBO, доступный к продаже, шт (все кластеры) |
+| `stock_transit` | REAL | Остаток в пути и в заявках, шт |
+| `stock_clusters` | INTEGER | В скольких кластерах товар есть в наличии |
+| `stock_idc` | REAL | На сколько дней хватит остатка |
+| `local_qty` | REAL | Доставлено локально, шт |
+| `local_total_qty` | REAL | Доставлено всего (для индекса локальности), шт |
+| `local_index` | REAL | Индекс локальных продаж товара, % |
+| `local_overpayment` | REAL | Переплата за нелокальную логистику, ₽ |
+| `ozon_actions` | INTEGER | В скольких акциях Озона участвует товар |
+| `action_price_min` | REAL | Самая низкая цена товара по акции Озона, ₽ |
+| `content_rating` | REAL | Контент-рейтинг карточки, 0–100 |
+| `shop_localization` | REAL | Индекс локализации магазина, % (одинаков для всех товаров магазина) |
+| `shop_review_avg` | REAL | Средняя оценка товаров магазина (рейтинг продавца) |
+| `shop_price_green` | REAL | Рейтинг продавца: доля выгодного индекса цен |
 | `snapshots` | INTEGER | Сколько снимков цен было за день |
 | `snapshot_missed` | INTEGER | 1 — в этот день были пропущенные слоты снимков |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |

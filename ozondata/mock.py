@@ -159,9 +159,79 @@ class MockOzon:
         return {"products": [{"sku": int(s), "rating": 87.5} for s in b.get("skus") or []]}
 
     def _v1_rating_summary(self, b, q, r):
-        return {"premium": True, "premium_plus": False,
-                "groups": [{"group_name": "Цены", "items": [{"rating": "rating_price", "name": "Индекс цен",
-                                                             "current_value": 1.0, "status": "OK"}]}]}
+        return {"premium": True, "premium_plus": False, "penalty_score_exceeded": False,
+                "localization_index": {"calculation_date": "2026-12-04", "localization_percentage": 71},
+                "groups": [
+                    {"group_name": "Цены", "items": [
+                        {"rating": "rating_price_green", "name": "Выгодный индекс цен", "current_value": 0.62,
+                         "past_value": 0.58, "status": "OK", "value_type": "PERCENT",
+                         "change": {"direction": "DIRECTION_RISE", "meaning": "MEANING_GOOD"}}]},
+                    {"group_name": "Товары", "items": [
+                        {"rating": "rating_review_avg_score_total", "name": "Средняя оценка товаров",
+                         "current_value": 4.8, "past_value": 4.8, "status": "OK", "value_type": "RATING"}]},
+                    {"group_name": "Логистика", "items": [
+                        {"rating": "rating_on_time", "name": "Заказы вовремя", "current_value": 98.5,
+                         "status": "OK", "value_type": "PERCENT"}]}]}
+
+    def _v1_rating_history(self, b, q, r):
+        out = []
+        for name in b.get("ratings") or []:
+            rnd = random.Random("r" + name)
+            vals = [{"date_from": d + "T00:00:00Z", "date_to": d + "T00:00:00Z",
+                     "value": round(rnd.uniform(4.6, 4.9) if "review" in name else rnd.uniform(0.5, 0.7)
+                                    if "price" in name else rnd.uniform(90, 100), 2),
+                     "status": {"danger": False, "premium": True, "warning": False}}
+                    for d in _days(b["date_from"], b["date_to"])]
+            out.append({"rating": name, "danger_threshold": 80, "warning_threshold": 90, "premium_threshold": 95,
+                        "values": vals})
+        return {"ratings": out, "premium_scores": []}
+
+    CLUSTERS = [(1, "Москва, МО и Дальние регионы", 1020, "ХОРУГВИНО_РФЦ"), (2, "Санкт-Петербург и СЗО", 1030, "СПБ_БУГРЫ_РФЦ"),
+                (3, "Казань", 1040, "КАЗАНЬ_РФЦ")]
+
+    def _v1_analytics_stocks(self, b, q, r):
+        items = []
+        for s in b.get("skus") or []:
+            for cid, cname, wid, wname in self.CLUSTERS:
+                rnd = random.Random("s%s%s" % (s, cid))
+                items.append({"sku": int(s), "offer_id": "x", "cluster_id": cid, "cluster_name": cname,
+                              "warehouse_id": wid, "warehouse_name": wname,
+                              "available_stock_count": rnd.randint(0, 60), "transit_stock_count": rnd.randint(0, 20),
+                              "ads": 3.2, "ads_cluster": round(rnd.uniform(0.2, 2), 2), "idc": 21.5,
+                              "idc_cluster": round(rnd.uniform(5, 40), 1), "turnover_grade": "GOOD"})
+        return {"items": items}
+
+    def _v1_analytics_local_sale_items_clusters_info(self, b, q, r):
+        f = b["filter"]
+        items = []
+        for s in f.get("skus") or []:
+            for cid, *_ in self.CLUSTERS[:2]:
+                rnd = random.Random("l%s%s%s" % (s, cid, f["period"]["from"]))
+                tot = rnd.randint(1, 10)
+                loc = rnd.randint(0, tot)
+                items.append({"sku": int(s), "macrolocal_cluster_to_id": cid,
+                              "metrics": {"local_data": {"index": round(loc / tot * 100, 1), "local_quantity": loc,
+                                                         "total_quantity": tot},
+                                          "overpayment": {"total": (tot - loc) * 25.0, "non_local_delivery": 25.0},
+                                          "impact_share": 10.0, "recommended_supply": 5}})
+        off = int(b.get("offset") or 0)
+        return {"items": items[off:off + int(b.get("limit") or 1000)], "total": len(items)}
+
+    def _v1_actions(self, b, q, r):
+        return {"result": [
+            {"id": 501, "title": "Распродажа декабря", "action_type": "DISCOUNT", "date_start": "2026-12-01T00:00:00Z",
+             "date_end": "2026-12-31T23:59:59Z", "is_participating": True, "participating_products_count": 2,
+             "potential_products_count": 4, "discount_type": "PERCENT", "discount_value": 15},
+            {"id": 502, "title": "Новогодний буст", "action_type": "STOCK_DISCOUNT", "date_start": "2026-12-10T00:00:00Z",
+             "date_end": "2026-12-25T23:59:59Z", "is_participating": False, "participating_products_count": 0,
+             "potential_products_count": 3}]}
+
+    def _v2_actions_products(self, b, q, r):
+        if b.get("action_id") != 501:
+            return {"products": [], "total": 0}
+        return {"products": [{"id": p, "action_price": {"amount": "799.00"}, "price": {"amount": "1000.00"},
+                              "max_action_price": {"amount": "820.00"}, "current_boost": 5, "add_mode": "MANUAL"}
+                             for p in (101, 103)], "total": 2, "last_id": ""}
 
     def _v2_review_count(self, b, q, r):
         if not self.reviews:

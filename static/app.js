@@ -43,8 +43,8 @@ const CAPS = [
   ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
   ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"],
 ];
-const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ" };
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы" };
+const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));

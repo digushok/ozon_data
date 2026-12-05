@@ -175,7 +175,7 @@ function renderChart() {
   const dates = AN.data.dates;
   const series = AN.shown.map((k) => AN.byKey[k]).filter(Boolean);
   // линия «Итого» — только для долей и средних: сумма по всем товарам на одной оси раздавила бы остальные линии
-  const total = AN.showTotal && AN.agg !== "sum" && Object.keys(AN.data.summary?.values || {}).length
+  const total = AN.showTotal && !["sum", "level"].includes(AN.agg) && Object.keys(AN.data.summary?.values || {}).length
     ? { key: "__total", values: AN.data.summary.values } : null;
   const vals = series.concat(total ? [total] : []).flatMap((s) => Object.values(s.values));
   if (!vals.length) {
@@ -270,8 +270,9 @@ function renderAnTable() {
 function totalRow(dates) {
   const sm = AN.data.summary;
   if (!sm || !AN.data.items.length) return "";
-  const canLine = AN.agg !== "sum";
-  const how = AN.agg === "ratio" ? "сумма / сумма по всем товарам" : AN.agg === "sum" ? "сумма по всем товарам" : "среднее по товарам";
+  const canLine = !["sum", "level"].includes(AN.agg);
+  const how = AN.agg === "ratio" ? "сумма / сумма по всем товарам" : AN.agg === "sum" ? "сумма по всем товарам"
+    : AN.agg === "level" ? "сумма по товарам за день, итог — в среднем за день" : "среднее по товарам";
   return `<tr class="total"><td>${canLine ? `<label class="sw" title="Линия «Итого» на графике"><input type="checkbox" id="anTotalCb" ${AN.showTotal ? "checked" : ""}><i class="dash"></i></label>` : ""}</td>` +
     `<td class="nm"><b>Итого по всем ${AN.data.items.length} товарам</b><span>${how}</span></td><td class="r nw"><b>${esc(fmtV(sm.total, AN.unit))}</b></td>` +
     dates.map((d) => `<td class="r nw">${esc(fmtV(sm.values[d], AN.unit))}</td>`).join("") + `<td></td></tr>`;
