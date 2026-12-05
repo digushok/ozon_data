@@ -9,9 +9,9 @@ import threading
 from . import config
 
 
-def T(name, title, kind, source, key, columns, period=None, note=""):
+def T(name, title, kind, source, key, columns, period=None, note="", indexes=()):
     return {"name": name, "title": title, "kind": kind, "source": source, "key": key,
-            "columns": columns, "period": period, "note": note}
+            "columns": columns, "period": period, "note": note, "indexes": list(indexes)}
 
 
 SHOP = ("shop", "TEXT", "Код магазина (M1, M2, …) из настроек")
@@ -233,7 +233,8 @@ TABLES = [
         COLLECTED,
     ], period="date_msk", note="При первом сборе по схеме — за последний год, дальше — последние 30 дней "
                                "(статусы и отмены успевают обновиться). Сведения о покупателе и доставке — hist_posting. "
-                               "По ней определяется, какие товары продавались по выбранным схемам."),
+                               "По ней определяется, какие товары продавались по выбранным схемам.",
+      indexes=[("shop", "sku", "scheme")]),
     # ---------------- аналитика продаж ----------------
     T("hist_analytics_sku_day", "Аналитика продаж по SKU и дням (как «Аналитика → Продажи» в ЛК)", "history",
       "/v1/analytics/data", ["shop", "date_msk", "sku"], [
@@ -459,6 +460,9 @@ def init(c):
         if not (len(t["key"]) == 1 and t["key"][0] in ("run_id", "id")):
             c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_%s ON %s (%s)"
                       % (t["name"], t["name"], ", ".join(t["key"])))
+        for cols in t.get("indexes") or []:
+            c.execute("CREATE INDEX IF NOT EXISTS ix_%s_%s ON %s (%s)"
+                      % (t["name"], "_".join(cols), t["name"], ", ".join(cols)))
         if t["period"] and "shop" in [x[0] for x in t["columns"]]:
             c.execute("CREATE INDEX IF NOT EXISTS ix_%s_period ON %s (shop, %s)"
                       % (t["name"], t["name"], t["period"]))
