@@ -41,10 +41,21 @@ def query(table, date_from=None, date_to=None, shops=None):
         where.append("shop IN (%s)" % ",".join("?" * len(shops)))
         args += list(shops)
     order = [k for k in t["key"]]
-    sql = "SELECT %s FROM %s%s ORDER BY %s" % (", ".join(cols), table,
+    spec = list(t["columns"])
+    sel = list(cols)
+    if "shop" in cols:
+        from . import shops as shops_mod
+        names = [(s["code"], s.get("name") or s["code"]) for s in shops_mod.all_shops()]
+        case = "CASE shop %s ELSE shop END" % " ".join("WHEN ? THEN ?" for _ in names) if names else "shop"
+        i = cols.index("shop") + 1
+        sel.insert(i, case + " AS shop_name")
+        cols = cols[:i] + ["shop_name"] + cols[i:]
+        spec.insert(i, ("shop_name", "TEXT", "Название магазина"))
+        args = [x for pair in names for x in pair] + args
+    sql = "SELECT %s FROM %s%s ORDER BY %s" % (", ".join(sel), table,
                                               (" WHERE " + " AND ".join(where)) if where else "",
                                               ", ".join(order))
-    return cols, [x for x in t["columns"]], sql, args
+    return cols, spec, sql, args
 
 
 def _iter(sql, args):

@@ -50,6 +50,7 @@ class ExportTest(DataTest):
         rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig")), delimiter=";"))
         self.assertIn("shop", rows[0])
         self.assertIn("collected_at", rows[0])
+        self.assertEqual(rows[1][rows[0].index("shop_name")], "Shop1")  # название магазина рядом с кодом
         self.assertEqual(len(rows) - 1, db.counts()["snap_price"])
         price = rows[1][rows[0].index("price")]
         self.assertNotIn(".", price)  # десятичная запятая

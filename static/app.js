@@ -24,6 +24,9 @@ function toast(msg, err) {
 }
 
 const shopSel = () => $("#shopSel").value;
+// магазин везде показываем по названию; код (M1, M2…) — только внутренний ключ в базе
+const shopName = (code) => ((S && S.shops.find((s) => s.code === code)) || {}).name || code;
+const shopNames = (codes) => String(codes || "").split(",").filter(Boolean).map((c) => shopName(c.trim())).join(", ");
 const fmtTime = (iso) => {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -62,7 +65,7 @@ async function refresh() {
   } catch (e) { return; }
   const sel = $("#shopSel");
   const cur = sel.value || localStorage.getItem("shop") || "";
-  sel.innerHTML = `<option value="">Все магазины</option>` + S.shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} · ${esc(s.code)}</option>`).join("");
+  sel.innerHTML = `<option value="">Все магазины</option>` + S.shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
   sel.value = S.shops.some((s) => s.code === cur) ? cur : "";
   $("#noShops").classList.toggle("hidden", S.shops.length > 0);
   const cw = $("#collectWhat");
@@ -79,7 +82,7 @@ function renderOverview() {
   $("#schedSub").textContent = st.paused ? "Расписание на паузе — собирается только кнопкой" :
     `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
   const cur = S.current || {};
-  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${cur.shop ? ": " + esc(cur.shop) + " / " + esc(cur.collector || "") : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(S.probe_running.join(", "))}` : "");
+  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${cur.shop ? ": " + esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
   $("#collectBtn").disabled = S.busy;
   const code = shopSel();
   const list = S.shops.filter((s) => !code || s.code === code);
@@ -92,7 +95,7 @@ function renderOverview() {
     const exp = caps.key_expires_at ? new Date(caps.key_expires_at) : null;
     const days = exp ? Math.round((exp - Date.now()) / 864e5) : null;
     return `<div class="stile">
-      <div class="h"><b>${esc(s.name)}</b><span class="code">${esc(s.code)}</span>${s.enabled ? "" : '<span class="chip plain">выключен</span>'}${miss ? `<span class="chip err">${miss} пропуск. за 7 дн</span>` : ""}</div>
+      <div class="h"><b>${esc(s.name)}</b>${s.enabled ? "" : '<span class="chip plain">выключен</span>'}${miss ? `<span class="chip err">${miss} пропуск. за 7 дн</span>` : ""}</div>
       <div class="caps">${capChips}</div>
       <div class="kv">
         <span>Цены</span><div>${lp ? fmtSlot(lp.slot) + " " + chip(lp.status) : "ещё не собирались"}</div>
@@ -113,7 +116,7 @@ async function loadSlots() {
   const d = await api("/api/slots", { days: 7 });
   const code = shopSel();
   const by = {};
-  d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[x.shop + " · " + (x.kind === "prices" ? "цены" : "ежедневный")] ||= []).push(x); });
+  d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[shopName(x.shop) + " · " + (x.kind === "prices" ? "цены" : "ежедневный")] ||= []).push(x); });
   const keys = Object.keys(by).sort();
   $("#slotGrid").innerHTML = keys.length ? keys.map((k) => `<div class="row tight"><span class="small" style="width:150px">${esc(k)}</span><div class="slotbar">${by[k].map((x) => `<i class="${x.status}" title="${esc(fmtSlot(x.slot) + " — " + (STATUS[x.status] || [0, x.status])[1])}"></i>`).join("")}</div></div>`).join("") : `<div class="muted small">Пока нет снимков.</div>`;
 }
@@ -183,7 +186,7 @@ async function loadGroups() {
   gm.value = d.mode;
   const fmtD = (iso) => (iso ? iso.slice(8, 10) + "." + iso.slice(5, 7) + "." + iso.slice(0, 4) : "—");
   $("#grpTable").innerHTML = `<thead><tr><th>Магазин</th><th>SKU</th><th>Артикул</th><th>Товар</th><th>Карточка создана</th><th>Группа</th><th></th></tr></thead><tbody>` +
-    (d.groups.length ? d.groups.map((g) => `<tr><td>${esc(g.shop)}</td><td class="mono">${g.sku}</td><td>${esc(g.offer_id)}</td><td class="pname" title="${esc(g.name)}">${esc(g.name)}</td><td class="nw">${fmtD(g.created_date)}</td><td><input class="grp" data-sku="${g.sku}" value="${esc(g.source === "manual" ? g.group_key : "")}" placeholder="${esc(g.group_key)}"></td><td class="small ${g.source === "manual" ? "src-manual" : "muted"}">${g.source === "manual" ? "вручную" : "авто"}</td></tr>`).join("") : `<tr class="empty"><td colspan="7">Товаров пока нет — они появятся после первого сбора</td></tr>`) + "</tbody>";
+    (d.groups.length ? d.groups.map((g) => `<tr><td>${esc(shopName(g.shop))}</td><td class="mono">${g.sku}</td><td>${esc(g.offer_id)}</td><td class="pname" title="${esc(g.name)}">${esc(g.name)}</td><td class="nw">${fmtD(g.created_date)}</td><td><input class="grp" data-sku="${g.sku}" value="${esc(g.source === "manual" ? g.group_key : "")}" placeholder="${esc(g.group_key)}"></td><td class="small ${g.source === "manual" ? "src-manual" : "muted"}">${g.source === "manual" ? "вручную" : "авто"}</td></tr>`).join("") : `<tr class="empty"><td colspan="7">Товаров пока нет — они появятся после первого сбора</td></tr>`) + "</tbody>";
   $$("#grpTable input.grp").forEach((i) => i.addEventListener("change", async () => {
     try { await api("/api/group/set", { shop: code, sku: +i.dataset.sku, group: i.value }); toast("Сохранено"); loadGroups(); } catch (e) { toast(e.message, true); }
   }));
@@ -199,19 +202,19 @@ async function loadJournal() {
   const d = await api("/api/runs", { limit: 50 });
   const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история" };
   $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
-    (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(r.shops)}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
+    (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(shopNames(r.shops))}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
   $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));
   const l = await api("/api/log", { lines: 300 });
   $("#logBox").innerHTML = l.lines.map((x) => `<div class="${/ ERROR /.test(x) ? "error" : / WARNING /.test(x) ? "warn" : ""}">${esc(x)}</div>`).join("");
 }
 async function showRun(id) {
   const d = await api("/api/run", { run_id: id });
-  $("#runDetail").innerHTML = `<h3 style="margin:18px 0 8px">Запуск ${id}</h3><table class="grid"><thead><tr><th>Магазин</th><th>Сборщик</th><th>Статус</th><th class="r">Строк</th><th class="r">Запросов</th><th class="r">Секунд</th><th>Ошибка</th></tr></thead><tbody>${d.items.map((x) => `<tr><td>${esc(x.shop)}</td><td>${esc(x.collector)}</td><td class="status">${chip(x.status)}</td><td class="r">${x.rows ?? ""}</td><td class="r">${x.requests ?? ""}</td><td class="r">${x.seconds ?? ""}</td><td class="err-text">${esc(x.error || "")}</td></tr>`).join("")}</tbody></table><pre class="summary-pre">${esc(d.run?.summary || "")}</pre>`;
+  $("#runDetail").innerHTML = `<h3 style="margin:18px 0 8px">Запуск ${id}</h3><table class="grid"><thead><tr><th>Магазин</th><th>Сборщик</th><th>Статус</th><th class="r">Строк</th><th class="r">Запросов</th><th class="r">Секунд</th><th>Ошибка</th></tr></thead><tbody>${d.items.map((x) => `<tr><td>${esc(shopName(x.shop))}</td><td>${esc(x.collector)}</td><td class="status">${chip(x.status)}</td><td class="r">${x.rows ?? ""}</td><td class="r">${x.requests ?? ""}</td><td class="r">${x.seconds ?? ""}</td><td class="err-text">${esc(x.error || "")}</td></tr>`).join("")}</tbody></table><pre class="summary-pre">${esc(d.run?.summary || "")}</pre>`;
 }
 
 // ---------------- настройки ----------------
 function renderShops() {
-  $("#shopList").innerHTML = S.shops.length ? S.shops.map((s) => `<div class="shop-row"><b>${esc(s.name)}</b><span class="muted">${esc(s.code)} · Client-Id ${esc(s.client_id || "—")}${s.has_api_key ? " · ключ …" + esc(s.api_key_tail) : " · нет ключа"}${s.perf_client_id ? " · реклама подключена" : ""}</span>${s.enabled ? "" : '<span class="chip plain">выключен</span>'}<div class="acts"><span class="link" data-edit="${esc(s.code)}">Изменить</span></div></div>`).join("") : `<div class="muted small">Магазинов пока нет.</div>`;
+  $("#shopList").innerHTML = S.shops.length ? S.shops.map((s) => `<div class="shop-row"><b>${esc(s.name)}</b><span class="muted">Client-Id ${esc(s.client_id || "—")}${s.has_api_key ? " · ключ …" + esc(s.api_key_tail) : " · нет ключа"}${s.perf_client_id ? " · реклама подключена" : ""}</span>${s.enabled ? "" : '<span class="chip plain">выключен</span>'}<div class="acts"><span class="link" data-edit="${esc(s.code)}">Изменить</span></div></div>`).join("") : `<div class="muted small">Магазинов пока нет.</div>`;
   $$("[data-edit]").forEach((a) => a.addEventListener("click", () => openShop(a.dataset.edit)));
 }
 function openShop(code) {
@@ -266,7 +269,7 @@ async function loadProbe() {
   $("#probeBox").innerHTML = (S.probe_running.length ? `<div class="row tight">${chip("running")} идёт проверка: ${esc(S.probe_running.join(", "))}</div>` : "") + Object.entries(by).map(([code, rows]) => {
     const s = S.shops.find((x) => x.code === code) || {};
     const caps = s.caps || {};
-    return `<h3 style="margin:16px 0 6px">${esc(s.name || code)} <span class="muted small">${esc(code)} · проверено ${fmtTime(caps.checked_at)}</span></h3>
+    return `<h3 style="margin:16px 0 6px">${esc(s.name || code)} <span class="muted small">проверено ${fmtTime(caps.checked_at)}</span></h3>
       <div class="caps" style="margin-bottom:8px">${CAPS.map(([k, t]) => `<span class="chip ${caps[k] ? "ok" : "plain"}">${t}${caps[k] ? "" : ": нет"}</span>`).join("")}</div>
       <div class="scroll"><table class="grid"><thead><tr><th>Блок</th><th>Метод</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.block)}</td><td class="mono">${esc(r.method)}</td><td class="status">${r.status === "ok" ? '<span class="chip ok">доступно</span>' : chip(r.status)}</td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`;
   }).join("");

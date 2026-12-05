@@ -54,3 +54,11 @@ class GroupsTest(DataTest):
         self.assertEqual(g[9004], "Повербанки")       # ручная группа не тронута
         groups.set_mode("created")
         self.assertEqual({r["sku"]: r["group_key"] for r in groups.listing("M1")}[9003], "2026-11-01")
+
+
+class ShopNameTest(DataTest):
+    def test_resolve_by_name(self):
+        from ozondata import shops
+        self.add_shops(2)
+        self.assertEqual([s["code"] for s in shops.resolve("shop2")], ["M2"])
+        self.assertEqual([s["code"] for s in shops.resolve("Shop1,M2")], ["M1", "M2"])

@@ -34,13 +34,21 @@ def get(code):
     return None
 
 
+def by_name(name):
+    name = (name or "").strip().lower()
+    for s in all_shops():
+        if (s.get("name") or "").strip().lower() == name:
+            return s
+    return None
+
+
 def resolve(arg):
     """'all' → все включённые; 'M1' или 'M1,M2' → эти магазины."""
     if not arg or arg == "all":
         return all_shops(enabled_only=True)
     out = []
     for code in str(arg).split(","):
-        s = get(code.strip())
+        s = get(code.strip()) or by_name(code)
         if not s:
             raise ValueError("Нет магазина %s" % code)
         out.append(s)

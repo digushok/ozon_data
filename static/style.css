@@ -268,3 +268,25 @@ main { padding-bottom: 60px; }
 .heat tr.total td { background: #f5f6fa; border-bottom: 2px solid var(--line); }
 .chart-legend i.dash, .sw i.dash, .tip i.dash { width: 16px; height: 0; border: 0; border-top: 2px dashed #3d4150; border-radius: 0; }
 .tip .tot { border-bottom: 1px solid var(--line); padding-bottom: 3px; margin-bottom: 3px; }
+
+/* ---------- выбор товаров ---------- */
+.picker { position: relative; }
+.pick-btn { border: 0; background: var(--card); box-shadow: var(--shadow); border-radius: 999px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }
+.pick-btn::after { content: "▾"; margin-left: 6px; color: var(--muted); }
+.pick-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: min(520px, 92vw); background: var(--card); border-radius: var(--r-md); box-shadow: 0 8px 32px rgba(20, 22, 31, .18); padding: 10px; }
+.pick-pop input[type=search] { width: 100%; padding: 9px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--field); }
+.pick-acts { display: flex; gap: 14px; align-items: center; padding: 8px 4px; font-size: 13px; }
+.pick-acts #anPickN { margin-left: auto; }
+.pick-list { max-height: 360px; overflow-y: auto; }
+.pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: var(--r-sm); cursor: pointer; }
+.pick-row:hover { background: var(--field); }
+.pick-row.on { background: var(--accent-soft); }
+.pick-row i { width: 10px; height: 10px; border-radius: 3px; flex: none; border: 1px solid var(--line); }
+.pick-row .pk { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pick-row .pk .nm { font-size: 12.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-row .pk .meta { font-size: 11.5px; color: var(--muted); }
+.pick-row .v { font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--ink2); white-space: nowrap; }
+.pick-more { padding: 8px 6px; }
+.heat button.x { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 4px; }
+.heat button.x:hover { color: var(--err); }
+.pick-row .pk { line-height: 1.3; gap: 1px; } .pick-row .pk > * { margin: 0; } .pick-row { margin: 1px 0; padding: 5px 8px; }

@@ -110,7 +110,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
 
 def summarize(report):
     lines = []
+    names = {s["code"]: s.get("name") or s["code"] for s in shops.all_shops()}
     for r in report:
+        r = dict(r, shop=names.get(r["shop"], r["shop"]))
         if r["status"] == "ok":
             lines.append("✓ %s %s: %d строк, %d запросов, %.0f с" % (r["shop"], r["collector"], r["rows"],
                                                                     r["requests"], r["seconds"]))

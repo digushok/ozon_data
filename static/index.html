@@ -60,6 +60,14 @@
       <label class="inl">по <input type="date" id="anTo"></label>
       <select id="anMetric" class="pill-select" title="Показатель"></select>
       <select id="anGroup" class="pill-select" title="Группа SKU"></select>
+      <div class="picker">
+        <button class="pick-btn" id="anPickBtn" title="Какие товары показать на графике и в таблице">Товары</button>
+        <div class="pick-pop hidden" id="anPop">
+          <input id="anPickQ" type="search" placeholder="Поиск: название, артикул или SKU" autocomplete="off">
+          <div class="pick-acts"><span class="link" data-act="top">Топ-8 по показателю</span><span class="link" data-act="clear">Очистить</span><span class="muted small" id="anPickN"></span></div>
+          <div class="pick-list" id="anPickList"></div>
+        </div>
+      </div>
     </div>
     <div class="card">
       <div class="card-h"><div><h2 id="anTitle">—</h2><p class="sub" id="anSub"></p></div>
@@ -69,7 +77,7 @@
       <div id="anLegend" class="chart-legend"></div>
     </div>
     <div class="card">
-      <div class="card-h"><div><h2>Товар × день</h2><p class="sub">Чем темнее ячейка, тем больше значение в пределах таблицы. Галочка — показать товар на графике (до 8).</p></div></div>
+      <div class="card-h"><div><h2>Товар × день</h2><p class="sub">Выбранные товары (кнопка «Товары» вверху, до 20; на графике — первые 8). Чем темнее ячейка, тем больше значение.</p></div></div>
       <div class="scroll" id="anTable"></div>
     </div>
     <p class="muted small">ДРР считается по рекламе, которую Озон относит к товару («оплата за клик» и «оплата за заказ»); баннеры и расход без товара — в таблице hist_ad_campaign_day. Остатки, рейтинг, отзывы и данные заказов появятся в списке показателей по мере подключения следующих блоков.</p>
@@ -144,7 +152,7 @@
         <div class="card-h"><div><h2 id="sfTitle">Магазин</h2><p class="sub">Seller API: Настройки → Seller API в кабинете продавца. Performance API: Настройки → API-ключи → сервисный аккаунт рекламы.</p></div></div>
         <div class="form2">
           <label class="fld">Название<input id="sfName" placeholder="Discon"></label>
-          <label class="fld">Код в таблицах<input id="sfCode" placeholder="M1" maxlength="12"></label>
+          <input id="sfCode" type="hidden">
           <label class="fld">Client-Id (Seller API)<input id="sfClient"></label>
           <label class="fld">API-ключ (Seller API)<input id="sfKey" type="password" autocomplete="off" placeholder="не меняется, если пусто"></label>
           <label class="fld">client_id (Performance API)<input id="sfPerfId" placeholder="…@advertising.performance.ozon.ru"></label>
