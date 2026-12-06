@@ -58,7 +58,14 @@
       </div>
       <label class="inl">С <input type="date" id="anFrom"></label>
       <label class="inl">по <input type="date" id="anTo"></label>
-      <select id="anMetric" class="pill-select" title="Показатель"></select>
+      <div class="picker">
+        <button class="pick-btn met-btn" id="anMetBtn" title="Какие показатели показать: до 4, каждый — своим графиком со своей шкалой">Показатели</button>
+        <div class="pick-pop hidden" id="anMetPop">
+          <input id="anMetQ" type="search" placeholder="Поиск показателя" autocomplete="off">
+          <div class="pick-acts"><span class="link" data-act="one">Оставить один</span><span class="muted small" id="anMetN"></span></div>
+          <div class="pick-list" id="anMetList"></div>
+        </div>
+      </div>
       <select id="anGroup" class="pill-select" title="Группа SKU"></select>
       <div class="picker">
         <button class="pick-btn" id="anPickBtn" title="Какие товары показать на графике и в таблице">Товары</button>
@@ -78,7 +85,7 @@
       <div id="anLegend" class="chart-legend"></div>
     </div>
     <div class="card">
-      <div class="card-h"><div><h2>Товар × день</h2><p class="sub">Выбранные товары и группы (кнопка «Товары» вверху, до 20; на графике — первые 8). Группа одной линией считается как «Итого», но по товарам группы. Чем темнее ячейка, тем больше значение.</p></div></div>
+      <div class="card-h"><div><h2>Товар × день</h2><div class="seg tbl-m" id="anTblM"></div><p class="sub">Выбранные товары и группы (кнопка «Товары» вверху, до 20; на графике — первые 8). Группа одной линией считается как «Итого», но по товарам группы. Чем темнее ячейка, тем больше значение.</p></div></div>
       <div class="scroll" id="anTable"></div>
     </div>
     <p class="muted small">ДРР считается по рекламе, которую Озон относит к товару («оплата за клик» и «оплата за заказ»); баннеры и расход без товара — в таблице hist_ad_campaign_day. Показатели заказов (доля оплат картой Ozon Банка, Premium, средняя цена, отмены) — по выбранным в «Настройках» схемам. Финансы, остатки, рейтинг и отзывы появятся в списке показателей по мере подключения следующих блоков.</p>
