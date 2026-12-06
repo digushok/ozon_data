@@ -47,9 +47,20 @@ const COLLECTOR_TITLES = { price_details: "Цена покупателя", posti
 const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек" };
 
 // ---------------- вкладки ----------------
-$$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+$$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
+// телефон: разделы — в меню под кнопкой ☰
+function openMenu(open) {
+  $("#mnav").classList.toggle("hidden", !open);
+  $("#burger").classList.toggle("on", open);
+  $("#burger").setAttribute("aria-expanded", open ? "true" : "false");
+}
+$("#burger").addEventListener("click", (e) => { e.stopPropagation(); openMenu($("#mnav").classList.contains("hidden")); });
+document.addEventListener("click", (e) => { if (!e.target.closest("#mnav")) openMenu(false); });
 function showTab(name) {
-  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $$(".tabs button, .mnav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $("#curTab").textContent = ($(`.tabs button[data-tab="${name}"]`) || {}).textContent || "";
+  window.scrollTo(0, 0);
+  if (name === "overview") loadYesterday();
   $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
   localStorage.setItem("tab", name);
   if (name === "analytics") loadAnalytics();
@@ -71,10 +82,54 @@ async function refresh() {
   $("#noShops").classList.toggle("hidden", S.shops.length > 0);
   const cw = $("#collectWhat");
   if (!cw.options.length) cw.innerHTML = ["all", ...S.groups].map((g) => `<option value="${g}">${esc(GROUP_TITLES[g] || g)}</option>`).join("");
+  const wasBusy = refresh.busy;
+  refresh.busy = S.busy;
+  if (wasBusy && !S.busy) loadYesterday(true); else renderYesterday();
   renderOverview();
   renderFoot();
   renderShops();
   renderSettings();
+}
+
+// ---------------- обзор: вчера против того же дня неделей раньше ----------------
+let YD = null, YD_AT = 0;
+async function loadYesterday(force) {
+  if (!force && YD && Date.now() - YD_AT < 300e3) return renderYesterday();
+  try { YD = await api("/api/yesterday", {}); YD_AT = Date.now(); } catch (e) { return; }
+  renderYesterday();
+}
+function renderYesterday() {
+  if (!YD || !S) return;
+  const code = shopSel();
+  const list = S.shops.filter((s) => !code || s.code === code);
+  const d = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long" });
+  $("#ydTitle").textContent = "Вчера, " + d(YD.date);
+  $("#ydSub").textContent = "Стрелка — к тому же дню неделей раньше (" + d(YD.prev_date) + ")";
+  const rub = (v) => v == null ? "—" : Math.round(v).toLocaleString("ru-RU") + " ₽";
+  const int = (v) => v == null ? "—" : Math.round(v).toLocaleString("ru-RU");
+  const pct = (v) => v == null ? "—" : v.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " %";
+  // good: в какую сторону изменение хорошее (+1 — рост, -1 — снижение, 0 — нейтрально)
+  const delta = (a, b, good, pp) => {
+    if (a == null || b == null) return "";
+    const diff = pp ? a - b : b ? (a - b) / Math.abs(b) * 100 : null;
+    if (diff == null) return "";
+    if (Math.abs(diff) < 0.05) return `<em class="dl">= неделю назад</em>`;
+    const cls = good === 0 ? "" : (diff > 0) === (good > 0) ? "up" : "down";
+    return `<em class="dl ${cls}">${diff > 0 ? "▲" : "▼"} ${Math.abs(diff).toLocaleString("ru-RU", { maximumFractionDigits: 1 })}${pp ? " п.п." : " %"}</em>`;
+  };
+  const html = list.map((s) => {
+    const a = YD.cur[s.code], b = YD.prev[s.code] || {};
+    if (!a) return `<div class="yd-shop"><b class="yd-n">${esc(s.name)}</b><span class="muted small">За этот день данных пока нет — появятся после ежедневного сбора.</span></div>`;
+    const bs = (x) => x.buyer_share == null ? null : x.buyer_share * 100;
+    const k = (t, v, dl, hint) => `<div class="yd-k" title="${esc(hint || "")}"><span>${t}</span><b>${v}</b>${dl}</div>`;
+    return `<div class="yd-shop"><b class="yd-n">${esc(s.name)}</b><div class="yd-ks">` +
+      k("Заказы", int(a.orders_qty) + " шт", delta(a.orders_qty, b.orders_qty, 1), a.orders_src === "analytics" ? "по аналитике продаж" : "по отправлениям выбранных схем, без отмен") +
+      k("Выручка", rub(a.orders_sum), delta(a.orders_sum, b.orders_sum, 1), "Заказано на сумму по ценам продавца") +
+      k("ДРР", pct(a.drr), delta(a.drr, b.drr, -1, true), "Реклама " + rub(a.ads_expense) + " / выручка") +
+      k("Покупатель платит", pct(bs(a)), delta(bs(a), bs(b), 0, true), "Цена покупателя / цена продавца, в среднем по товарам с весом заказов. Меньше — больше скидка за счёт Озона") +
+      `</div></div>`;
+  }).join("");
+  $("#ydBox").innerHTML = html || `<span class="muted small">Магазинов нет.</span>`;
 }
 
 function renderOverview() {
@@ -132,7 +187,7 @@ $("#collectBtn").addEventListener("click", async () => {
     setTimeout(tick, 800);
   } catch (e) { toast(e.message, true); }
 });
-$("#shopSel").addEventListener("change", () => { localStorage.setItem("shop", shopSel()); renderOverview(); loadSlots(); const t = localStorage.getItem("tab"); if (t === "groups") loadGroups(); if (t === "data") loadPreview(); if (t === "analytics") loadAnalytics(); });
+$("#shopSel").addEventListener("change", () => { localStorage.setItem("shop", shopSel()); renderOverview(); renderYesterday(); loadSlots(); const t = localStorage.getItem("tab"); if (t === "groups") loadGroups(); if (t === "data") loadPreview(); if (t === "analytics") loadAnalytics(); });
 
 // ---------------- данные ----------------
 async function loadData() {
@@ -279,7 +334,11 @@ async function moveTo(group, skus) {
 $("#grpList").addEventListener("click", (e) => {
   const g = e.target.closest(".gb-g"); if (!g) return;
   GR.cur = g.dataset.g; localStorage.setItem("grpCur", GR.cur); renderGroups();
+  // телефон: группы и товары — два шага, как экраны
+  const gb = $(".gb"); gb.classList.add("m-items");
+  if (getComputedStyle($("#grpBack")).display !== "none") gb.scrollIntoView();
 });
+$("#grpBack").addEventListener("click", () => { $(".gb").classList.remove("m-items"); $(".gb").scrollIntoView(); });
 $("#grpItems").addEventListener("click", (e) => {
   const row = e.target.closest(".gb-it"); if (!row) return;
   const sku = +row.dataset.sku;

@@ -92,6 +92,24 @@ async function drawAnalytics() {
   renderSelection();
 }
 
+// ---------------- телефон: строка-сводка фильтров и шторка ----------------
+function renderAnSum() {
+  if (!AN.data) return;
+  const n = AN.metrics.length, k = AN.sel.length;
+  const plural = (x, a, b, c) => (x % 10 === 1 && x % 100 !== 11 ? a : x % 10 >= 2 && x % 10 <= 4 && (x % 100 < 10 || x % 100 >= 20) ? b : c);
+  const g = $("#anGroup").value;
+  $("#anSumT").textContent = [`${AN.data.dates.length} дн`, n === 1 ? metaOf(AN.metrics[0]).title : `${n} ${plural(n, "показатель", "показателя", "показателей")}`,
+    g ? "группа " + g : null, `${k} ${plural(k, "товар", "товара", "товаров")}`].filter(Boolean).join(" · ");
+}
+function openSheet(open) {
+  $("#tab-analytics").classList.toggle("sheet-open", open);
+  document.body.classList.toggle("noscroll", open);
+  if (!open) { openPick(false); openMetPick(false); }
+}
+$("#anSum").addEventListener("click", () => openSheet(true));
+$("#anSheetBg").addEventListener("click", () => openSheet(false));
+$("#anSheetDone").addEventListener("click", () => openSheet(false));
+
 // ---------------- меню показателей ----------------
 function renderMetricBtn() {
   const t = metaOf(AN.metrics[0])?.title || "—";
@@ -155,6 +173,7 @@ function renderSelection() {
   $("#anPickBtn").innerHTML = `Товары: <b>${n ? (n - ng ? (n - ng) + " тов." : "") + (n - ng && ng ? " + " : "") + (ng ? ng + " гр." : "") : "не выбраны"}</b>`;
   renderChart();
   renderAnTable();
+  renderAnSum();
   if (!$("#anPop").classList.contains("hidden")) renderPick();
 }
 
@@ -373,9 +392,38 @@ function renderAnTable() {
       `<td><button class="x" data-del="${esc(it.key)}" title="Убрать из выбора">×</button></td></tr>`;
   }).join("");
   const empty = items.length ? "" : `<tr><td></td><td colspan="${dates.length + 3}" class="muted small" style="padding:18px 8px">Товары не выбраны — нажмите «Товары» вверху и найдите нужные по названию, артикулу или SKU.</td></tr>`;
+  $("#anCards").innerHTML = anCards(items, dates, tm, unit);
+  $$("#anCards button[data-del]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); toggleSel(b.dataset.del); }));
   $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th><th class="r">Итог</th>${dates.map((d) => `<th class="r">${shortDay(d)}</th>`).join("")}<th></th></tr></thead><tbody>${totalRow(dates, tm)}${body}${empty}</tbody></table>`;
   $("#anTotalCb")?.addEventListener("change", (e) => { AN.showTotal = e.target.checked; renderChart(); });
   $$("#anTable button[data-del]").forEach((b) => b.addEventListener("click", () => toggleSel(b.dataset.del)));
+}
+
+// ---------------- телефон: карточки товаров вместо таблицы ----------------
+function sparkline(values, dates, color) {
+  const pts = dates.map((d, i) => [i, values[d]]).filter(([, v]) => v != null);
+  if (!pts.length) return `<svg class="spark" viewBox="0 0 100 30"></svg>`;
+  const vs = pts.map(([, v]) => v), lo = Math.min(...vs), hi = Math.max(...vs);
+  const x = (i) => (dates.length > 1 ? (i / (dates.length - 1)) * 100 : 50);
+  const y = (v) => (hi === lo ? 15 : 27 - ((v - lo) / (hi - lo)) * 24);
+  const path = pts.map(([i, v], n) => (n ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
+  return `<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none"><path d="${path}" stroke="${color}"/></svg>`;
+}
+
+function anCards(items, dates, tm, unit) {
+  const days = (vals) => `<div class="pc-days">${dates.slice().reverse().map((d) => `<span>${shortDay(d)}</span><b>${esc(fmtV(vals[d], unit)) || "—"}</b>`).join("")}</div>`;
+  const sm = AN.datas[tm].summary;
+  const total = sm && AN.data.items.length ? `<details class="pc total"><summary><div class="pc-h"><b>Итого по всем ${AN.datas[tm].items.length} товарам</b>` +
+    `<span class="pc-v">${esc(fmtV(sm.total, unit))}</span></div>${sparkline(sm.values, dates, TOTAL_INK)}</summary>${days(sm.values)}</details>` : "";
+  const cards = items.map((it) => {
+    const c = colorOf(it.key) || "#9aa0b0";
+    const title = it.is_group ? "Группа " + it.group : it.offer_id || it.sku;
+    const sub = it.is_group ? `${it.count} тов. · одной линией` : it.name || "";
+    return `<details class="pc"><summary><div class="pc-h"><i style="background:${c}"></i><div class="pc-n"><b>${esc(title)}</b><span>${esc(sub)}${shopSel() ? "" : " · " + esc(shopName(it.shop))}</span></div>` +
+      `<span class="pc-v">${esc(fmtV(it.total, unit)) || "—"}</span></div>${sparkline(it.values || {}, dates, c)}</summary>` +
+      `${days(it.values || {})}<button class="btn ghost small" data-del="${esc(it.key)}">Убрать из выбора</button></details>`;
+  }).join("");
+  return total + (cards || `<p class="muted small">Товары не выбраны — откройте фильтры вверху и выберите «Товары».</p>`);
 }
 
 function totalRow(dates, tm) {

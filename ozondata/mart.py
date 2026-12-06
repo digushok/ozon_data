@@ -356,3 +356,43 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
         no_data = [x for x in no_data if x == shop]
     return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups,
             "schemes": list(schemes or []), "schemes_unknown": no_data}
+
+
+def day_summary(day):
+    """Сводка по магазинам за день и за тот же день неделей раньше — для «Обзора».
+
+    Заказы — по выбранным схемам (из отправлений), если их нет — по аналитике продаж.
+    Доля «цена покупателя / цена продавца» — средняя по товарам, взвешенная по заказанным штукам
+    (если заказов нет — простое среднее по товарам с ценой покупателя).
+    """
+    # источник заказов выбирается один для обоих дней, иначе сравнение «неделю назад» нечестное
+    with_postings = {r["shop"] for r in db.rows("SELECT DISTINCT shop FROM hist_posting_item")}
+
+    def one(d):
+        rows = db.rows("""SELECT shop,
+              SUM(COALESCE(orders_qty,0)) AS oq, SUM(COALESCE(orders_sum,0)) AS os,
+              SUM(COALESCE(ordered_units,0)) AS ou, SUM(COALESCE(revenue,0)) AS rv,
+              SUM(COALESCE(ads_expense,0)) AS ad,
+              SUM(buyer_share_avg*COALESCE(orders_qty,0)) AS bsw, SUM(CASE WHEN buyer_share_avg IS NOT NULL THEN COALESCE(orders_qty,0) END) AS bsn,
+              SUM(buyer_share_avg*COALESCE(ordered_units,0)) AS bsw2, SUM(CASE WHEN buyer_share_avg IS NOT NULL THEN COALESCE(ordered_units,0) END) AS bsn2,
+              AVG(buyer_share_avg) AS bsa,
+              SUM(stock_available) AS st, COUNT(*) AS n
+            FROM mart_daily_sku WHERE date_msk=? GROUP BY shop""", (d,))
+        out = {}
+        for r in rows:
+            post = r["shop"] in with_postings
+            qty = r["oq"] if post else r["ou"]
+            amount = r["os"] if post else r["rv"]
+            w, n = (r["bsw"], r["bsn"]) if post else (r["bsw2"], r["bsn2"])
+            share = w / n if n else r["bsa"]
+            out[r["shop"]] = {
+                "orders_qty": qty, "orders_sum": round(amount, 2),
+                "orders_src": "postings" if post else "analytics",
+                "ads_expense": round(r["ad"] or 0, 2),
+                "drr": round((r["ad"] or 0) / amount * 100, 2) if amount else None,
+                "buyer_share": round(share, 4) if share is not None else None,
+                "stock": r["st"], "rows": r["n"],
+            }
+        return out
+    prev = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
+    return {"date": day, "prev_date": prev, "cur": one(day), "prev": one(prev)}

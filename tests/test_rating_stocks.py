@@ -45,3 +45,24 @@ class RatingStocksTest(DataTest):
     def test_parse_summary_flags(self):
         rows = rating.parse_summary("M1", {"premium": True, "groups": []}, "2026-12-05")
         self.assertEqual([(r["rating"], r["value"]) for r in rows], [("premium", 1.0)])
+
+
+class DaySummaryTest(DataTest):
+    def test_yesterday_vs_week_ago(self):
+        def row(d, sku, **kw):
+            r = {"shop": "M1", "sku": sku, "date_msk": d}
+            r.update(kw)
+            return r
+        db.upsert("mart_daily_sku", [
+            row("2026-12-05", 1, ordered_units=3, revenue=3000, ads_expense=300, buyer_share_avg=0.8),
+            row("2026-12-05", 2, ordered_units=1, revenue=1000, ads_expense=100, buyer_share_avg=0.9),
+            row("2026-11-28", 1, ordered_units=2, revenue=2000, ads_expense=500),
+        ])
+        s = mart.day_summary("2026-12-05")
+        self.assertEqual(s["prev_date"], "2026-11-28")
+        cur, prev = s["cur"]["M1"], s["prev"]["M1"]
+        self.assertEqual((cur["orders_qty"], cur["orders_sum"], cur["orders_src"]), (4, 4000, "analytics"))
+        self.assertAlmostEqual(cur["drr"], 10.0)
+        self.assertAlmostEqual(cur["buyer_share"], 0.825)  # среднее с весом заказов: (0.8·3 + 0.9·1) / 4
+        self.assertAlmostEqual(prev["drr"], 25.0)
+        self.assertIsNone(prev["buyer_share"])

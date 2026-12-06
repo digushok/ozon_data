@@ -229,6 +229,12 @@ def api_analytics_meta(b):
             "skus": db.rows(q + " ORDER BY group_key, sku", args)}
 
 
+def api_yesterday(b):
+    from . import mart
+    day = b.get("date") or (config.now_msk() - timedelta(days=1)).strftime("%Y-%m-%d")
+    return mart.day_summary(day)
+
+
 def api_analytics(b):
     from . import mart
     return mart.series(b.get("shop") or None, b["metric"], b["from"], b["to"], b.get("skus") or None,
@@ -266,7 +272,7 @@ ROUTES = {
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
-    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
+    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics, "/api/yesterday": api_yesterday,
     "/api/settings": api_settings, "/api/log": api_log,
 }
 
