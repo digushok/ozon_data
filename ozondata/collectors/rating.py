@@ -5,9 +5,11 @@
 /v1/rating/history — значения рейтингов по дням: первый сбор — за 90 дней, дальше — последние 14;
 /v1/product/rating-by-sku — контент-рейтинг карточки (0–100): насколько полно заполнена.
 """
+import logging
 from datetime import timedelta
 
 from .. import config, db
+from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
 from .util import chunks, dumps, intv, num
@@ -16,7 +18,9 @@ from .util import chunks, dumps, intv, num
 KNOWN = ["rating_on_time", "rating_review_avg_score_total", "rating_ssl", "rating_on_time_supply_delivery",
          "rating_order_accuracy", "rating_on_time_supply_cancellation", "rating_price_green",
          "rating_price_yellow", "rating_price_red", "rating_price_super"]
+log = logging.getLogger(__name__)
 FIRST_DAYS = 90
+WINDOW = 30      # дней в одном запросе /v1/rating/history (при «too wide range» — меньше)
 
 
 def parse_summary(shop, r, date_msk):
@@ -62,6 +66,30 @@ def parse_history(shop, r):
     return out
 
 
+def _history(ctx, days, ratings):
+    """История рейтингов кусками: Озон отвечает «too wide range» на длинный период (предел не документирован).
+
+    Начинаем с окна WINDOW дней; на «too wide range» окно делится пополам и тот же кусок запрашивается снова.
+    """
+    to = config.now_utc()
+    start = to - timedelta(days=days)
+    window = WINDOW
+    while start < to:
+        end = min(start + timedelta(days=window), to)
+        try:
+            yield ctx.seller.post("/v1/rating/history", {
+                "date_from": start.strftime("%Y-%m-%dT00:00:00Z"),
+                "date_to": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "ratings": ratings, "with_premium_scores": False})
+        except ApiError as e:
+            if e.status == 400 and "wide" in str(e.message).lower() and window > 1:
+                window = max(1, window // 2)
+                log.info("рейтинг: Озон просит период короче — окно %s дн", window)
+                continue
+            raise
+        start = end
+
+
 @register(name="seller_rating", title="Рейтинг продавца", group="rating", kind="history", schedule="daily",
           order=70, tables=["hist_seller_rating"])
 def run_rating(ctx):
@@ -71,13 +99,10 @@ def run_rating(ctx):
              if x["rating"].startswith("rating_")]
     have = db.rows("SELECT 1 FROM hist_seller_rating WHERE shop=? AND source='history' LIMIT 1", (ctx.code,))
     days = int(ctx.settings["history_days"]) if have else FIRST_DAYS
-    to = config.now_utc()
     n = 0
-    hist = ctx.seller.post("/v1/rating/history", {
-        "date_from": (to - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z"),
-        "date_to": to.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "ratings": sorted(set(KNOWN) | set(names)), "with_premium_scores": False})
-    rows = parse_history(ctx.code, hist)
+    rows = []
+    for hist in _history(ctx, days, sorted(set(KNOWN) | set(names))):
+        rows += parse_history(ctx.code, hist)
     # названия и группы — из summary
     meta = {x["rating"]: x for x in parse_summary(ctx.code, summary, today)}
     for x in rows:

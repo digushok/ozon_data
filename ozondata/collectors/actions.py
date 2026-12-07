@@ -49,7 +49,7 @@ def run(ctx):
             continue
         last = ""
         while True:
-            p = ctx.seller.post("/v2/actions/products", {"action_id": a["action_id"], "limit": 1000, "last_id": last})
+            p = ctx.seller.post("/v2/actions/products", {"action_id": a["action_id"], "limit": 100, "last_id": last})
             items = p.get("products") or []
             n += db.upsert("snap_action_product",
                            parse_action_products(ctx.code, a["action_id"], items, ctx.date_msk, sku_by_product))

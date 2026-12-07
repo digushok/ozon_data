@@ -58,6 +58,7 @@ def _err(req, code, msg):
 class MockOzon:
     def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1):
         self.premium_pro = premium_pro
+        self.rating_max_days = 20   # как у Озона: на длинный период — «too wide range» (точный предел неизвестен)
         self.reviews = reviews
         self.ads = ads
         self.fail = dict(fail or {})        # путь → HTTP-код ошибки
@@ -174,6 +175,8 @@ class MockOzon:
                          "status": "OK", "value_type": "PERCENT"}]}]}
 
     def _v1_rating_history(self, b, q, r):
+        if len(list(_days(b["date_from"], b["date_to"]))) > self.rating_max_days:
+            return _err(r, 400, "too wide range")
         out = []
         for name in b.get("ratings") or []:
             rnd = random.Random("r" + name)
@@ -227,6 +230,8 @@ class MockOzon:
              "potential_products_count": 3}]}
 
     def _v2_actions_products(self, b, q, r):
+        if not 0 < int(b.get("limit") or 0) <= 100:
+            return _err(r, 400, "Request validation error: invalid ActionsProductsRequest.Limit: value must be inside range (0, 100]")
         if b.get("action_id") != 501:
             return {"products": [], "total": 0}
         return {"products": [{"id": p, "action_price": {"amount": "799.00"}, "price": {"amount": "1000.00"},
