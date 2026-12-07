@@ -91,6 +91,11 @@ class ReportTest(DataTest):
         self.assertTrue(820 <= s["summary"]["total"] <= 940)    # средняя цена, а не ×100
         s = mart.series("M1", "ozon_bank_share", "2000-01-01", d)
         self.assertTrue(0 < s["summary"]["total"] < 100)
+        # сколько заплатил покупатель: в демо цена покупателя = 86 % цены продавца
+        s = mart.series("M1", "customer_paid_share", "2000-01-01", d)
+        self.assertAlmostEqual(s["summary"]["total"], 86, 0)
+        s = mart.series("M1", "customer_order_price_avg", "2000-01-01", d)
+        self.assertTrue(700 <= s["summary"]["total"] <= 810)
 
 
 class GroupsBulkTest(DataTest):

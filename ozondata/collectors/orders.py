@@ -91,6 +91,7 @@ def parse(shop, postings, scheme_of):
                         "name": it.get("name"), "created_at": created, "date_msk": ru_date(created),
                         "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
                         "old_price": num(f.get("old_price")),
+                        "customer_price": num(f.get("customer_price")) or None,
                         "total_discount_value": num(f.get("total_discount_value")),
                         "total_discount_percent": num(f.get("total_discount_percent")),
                         "commission_amount": num(com.get("amount") if isinstance(com, dict) else f.get("commission_amount")),

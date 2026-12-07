@@ -156,6 +156,18 @@ class MockOzon:
                                               "self_wb_min_competitor_price": [{"amount": "990", "currency": "RUB"}]}]})
         return {"prices": out}
 
+    def _v1_warehouse_ozon_list(self, b, q, r):
+        if not b.get("warehouse_types"):
+            return _err(r, 400, "invalid WarehouseOZONListRequest.WarehouseTypes: value must contain at least 1 item(s)")
+        return {"warehouses": [{"warehouse_id": 1020, "name": "ХОРУГВИНО_РФЦ", "warehouse_type": "FULL_FILLMENT"}]}
+
+    def _v1_report_finance_realization_list(self, b, q, r):
+        from datetime import date
+        d = (date.fromisoformat(b["to"]) - date.fromisoformat(b["from"])).days
+        if d > 31:
+            return _err(r, 400, "max interval between dates 'from' and 'to' is no more than 31 days")
+        return {"reports": []}
+
     def _v1_product_rating_by_sku(self, b, q, r):
         return {"products": [{"sku": int(s), "rating": 87.5} for s in b.get("skus") or []]}
 
@@ -288,6 +300,7 @@ class MockOzon:
                                                         "warehouse_name": "ХОРУГВИНО_РФЦ"},
                                      "financial_data": {"cluster_from": "Москва, МО и Дальние регионы", "cluster_to": "Москва",
                                                         "products": [{"product_id": sku, "price": price, "old_price": old,
+                                                                      "customer_price": round(price * .86, 2),
                                                                       "total_discount_value": round(old - price, 2),
                                                                       "total_discount_percent": round((old - price) / old * 100, 2),
                                                                       "commission": {"amount": round(price * .19, 2), "percent": 19, "currency": "RUB"},

@@ -126,7 +126,7 @@ function renderYesterday() {
       k("Заказы", int(a.orders_qty) + " шт", delta(a.orders_qty, b.orders_qty, 1), a.orders_src === "analytics" ? "по аналитике продаж" : "по отправлениям выбранных схем, без отмен") +
       k("Выручка", rub(a.orders_sum), delta(a.orders_sum, b.orders_sum, 1), "Заказано на сумму по ценам продавца") +
       k("ДРР", pct(a.drr), delta(a.drr, b.drr, -1, true), "Реклама " + rub(a.ads_expense) + " / выручка") +
-      k("Покупатель платит", pct(bs(a)), delta(bs(a), bs(b), 0, true), "Цена покупателя / цена продавца, в среднем по товарам с весом заказов. Меньше — больше скидка за счёт Озона") +
+      k("Покупатель платит", pct(bs(a)), delta(bs(a), bs(b), 0, true), "Сколько заплатили покупатели от цены продавца (по заказам; если Озон не указал — по снимкам цены Premium Pro). Меньше — больше скидка за счёт Озона") +
       `</div></div>`;
   }).join("");
   $("#ydBox").innerHTML = html || `<span class="muted small">Магазинов нет.</span>`;

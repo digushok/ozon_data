@@ -26,6 +26,10 @@ METRICS = [
     ("orders_qty", "Заказы по выбранным схемам, шт (без отмен)", "int", "sum"),
     ("orders_sum", "Заказы по выбранным схемам, ₽ (без отмен)", "rub", "sum"),
     ("order_price_avg", "Средняя цена продавца в заказах, ₽", "rub", ("ratio", "orders_sum", "orders_qty", 1)),
+    ("customer_order_price_avg", "Заплатил покупатель в заказах, ₽ за шт", "rub",
+     ("ratio", "orders_customer_sum", "orders_customer_qty", 1)),
+    ("customer_paid_share", "Покупатель заплатил, % от цены продавца (по заказам)", "pct",
+     ("ratio", "orders_customer_sum", "orders_customer_seller_sum")),
     ("ozon_bank_share", "Доля оплат картой Ozon Банка, %", "pct", ("ratio", "orders_ozon_bank_qty", "orders_qty")),
     ("premium_share", "Доля покупателей с Ozon Premium, %", "pct", ("ratio", "orders_premium_qty", "orders_qty")),
     ("cancel_share", "Доля отмен, %", "pct", ("ratio", "orders_cancelled_qty", "orders_all_qty")),
@@ -158,6 +162,9 @@ def rebuild(shop, date_from=None, date_to=None):
                SUM(CASE WHEN NOT c THEN i.quantity END) q,
                SUM(CASE WHEN NOT c THEN i.price * i.quantity END) s,
                SUM(CASE WHEN NOT c THEN i.old_price * i.quantity END) os,
+               SUM(CASE WHEN NOT c AND i.customer_price > 0 THEN i.customer_price * i.quantity END) cs,
+               SUM(CASE WHEN NOT c AND i.customer_price > 0 THEN i.quantity END) cq,
+               SUM(CASE WHEN NOT c AND i.customer_price > 0 THEN i.price * i.quantity END) css,
                SUM(CASE WHEN NOT c THEN i.payout END) pay,
                SUM(CASE WHEN NOT c THEN i.commission_amount END) com,
                SUM(CASE WHEN NOT c AND h.is_premium=1 THEN i.quantity END) prem,
@@ -175,6 +182,10 @@ def rebuild(shop, date_from=None, date_to=None):
             "orders_premium_qty": r["prem"] or 0, "orders_ozon_bank_qty": r["bank"] or 0,
             "orders_legal_qty": r["legal"] or 0, "orders_all_qty": r["all_q"] or 0,
             "orders_cancelled_qty": r["canc_q"] or 0,
+            "orders_customer_sum": rd(r["cs"]), "orders_customer_qty": r["cq"],
+            "orders_customer_seller_sum": rd(r["css"]),
+            "customer_order_price_avg": rd(r["cs"] / r["cq"]) if r["cq"] and r["cs"] is not None else None,
+            "customer_paid_share": rd(r["cs"] / r["css"] * 100) if r["css"] and r["cs"] is not None else None,
             "order_price_avg": rd(r["s"] / q) if q and r["s"] is not None else None,
             "premium_share": rd((r["prem"] or 0) / q * 100) if q else None,
             "ozon_bank_share": rd((r["bank"] or 0) / q * 100) if q else None,
@@ -362,8 +373,9 @@ def day_summary(day):
     """Сводка по магазинам за день и за тот же день неделей раньше — для «Обзора».
 
     Заказы — по выбранным схемам (из отправлений), если их нет — по аналитике продаж.
-    Доля «цена покупателя / цена продавца» — средняя по товарам, взвешенная по заказанным штукам
-    (если заказов нет — простое среднее по товарам с ценой покупателя).
+    Доля «цена покупателя / цена продавца» — по заказам (сколько заплатили покупатели, если Озон это
+    указал в отправлениях), иначе по снимкам цены Premium Pro: средняя по товарам, взвешенная по
+    заказанным штукам (если заказов нет — простое среднее по товарам с ценой покупателя).
     """
     # источник заказов выбирается один для обоих дней, иначе сравнение «неделю назад» нечестное
     with_postings = {r["shop"] for r in db.rows("SELECT DISTINCT shop FROM hist_posting_item")}
@@ -376,6 +388,7 @@ def day_summary(day):
               SUM(buyer_share_avg*COALESCE(orders_qty,0)) AS bsw, SUM(CASE WHEN buyer_share_avg IS NOT NULL THEN COALESCE(orders_qty,0) END) AS bsn,
               SUM(buyer_share_avg*COALESCE(ordered_units,0)) AS bsw2, SUM(CASE WHEN buyer_share_avg IS NOT NULL THEN COALESCE(ordered_units,0) END) AS bsn2,
               AVG(buyer_share_avg) AS bsa,
+              SUM(orders_customer_sum) AS cs, SUM(orders_customer_seller_sum) AS css,
               SUM(stock_available) AS st, COUNT(*) AS n
             FROM mart_daily_sku WHERE date_msk=? GROUP BY shop""", (d,))
         out = {}
@@ -385,6 +398,8 @@ def day_summary(day):
             amount = r["os"] if post else r["rv"]
             w, n = (r["bsw"], r["bsn"]) if post else (r["bsw2"], r["bsn2"])
             share = w / n if n else r["bsa"]
+            if post and r["css"]:       # сколько реально заплатили покупатели в заказах — точнее снимков цены
+                share = r["cs"] / r["css"]
             out[r["shop"]] = {
                 "orders_qty": qty, "orders_sum": round(amount, 2),
                 "orders_src": "postings" if post else "analytics",

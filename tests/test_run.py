@@ -54,6 +54,9 @@ class ProbeTest(DataTest):
         self.assertTrue(caps["premium_pro"])
         self.assertFalse(caps["reviews"])
         self.assertTrue(caps["ads"])
+        # запросы проверки проходят валидацию Озона (её повторяет MockOzon)
+        bad = [(r["method"], r["message"]) for r in res["results"] if r["status"] == "error"]
+        self.assertEqual(bad, [])
 
     def test_no_premium(self):
         self.add_shops(1)

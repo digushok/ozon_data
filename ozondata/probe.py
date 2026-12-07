@@ -47,7 +47,7 @@ def _seller_probes(ctx):
         ("Финансы", "/v1/finance/accrual/types", "POST", {}, None),
         ("Финансы", "/v1/finance/accrual/by-day", "POST", {"date": y, "last_id": ""}, None),
         ("Финансы", "/v1/report/finance/realization/list", "POST",
-         {"from": _days(70)[:7] + "-01", "to": y}, None),
+         {"from": _days(30), "to": y}, None),          # не больше 31 дня
         ("Финансы", "/v1/finance/realization/by-day", "POST",
          {"day": int(y[8:10]), "month": int(y[5:7]), "year": int(y[:4])}, None),
         ("Аналитика", "/v1/analytics/data", "POST",
@@ -59,7 +59,7 @@ def _seller_probes(ctx):
         ("Остатки", "/v1/analytics/local-sale/items-clusters/info", "POST",
          {"filter": {"period": {"from": _days(7), "to": y}, "skus": skus or ["0"], "delivery_schema": "ALL"}, "limit": 1}, None),
         ("Остатки", "/v1/cluster/list", "POST", {"cluster_type": "CLUSTER_TYPE_OZON"}, None),
-        ("Остатки", "/v1/warehouse/ozon/list", "POST", {}, None),
+        ("Остатки", "/v1/warehouse/ozon/list", "POST", {"warehouse_types": ["FULL_FILLMENT"]}, None),
         ("Поставки", "/v3/supply-order/list", "POST",
          {"filter": {"states": ["COMPLETED", "IN_TRANSIT", "READY_TO_SUPPLY"]}, "limit": 1,
           "sort_by": "ORDER_CREATION", "sort_dir": "DESC"}, None),

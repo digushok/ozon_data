@@ -203,7 +203,9 @@ details.card[open] > summary { margin-bottom: 12px; }
 .legend i { width: 10px; height: 10px; display: inline-block; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
 .tbl-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
 .tbl { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--field); cursor: pointer; }
-.tbl input { margin-top: 3px; }
+.tbl input { margin-top: 3px; flex: none; width: 16px; height: 16px; }
+.opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 16px; }
+#exResult:not(:empty) { margin-bottom: 14px; }
 .tbl b { display: block; font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; font-size: 13px; font-weight: 600; }
 .tbl span { color: var(--muted); font-size: 12px; display: block; }
 .tbl .n { margin-left: auto; color: var(--ink2); font-size: 12px; white-space: nowrap; }
