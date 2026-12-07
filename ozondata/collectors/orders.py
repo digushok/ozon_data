@@ -60,6 +60,13 @@ def _actions(f):
     return dumps([a for a in out if a])
 
 
+def _pct(base, paid):
+    """Скидка, % = (база − заплачено) / база × 100."""
+    if not base or paid is None:
+        return None
+    return round((base - paid) / base * 100, 2)
+
+
 def parse(shop, postings, scheme_of):
     """→ (строки hist_posting, строки hist_posting_item)."""
     heads, out = [], []
@@ -70,7 +77,7 @@ def parse(shop, postings, scheme_of):
         fd = p.get("financial_data") or {}
         cn = p.get("cancellation") or {}
         ext = p.get("external_order") or {}
-        items = amount = payout = 0
+        items = amount = payout = c_amount = c_base = 0
         has_payout = False
         for it, f in _fin_for(p.get("products") or [], fd.get("products") or []):
             sku = intv(it.get("sku"))
@@ -83,6 +90,11 @@ def parse(shop, postings, scheme_of):
                 price = num(f.get("price"))
             items += q
             amount += (price or 0) * q
+            cp = num(f.get("customer_price")) or None
+            old = num(f.get("old_price"))
+            if cp and price:
+                c_amount += cp * q
+                c_base += price * q
             if f.get("payout") is not None:
                 has_payout = True
                 payout += num(f.get("payout")) or 0
@@ -91,7 +103,8 @@ def parse(shop, postings, scheme_of):
                         "name": it.get("name"), "created_at": created, "date_msk": ru_date(created),
                         "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
                         "old_price": num(f.get("old_price")),
-                        "customer_price": num(f.get("customer_price")) or None,
+                        "customer_price": cp,
+                        "ozon_discount_pct": _pct(price, cp), "buyer_discount_pct": _pct(old, cp),
                         "total_discount_value": num(f.get("total_discount_value")),
                         "total_discount_percent": num(f.get("total_discount_percent")),
                         "commission_amount": num(com.get("amount") if isinstance(com, dict) else f.get("commission_amount")),
@@ -115,7 +128,9 @@ def parse(shop, postings, scheme_of):
             "cancel_reason": cn.get("cancel_reason"), "cancellation_initiator": cn.get("cancellation_initiator"),
             "cancellation_type": cn.get("cancellation_type"),
             "is_external": flag(ext.get("is_external")), "platform_name": ext.get("platform_name"),
-            "items": items, "amount": round(amount, 2), "payout": round(payout, 2) if has_payout else None})
+            "items": items, "amount": round(amount, 2),
+            "customer_amount": round(c_amount, 2) if c_base else None,
+            "ozon_discount_pct": _pct(c_base, c_amount) if c_base else None, "payout": round(payout, 2) if has_payout else None})
     return heads, out
 
 

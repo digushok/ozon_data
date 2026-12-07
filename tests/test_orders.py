@@ -96,6 +96,14 @@ class ReportTest(DataTest):
         self.assertAlmostEqual(s["summary"]["total"], 86, 0)
         s = mart.series("M1", "customer_order_price_avg", "2000-01-01", d)
         self.assertTrue(700 <= s["summary"]["total"] <= 810)
+        s = mart.series("M1", "ozon_discount_orders_pct", "2000-01-01", d)
+        self.assertAlmostEqual(s["summary"]["total"], 14, 0)
+        s = mart.series("M1", "buyer_discount_orders_pct", "2000-01-01", d)
+        self.assertTrue(14 < s["summary"]["total"] < 100)
+        it = db.rows("SELECT price, customer_price, ozon_discount_pct FROM hist_posting_item LIMIT 1")[0]
+        self.assertAlmostEqual(it["ozon_discount_pct"], 14, 1)
+        h = db.rows("SELECT amount, customer_amount, ozon_discount_pct FROM hist_posting WHERE customer_amount>0 LIMIT 1")[0]
+        self.assertAlmostEqual(h["ozon_discount_pct"], 14, 1)
 
 
 class GroupsBulkTest(DataTest):
