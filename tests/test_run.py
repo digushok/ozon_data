@@ -95,16 +95,31 @@ class LiveMartTest(DataTest):
     """Пока идёт сбор, витрина пересчитывается по ходу — за уже загруженное; в конце — полностью."""
 
     def test_live_rebuild(self):
+        import threading
         from ozondata import mart
         self.add_shops(1)
         calls, orig, old_every = [], mart.rebuild, runner.LIVE_EVERY
-        mart.rebuild = lambda code, date_from=None, date_to=None: (calls.append(date_from), orig(code, date_from, date_to))[1]
-        runner.LIVE_EVERY = 0.2
+        rebuilt = threading.Event()
+
+        def rec(code, date_from=None, date_to=None):
+            calls.append(date_from)
+            res = orig(code, date_from, date_to)
+            rebuilt.set()
+            return res
+        mock = MockOzon()
+
+        def opener(req, timeout):
+            # сбор «долгий»: аналитика ждёт, пока витрину пересчитают по ходу (не зависит от скорости машины)
+            if req.full_url.endswith("/v1/analytics/data"):
+                self.assertTrue(rebuilt.wait(10), "витрина не пересчиталась по ходу сбора")
+            return mock(req, timeout)
+        mart.rebuild = rec
+        runner.LIVE_EVERY = 0.05
         try:
-            r = runner.run("M1", "products,orders,analytics", opener=MockOzon(), sleep=lambda s: None)
+            r = runner.run("M1", "products,orders,analytics", opener=opener, sleep=lambda s: None)
         finally:
             mart.rebuild, runner.LIVE_EVERY = orig, old_every
         self.assertEqual(r["status"], "ok", r["summary"])
-        self.assertGreater(len(calls), 1)                                # были пересчёты по ходу сбора
-        self.assertTrue(any(c and c < "2026-06-01" for c in calls[1:]))  # в том числе за догружаемый год
+        self.assertGreater(len(calls), 1)                          # были пересчёты по ходу сбора и в конце
+        self.assertTrue(calls[0] and calls[0] < "2026-06-01")      # по ходу — за весь догружаемый год
         self.assertGreater(db.rows("SELECT COUNT(*) n FROM mart_daily_sku")[0]["n"], 0)
