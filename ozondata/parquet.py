@@ -1,6 +1,6 @@
 """Запись Parquet без сторонних библиотек.
 
-pyarrow и fastparquet на сервере (Pentium E2180, нет SSE4) падают с «Illegal instruction»,
+pyarrow и fastparquet на прежнем сервере (Pentium E2180, нет SSE4) падали с «Illegal instruction»,
 поэтому пишем формат сами: плоская схема, колонки INT64 / DOUBLE / строки UTF-8, все OPTIONAL,
 кодировка PLAIN, сжатие GZIP. Файл читают pandas, pyarrow, DuckDB, Power BI, Spark.
 """

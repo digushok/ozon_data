@@ -574,6 +574,10 @@ def connect(path=None):
         c.execute("PRAGMA journal_mode=WAL")
         c.execute("PRAGMA synchronous=NORMAL")
         c.execute("PRAGMA foreign_keys=OFF")
+        # память: кэш страниц на соединение и чтение файла базы через mmap (общий кэш ОС для всех потоков)
+        c.execute("PRAGMA cache_size=%d" % -(config.DB_CACHE_MB * 1024))
+        c.execute("PRAGMA mmap_size=%d" % (config.DB_MMAP_MB * 1024 * 1024))
+        c.execute("PRAGMA temp_store=MEMORY")
         conns[path] = c
         with _init_lock:
             if path not in _initialized:

@@ -1,7 +1,8 @@
 # Памятка для разработки
 
-- Сбор статистики Ozon FBO по нескольким магазинам. Сервер — OMV на Pentium E2180 (без SSE4):
-  **никаких numpy/pandas/pyarrow/openpyxl в коде программы**, только стандартная библиотека
+- Сбор статистики Ozon FBO по нескольким магазинам. Сервер — OMV на Xeon E3-1225, 8 ГБ (раньше Pentium E2180 без SSE4):
+  **никаких numpy/pandas/pyarrow/openpyxl в коде программы** (с новым процессором уже не обязательно, но образ
+  лёгкий и всё работает — без нужды не добавлять), только стандартная библиотека
   (+ необязательный truststore). Parquet и XLSX — свои писатели (`ozondata/parquet.py`, `ozondata/xlsx.py`).
 - Интерфейс в стиле программ «Поставки»/rFBS: `static/` (одна страница без библиотек), сервер —
   `ozondata/server.py` (ThreadingHTTPServer), расписание — `ozondata/scheduler.py` (без cron).

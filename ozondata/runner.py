@@ -15,6 +15,7 @@ from .http import ApiError
 
 log = logging.getLogger("ozondata.runner")
 
+LIVE_EVERY = 300   # с: пока идёт сбор, витрина (графики) пересчитывается за уже загруженное
 _run_lock = threading.Lock()     # одновременно идёт один запуск: так проще соблюдать лимиты Озона
 CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
 _cur_lock = threading.Lock()
@@ -74,6 +75,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
              [c.name for c in chosen])
     report = {s["code"]: [] for s in targets}
     mart_from = {}
+    ctxs = {}
 
     def one_shop(shop):
         caps = shop.get("caps") or {}
@@ -81,6 +83,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
         perf = PerformanceClient(shop, run_id, opener=opener, sleep=sleep)
         ctx = Ctx(shop, shop["code"], run_id, seller, perf, slot, config.iso(config.now_utc()),
                   now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
+        ctxs[shop["code"]] = ctx
         for c in chosen:
             with _cur_lock:
                 CURRENT["active"][shop["code"]] = c.name
@@ -113,16 +116,40 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
         # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
         mart_from[shop["code"]] = ctx.extra.get("mart_from") or extra.get("date_from")
 
+    # пока идёт долгий сбор (догрузка года), графики заполняются по ходу: раз в LIVE_EVERY с
+    # витрина пересчитывается за уже загруженные дни; в конце — как обычно, полностью
+    stop = threading.Event()
+
+    def live():
+        from . import mart
+        while not stop.wait(LIVE_EVERY):
+            for code, ctx in list(ctxs.items()):
+                if stop.is_set():
+                    return
+                try:
+                    t0 = time.monotonic()
+                    mart.rebuild(code, ctx.extra.get("mart_from") or extra.get("date_from"))
+                    log.info("%s: витрина пересчитана по ходу сбора (%.0f с)", code, time.monotonic() - t0)
+                except Exception:
+                    log.warning("%s: витрина по ходу сбора не пересчиталась:\n%s", code, traceback.format_exc())
+    live_t = threading.Thread(target=live, daemon=True, name="mart-live")
+    live_t.start()
+
     # магазины собираются параллельно: у каждого свои ключи и свои лимиты Озона
     CURRENT["active"] = {}
-    if len(targets) == 1:
-        one_shop(targets[0])
-    else:
-        threads = [threading.Thread(target=_guard, args=(one_shop, s), name="collect-" + s["code"]) for s in targets]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+    try:
+        if len(targets) == 1:
+            one_shop(targets[0])
+        else:
+            threads = [threading.Thread(target=_guard, args=(one_shop, s), name="collect-" + s["code"])
+                       for s in targets]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+    finally:
+        stop.set()
+        live_t.join()
     report = [r for s in targets for r in report[s["code"]]]
     from . import mart
     for shop in targets:

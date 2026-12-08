@@ -38,6 +38,9 @@ RAW_DIR = os.path.join(DATA_DIR, "raw")
 LOG_DIR = os.path.join(DATA_DIR, "logs")
 EXPORT_DIR = os.path.join(DATA_DIR, "exports")
 SHOPS_PATH = os.path.join(DATA_DIR, "shops.json")
+# память для базы: кэш на соединение и окно mmap (по умолчанию — под сервер с 8 ГБ; на слабом можно уменьшить)
+DB_CACHE_MB = int(os.environ.get("OZON_DB_CACHE_MB") or 128)
+DB_MMAP_MB = int(os.environ.get("OZON_DB_MMAP_MB") or 1024)
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 SERVER_MODE = os.environ.get("OZON_DATA_SERVER") == "1"
 

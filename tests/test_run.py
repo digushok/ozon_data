@@ -89,3 +89,22 @@ class SchedulerTest(DataTest):
         st = {r["slot"]: r["status"] for r in db.rows("SELECT * FROM snapshot_slots WHERE kind='prices'")}
         self.assertEqual(st["2026-12-04T03:00"], "missed")
         self.assertEqual(st["2026-12-04T09:00"], "ok")
+
+
+class LiveMartTest(DataTest):
+    """Пока идёт сбор, витрина пересчитывается по ходу — за уже загруженное; в конце — полностью."""
+
+    def test_live_rebuild(self):
+        from ozondata import mart
+        self.add_shops(1)
+        calls, orig, old_every = [], mart.rebuild, runner.LIVE_EVERY
+        mart.rebuild = lambda code, date_from=None, date_to=None: (calls.append(date_from), orig(code, date_from, date_to))[1]
+        runner.LIVE_EVERY = 0.2
+        try:
+            r = runner.run("M1", "products,orders,analytics", opener=MockOzon(), sleep=lambda s: None)
+        finally:
+            mart.rebuild, runner.LIVE_EVERY = orig, old_every
+        self.assertEqual(r["status"], "ok", r["summary"])
+        self.assertGreater(len(calls), 1)                                # были пересчёты по ходу сбора
+        self.assertTrue(any(c and c < "2026-06-01" for c in calls[1:]))  # в том числе за догружаемый год
+        self.assertGreater(db.rows("SELECT COUNT(*) n FROM mart_daily_sku")[0]["n"], 0)
