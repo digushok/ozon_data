@@ -2,11 +2,20 @@
 
 Не чаще 1 запроса в минуту (ограничитель в клиенте), до 1000 строк за запрос.
 Без Premium Plus/Pro доступны только «заказано на сумму» и «заказано, шт» за последние 3 месяца.
+Первый раз (и один раз после обновления) догружается год — или 3 месяца без подписки, — чтобы «ДРР общий»
+считался по всей догруженной рекламе. Озон отдаёт 1000 строк в минуту, поэтому это может идти долго.
 """
+import logging
 from datetime import date, timedelta
 
 from .. import db
+from ..http import ApiError
 from . import register
+from .ads import deep_done, mark_deep
+
+log = logging.getLogger("ozondata.analytics")
+DEEP_DAYS = 364
+BASIC_DAYS = 89
 
 BASIC = ["revenue", "ordered_units"]
 PREMIUM = BASIC + ["hits_view_search", "hits_view_pdp", "hits_view", "hits_tocart_search", "hits_tocart_pdp",
@@ -39,13 +48,36 @@ def run(ctx):
     caps = ctx.shop.get("caps") or {}
     metrics = PREMIUM if (caps.get("analytics_full") or caps.get("premium_plus") or caps.get("premium_pro")) else BASIC
     today = date.fromisoformat(ctx.date_msk)
-    d_from = ctx.extra.get("date_from") or (today - timedelta(days=int(ctx.settings["history_days"]))).isoformat()
-    if metrics is BASIC:   # без подписки — не глубже 3 месяцев
-        d_from = max(d_from, (today - timedelta(days=89)).isoformat())
+    floor = (today - timedelta(days=BASIC_DAYS)).isoformat() if metrics is BASIC else None   # без подписки
+    deep = not ctx.extra.get("date_from") and not deep_done(ctx.code, "analytics")
+    if ctx.extra.get("date_from"):
+        d_from = ctx.extra["date_from"]
+    elif deep:
+        d_from = (today - timedelta(days=DEEP_DAYS)).isoformat()
+    else:
+        d_from = (today - timedelta(days=int(ctx.settings["history_days"]))).isoformat()
+    if floor:
+        d_from = max(d_from, floor)
+    try:
+        n = _load(ctx, metrics, d_from, today.isoformat())
+    except ApiError as e:
+        # год Озон не отдал (например, подписка закончилась) — берём 3 месяца, как без подписки
+        if not deep or e.no_access or d_from >= (today - timedelta(days=BASIC_DAYS)).isoformat():
+            raise
+        log.warning("%s: аналитика за год не отдалась (%s) — беру 3 месяца", ctx.code, e)
+        d_from = (today - timedelta(days=BASIC_DAYS)).isoformat()
+        n = _load(ctx, metrics, d_from, today.isoformat())
+    if deep:
+        mark_deep(ctx.code, "analytics", d_from)
+        ctx.extra["mart_from"] = min(d_from, ctx.extra.get("mart_from") or d_from)
+    return n
+
+
+def _load(ctx, metrics, d_from, d_to):
     n, offset = 0, 0
     while True:
         r = ctx.seller.post("/v1/analytics/data", {
-            "date_from": d_from, "date_to": today.isoformat(), "dimension": ["sku", "day"],
+            "date_from": d_from, "date_to": d_to, "dimension": ["sku", "day"],
             "metrics": metrics, "limit": PAGE, "offset": offset,
             "sort": [{"key": "revenue", "order": "DESC"}]})
         data = (r.get("result") or {}).get("data") or []
@@ -53,4 +85,6 @@ def run(ctx):
         if len(data) < PAGE:
             break
         offset += PAGE
+        if offset % 10000 == 0:
+            log.info("%s: аналитика продаж — загружено %d строк", ctx.code, offset)
     return n

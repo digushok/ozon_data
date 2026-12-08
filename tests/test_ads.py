@@ -121,3 +121,27 @@ class AdsDeepLoadTest(DataTest):
         mock.calls.clear()
         runner.run("M1", "ads", opener=mock, sleep=NOSLEEP)
         self.assertEqual(mock.calls.count("/api/client/statistics/daily/json"), 1)
+
+
+class AnalyticsDeepLoadTest(DataTest):
+    """«Заказано на сумму» для «ДРР общего»: первый раз — год (без подписки — 3 месяца), дальше — обычный период."""
+
+    def _first(self):
+        return db.rows("SELECT MIN(date_msk) d FROM hist_analytics_sku_day")[0]["d"]
+
+    def test_year_with_premium_then_normal(self):
+        self.add_shops(1)
+        shops.set_caps("M1", {"seller": True, "premium_pro": True, "analytics_full": True})
+        today = config.now_msk().date()
+        runner.run("M1", "analytics", opener=MockOzon(premium_pro=True), sleep=NOSLEEP)
+        self.assertEqual(self._first(), (today - timedelta(days=364)).isoformat())
+        self.assertTrue(ads.deep_done("M1", "analytics"))
+        mock = MockOzon(premium_pro=True)
+        runner.run("M1", "analytics", opener=mock, sleep=NOSLEEP)
+        self.assertEqual(mock.calls.count("/v1/analytics/data"), 1)
+
+    def test_basic_three_months(self):
+        self.add_shops(1)
+        shops.set_caps("M1", {"seller": True})
+        runner.run("M1", "analytics", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertEqual(self._first(), (config.now_msk().date() - timedelta(days=89)).isoformat())
