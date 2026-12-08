@@ -76,6 +76,14 @@ TABLES = [
         ("source", "TEXT", "auto — предложено программой, manual — задано вручную (программа не меняет)"),
         COLLECTED,
     ]),
+    T("dim_category", "Категории и типы товаров Озона", "dim", "/v1/description-category/tree",
+      ["description_category_id", "type_id"], [
+        ("description_category_id", "INTEGER", "ID категории (как в dim_product)"),
+        ("category_name", "TEXT", "Название категории"),
+        ("type_id", "INTEGER", "ID типа товара (как в dim_product)"),
+        ("type_name", "TEXT", "Тип товара — например «Карта памяти»; по нему автогруппы не смешивают разные товары"),
+        COLLECTED,
+    ], note="Загружается, когда у товаров появляется тип, которого ещё нет в справочнике."),
     # ---------------- справочники ----------------
     T("dim_product", "Товары", "dim", "/v3/product/list + /v3/product/info/list", ["shop", "product_id"], [
         SHOP,

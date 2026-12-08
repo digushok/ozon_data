@@ -1,7 +1,13 @@
-"""Товары и SKU: /v3/product/list → /v3/product/info/list. Раз в день."""
+"""Товары и SKU: /v3/product/list → /v3/product/info/list. Раз в день.
+Справочник категорий (/v1/description-category/tree) — когда у товаров появился незнакомый тип."""
+import logging
+
 from .. import db
+from ..http import ApiError
 from . import register
 from .util import chunks, flag, intv, num
+
+log = logging.getLogger("ozondata.products")
 
 
 def list_product_ids(client):
@@ -57,8 +63,33 @@ def parse_product_info(shop, items):
     return products, skus
 
 
+def flatten_tree(nodes, parent=None, out=None):
+    """Дерево /v1/description-category/tree → строки dim_category (тип товара + его категория)."""
+    out = [] if out is None else out
+    for n in nodes or []:
+        if n.get("type_id"):
+            if parent:
+                out.append({"description_category_id": parent[0], "category_name": parent[1],
+                            "type_id": intv(n["type_id"]), "type_name": n.get("type_name")})
+            continue
+        cat = (intv(n.get("description_category_id")), n.get("category_name"))
+        flatten_tree(n.get("children"), cat if cat[0] else parent, out)
+    return out
+
+
+def load_categories(client, shop):
+    """Справочник категорий — только если у товаров есть тип, которого в нём нет (дерево большое)."""
+    missing = db.rows("""SELECT 1 FROM dim_product p WHERE p.shop=? AND p.type_id IS NOT NULL AND NOT EXISTS (
+                           SELECT 1 FROM dim_category c WHERE c.description_category_id=p.description_category_id
+                           AND c.type_id=p.type_id) LIMIT 1""", (shop,))
+    if not missing:
+        return 0
+    r = client.post("/v1/description-category/tree", {"language": "DEFAULT"})
+    return db.upsert("dim_category", flatten_tree(r.get("result") or []))
+
+
 @register(name="products", title="Товары и SKU", group="products", kind="snapshot", schedule="daily",
-          order=10, tables=["dim_product", "dim_sku", "sku_groups"])
+          order=10, tables=["dim_product", "dim_sku", "sku_groups", "dim_category"])
 def run(ctx):
     ids = [intv(x.get("product_id")) for x in list_product_ids(ctx.seller)]
     ids = [i for i in ids if i]
@@ -68,6 +99,10 @@ def run(ctx):
         products, skus = parse_product_info(ctx.code, r.get("items") or [])
         n += db.upsert("dim_product", products)
         db.upsert("dim_sku", skus)
+    try:
+        load_categories(ctx.seller, ctx.code)
+    except ApiError as e:     # без названий категорий группы всё равно не смешают типы (по ID)
+        log.warning("%s: справочник категорий: %s", ctx.code, e)
     from .. import groups
     groups.refresh_auto(ctx.code)
     return n

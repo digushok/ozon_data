@@ -36,6 +36,7 @@ def _seller_probes(ctx):
         ("Товары", "/v3/product/list", "POST", {"filter": {"visibility": "ALL"}, "last_id": "", "limit": 1}, None),
         ("Товары", "/v3/product/info/list", "POST", {"sku": skus}, None),
         ("Товары", "/v1/product/rating-by-sku", "POST", {"skus": skus}, None),
+        ("Товары", "/v1/description-category/tree", "POST", {"language": "DEFAULT"}, None),
         ("Цены", "/v5/product/info/prices", "POST", {"cursor": "", "filter": {"visibility": "ALL"}, "limit": 1}, None),
         ("Цены", "/v1/product/prices/details", "POST", {"skus": skus}, "premium_pro"),
         ("Акции", "/v1/actions", "GET", None, None),

@@ -276,16 +276,23 @@ function renderGroups() {
   // группы
   const by = new Map();
   for (const g of items) {
-    if (!by.has(g.group_key)) by.set(g.group_key, { key: g.group_key, n: 0, manual: 0, hits: 0 });
+    if (!by.has(g.group_key)) by.set(g.group_key, { key: g.group_key, n: 0, manual: 0, hits: 0, first: "" });
     const x = by.get(g.group_key); x.n++; if (g.source === "manual") x.manual++; if (q && hit(g)) x.hits++;
+    if (g.created_date && (!x.first || g.created_date < x.first)) x.first = g.created_date;
   }
-  let groups = [...by.values()];
+  // сверху — группы, заданные вручную (по названию), под ними автоматические — по дате создания карточек
+  let groups = [...by.values()].sort((a, b) => (!!b.manual - !!a.manual) ||
+    (a.manual ? a.key.localeCompare(b.key, "ru") : (a.first || "9").localeCompare(b.first || "9") || a.key.localeCompare(b.key, "ru")));
   if (q) groups = groups.filter((x) => x.hits || x.key.toLowerCase().includes(q));
   if (GR.cur && !by.has(GR.cur)) GR.cur = "";
   const gRow = (key, title, n, extra) => `<div class="gb-g${GR.cur === key ? " on" : ""}" data-g="${esc(key)}"><span class="t">${esc(title)}</span>${extra || ""}<span class="n">${n}</span></div>`;
   $("#grpList").innerHTML = gRow("", "Все товары", items.length) +
-    (groups.length ? groups.map((x) => gRow(x.key, x.key, q && x.hits ? x.hits + " из " + x.n : x.n,
-      x.manual ? `<span class="m" title="${x.manual} тов. задано вручную">вручную</span>` : "")).join("") : `<div class="muted small pad">Групп не найдено</div>`);
+    (groups.length ? groups.map((x, i) => {
+      const head = groups.some((y) => y.manual) && (i === 0 || !x.manual !== !groups[i - 1].manual)
+        ? `<div class="gb-h">${x.manual ? "Заданы вручную" : "Автоматические"}</div>` : "";
+      return head + gRow(x.key, x.key, q && x.hits ? x.hits + " из " + x.n : x.n,
+        x.manual ? `<span class="m" title="${x.manual} тов. задано вручную">вручную</span>` : "");
+    }).join("") : `<div class="muted small pad">Групп не найдено</div>`);
   // товары
   let list = items.filter((g) => !GR.cur || g.group_key === GR.cur);
   if (q) list = list.filter(hit);
@@ -401,6 +408,9 @@ $("#grpRename").addEventListener("click", async () => {
 });
 
 $("#grpMode").addEventListener("change", async (e) => {
+  if (!confirm("Все автоматические группы будут определены заново по новому правилу. Ручные группы не изменятся. Продолжить?")) {
+    e.target.value = GR.data.mode; return;
+  }
   try { await api("/api/groups/mode", { mode: e.target.value }); toast("Автогруппы пересчитаны"); loadGroups(); }
   catch (err) { toast(err.message, true); }
 });

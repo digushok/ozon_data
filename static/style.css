@@ -221,6 +221,7 @@ main { padding-bottom: 60px; }
 .grid tr.clickable { cursor: pointer; }
 .grid input.grp { width: 100%; min-width: 220px; }
 .src-manual { color: var(--accent); font-weight: 600; }
+.gb-h { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 10px 10px 4px; }
 
 @media (max-width: 700px) {
   .tabs { overflow-x: auto; max-width: 100%; }

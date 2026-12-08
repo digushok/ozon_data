@@ -22,6 +22,7 @@ PRODUCTS = [
 
 
 # две партии: первые карточки созданы 1 ноября, вторая партия — 20 ноября (22:30 UTC = 21 ноября по Москве)
+TYPES = {9001: 91565, 9002: 91565, 9003: 970000002, 9004: 970000001}   # карта, карта, флешка, повербанк
 CREATED = {101: "2026-11-01T10:00:00Z", 102: "2026-11-20T22:30:00Z", 103: "2026-11-01T12:00:00Z",
            104: "2026-11-20T22:40:00Z"}
 
@@ -107,7 +108,8 @@ class MockOzon:
         for p, s, o, n in PRODUCTS:
             if (ids and p in ids) or (skus and s in skus) or (not ids and not skus):
                 out.append({"id": p, "sku": s, "offer_id": o, "name": n, "barcodes": ["460%07d" % p],
-                            "description_category_id": 17028922, "type_id": 91565, "created_at": CREATED[p],
+                            "description_category_id": 17028922, "type_id": TYPES[s],
+                            "created_at": CREATED[p],
                             "updated_at": "2026-12-01T10:00:00Z", "is_archived": False, "is_autoarchived": False,
                             "statuses": {"status_name": "Продается", "moderate_status": "approved"},
                             "visibility_details": {"has_price": True, "has_stock": True},
@@ -169,6 +171,18 @@ class MockOzon:
         if d > 31:
             return _err(r, 400, "max interval between dates 'from' and 'to' is no more than 31 days")
         return {"reports": []}
+
+    def _v1_description_category_tree(self, b, q, r):
+        return {"result": [{"description_category_id": 1000, "category_name": "Электроника", "disabled": True,
+                            "children": [
+                                {"description_category_id": 17028922, "category_name": "Карты памяти и флешки",
+                                 "disabled": False, "children": [
+                                     {"type_id": 91565, "type_name": "Карта памяти", "disabled": False, "children": []}]},
+                                {"description_category_id": 17028922, "category_name": "Карты памяти и флешки",
+                                 "disabled": False, "children": [
+                                     {"type_id": 970000002, "type_name": "Флеш-накопитель", "children": []}]},
+                                {"description_category_id": 17028922, "category_name": "Карты памяти и флешки",
+                                 "children": [{"type_id": 970000001, "type_name": "Внешний аккумулятор"}]}]}]}
 
     def _v1_product_rating_by_sku(self, b, q, r):
         return {"products": [{"sku": int(s), "rating": 87.5} for s in b.get("skus") or []]}
