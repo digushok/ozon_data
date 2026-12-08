@@ -205,3 +205,24 @@ class ReturnsTest(DataTest):
         runner.run("M1", "orders", opener=mock, sleep=NOSLEEP)
         self.assertLessEqual(mock.calls.count("/v1/returns/list"), 2)   # 31 день: 30 + 1
         self.assertEqual(returns.parse("M1", [{"id": 0}]), [])
+
+
+class MartUpgradeTest(DataTest):
+    """Новая версия с новыми показателями витрины — при запуске витрина пересчитывается за всё собранное."""
+
+    def test_rebuild_on_new_columns(self):
+        import os
+        from ozondata import server
+        self.add_shops(1, perf=True)
+        shops.set_caps("M1", {"seller": True, "ads": True, "ads_cpc": True, "ads_cpo": True})
+        runner.run("M1", "all", opener=MockOzon(), sleep=NOSLEEP)
+        n = lambda: db.rows("SELECT COUNT(*) n FROM mart_daily_sku WHERE drr_net IS NOT NULL")[0]["n"]
+        full = n()
+        self.assertGreater(full, 0)
+        db.connect().execute("UPDATE mart_daily_sku SET drr_net=NULL, orders_net_sum=NULL")   # как до обновления
+        server._rebuild_if_new_metrics()
+        self.assertEqual(n(), full)
+        self.assertTrue(os.path.exists(os.path.join(config.DATA_DIR, "mart_columns.txt")))
+        db.connect().execute("UPDATE mart_daily_sku SET drr_net=NULL")
+        server._rebuild_if_new_metrics()                    # подпись та же — второй раз не пересчитывает
+        self.assertEqual(n(), 0)

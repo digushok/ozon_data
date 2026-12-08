@@ -249,12 +249,44 @@ def api_settings(b):
     return {"settings": s}
 
 
+def _mart_signature():
+    t = next(t for t in db.TABLES if t["name"] == "mart_daily_sku")
+    return ",".join(sorted(c[0] for c in t["columns"]))
+
+
+def _rebuild_if_new_metrics():
+    """В новой версии в витрине появились показатели — пересчитать её за всё собранное, иначе новые колонки
+    заполнятся только за последние дни при следующем сборе (а в «Аналитике» — «Нет данных»)."""
+    path = os.path.join(config.DATA_DIR, "mart_columns.txt")
+    sig = _mart_signature()
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read().strip() == sig:
+                return
+    except OSError:
+        pass
+    log.info("В витрине новые показатели — пересчитываю её за всё собранное")
+    _rebuild_all_marts()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(sig)
+    log.info("Витрина пересчитана")
+
+
+def _guarded_rebuild():
+    try:
+        _rebuild_if_new_metrics()
+    except Exception:
+        log.exception("Пересчёт витрины после обновления не удался")
+
+
 def _rebuild_all_marts():
-    """Схемы поменялись — заказы в витрине пересчитываются за всё, что собрано."""
+    """Схемы поменялись или в витрине новые показатели — пересчитать за всё, что собрано."""
     from . import mart
     for s in shops.all_shops():
         try:
-            first = db.rows("SELECT MIN(date_msk) d FROM hist_posting_item WHERE shop=?", (s["code"],))
+            first = db.rows("""SELECT MIN(d) d FROM (SELECT MIN(date_msk) d FROM hist_posting_item WHERE shop=?
+                               UNION ALL SELECT MIN(date_msk) FROM mart_daily_sku WHERE shop=?)""",
+                            (s["code"], s["code"]))
             mart.rebuild(s["code"], (first and first[0]["d"]) or None)
         except Exception:
             log.exception("Витрина %s не пересчиталась", s["code"])
@@ -399,6 +431,7 @@ def main():
     if stale:   # сбор шёл, когда программу остановили без предупреждения
         db.connect().execute("""UPDATE runs SET status='interrupted', summary=COALESCE(summary,
                                 'Прерван: программа была остановлена') WHERE status='running'""")
+    threading.Thread(target=_guarded_rebuild, daemon=True, name="mart-upgrade").start()
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()
     log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s (запуск %.1f с)", version.VERSION,
