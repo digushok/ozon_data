@@ -63,11 +63,25 @@ function showTab(name) {
   if (name === "overview") loadYesterday();
   $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
   localStorage.setItem("tab", name);
-  if (name === "analytics") loadAnalytics();
-  if (name === "data") loadData();
-  if (name === "groups") loadGroups();
-  if (name === "journal") loadJournal();
-  if (name === "settings") loadProbe();
+  loadTab(name);
+}
+
+// Загрузка вкладки. Если сервер ещё запускается или был занят и вкладка не загрузилась, она
+// перезагружается сама при следующем опросе (раньше оставалась пустой, пока не переключишь вкладку).
+const LOADERS = { analytics: () => loadAnalytics(), data: () => loadData(), groups: () => loadGroups(),
+                  journal: () => loadJournal(), settings: () => loadProbe() };
+const TAB = { name: null, failed: false, busy: false };
+async function loadTab(name) {
+  TAB.name = name; TAB.failed = false;
+  const fn = LOADERS[name];
+  if (!fn) return;
+  if (!S) { TAB.failed = true; return; }       // состояния сервера ещё нет — загрузим, как только появится
+  TAB.busy = true;
+  try { await fn(); }
+  catch (e) {
+    if (TAB.name === name) TAB.failed = true;
+    console.warn("Вкладка", name, "не загрузилась:", e.message);
+  } finally { TAB.busy = false; }
 }
 
 // ---------------- состояние ----------------
@@ -530,10 +544,15 @@ function renderFoot() {
 async function tick() {
   await refresh();
   if ((localStorage.getItem("tab") || "overview") === "overview") loadSlots();
+  else if (TAB.failed && S && !TAB.busy) loadTab(TAB.name);
 }
 
 (async function init() {
-  await refresh();
+  // сервер может ещё запускаться (обновление, открытие базы): пробуем, пока не ответит
+  for (let i = 0; !S && i < 30; i++) {
+    await refresh();
+    if (!S) { $("#footBar").textContent = "Подключаюсь к серверу…"; await new Promise((r) => setTimeout(r, 2000)); }
+  }
   showTab(localStorage.getItem("tab") || "overview");
   loadSlots();
   setInterval(tick, 10000);
