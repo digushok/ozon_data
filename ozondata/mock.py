@@ -58,6 +58,7 @@ def _err(req, code, msg):
 class MockOzon:
     def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1):
         self.premium_pro = premium_pro
+        self.ads_max_age_days = None  # реклама: старше — 400 (сколько хранит Озон, неизвестно)
         self.returns_max_days = 45   # возвраты: предел периода тоже выдуман — проверяем, что сборщик дробит
         self.rating_max_days = 20   # как у Озона: на длинный период — «too wide range» (точный предел неизвестен)
         self.reviews = reviews
@@ -376,7 +377,15 @@ class MockOzon:
                 "expense": round(clicks * rnd.uniform(9, 16), 2), "orders": orders,
                 "sales": round(orders * rnd.uniform(820, 940), 2)}
 
+    def _too_old(self, d_from):
+        if self.ads_max_age_days is None:
+            return False
+        from . import config
+        return d_from[:10] < (config.now_msk().date() - timedelta(days=self.ads_max_age_days)).isoformat()
+
     def _api_client_statistics_daily_json(self, b, q, r):
+        if self._too_old(q["dateFrom"][0]):
+            return _err(r, 400, "dateFrom is too old")
         rows = []
         for d in _days(q["dateFrom"][0], q["dateTo"][0]):
             exp = sum(self._cpc(s, d)["expense"] for _, s, _, _ in PRODUCTS)
@@ -409,12 +418,18 @@ class MockOzon:
         return {"UUID": u}
 
     def _api_client_statistics_json(self, b, q, r):
+        if self._too_old(b["dateFrom"]):
+            return _err(r, 400, "dateFrom is too old")
         return self._new_report("cpc", b)
 
     def _api_client_statistic_orders_generate_json(self, b, q, r):
+        if self._too_old(b["from"]):
+            return _err(r, 400, "from is too old")
         return self._new_report("cpo_selected", {"from": b["from"], "to": b["to"]})
 
     def _api_client_statistics_all_sku_promo_orders_generate_json(self, b, q, r):
+        if self._too_old(q["timeBounds.from"][0]):
+            return _err(r, 400, "from is too old")
         return self._new_report("cpo_all", {"from": q["timeBounds.from"][0], "to": q["timeBounds.to"][0]})
 
     def _report_state(self, u):
@@ -445,8 +460,8 @@ class MockOzon:
         for d in _days(p["from"][:10], p["to"][:10]):
             for _, sku, offer, name in PRODUCTS[:2] if kind == "cpo_selected" else PRODUCTS[2:]:
                 rnd = random.Random("o%s%s%s" % (kind, sku, d))
-                for _ in range(rnd.randint(0, 2)):
-                    n += 1
+                for k in range(rnd.randint(0, 2)):
+                    n = int("%s%d%d" % (d.replace("-", "")[2:], sku % 1000, k))   # не зависит от периода отчёта
                     price = round(rnd.uniform(820, 940), 2)
                     lines.append(";".join(str(x) for x in [
                         "%s.%s.%s" % (d[8:], d[5:7], d[:4]), "%s%04d" % (kind[-3:], n), "0%07d-0001-%d" % (sku, n),

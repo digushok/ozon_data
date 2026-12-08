@@ -1,5 +1,7 @@
 from tests.base import DataTest
-from ozondata import db, mart, perfreport, runner, shops
+from datetime import timedelta
+
+from ozondata import config, db, mart, perfreport, runner, shops
 from ozondata.collectors import ads
 from ozondata.mock import MockOzon
 
@@ -95,3 +97,27 @@ class AdsRunTest(DataTest):
         r = runner.run("M1", "ads", opener=MockOzon(), sleep=NOSLEEP)
         self.assertTrue(all(x["status"] == "skipped" for x in r["items"]))
         self.assertEqual(r["status"], "ok")
+
+
+class AdsDeepLoadTest(DataTest):
+    """Первый сбор рекламы — год назад, от свежих дат к старым; где Озон перестал отдавать — там и стоп."""
+
+    def test_deep_load_once(self):
+        from ozondata.collectors import ads
+        self.add_shops(1, perf=True)
+        shops.set_caps("M1", {"seller": True, "ads": True, "ads_cpc": True, "ads_cpo": True})
+        mock = MockOzon()
+        mock.ads_max_age_days = 150
+        r = runner.run("M1", "ads", opener=mock, sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        first = db.rows("SELECT MIN(date_msk) d FROM hist_ad_campaign_day")[0]["d"]
+        today = config.now_msk().date()
+        self.assertLess(first, (today - timedelta(days=60)).isoformat())          # больше обычных 14 дней
+        self.assertGreaterEqual(first, (today - timedelta(days=150 + 62)).isoformat())
+        for name in ("ads_campaigns", "ads_cpc_sku", "ads_cpo"):
+            self.assertTrue(ads.deep_done("M1", name), name)
+        self.assertGreater(db.rows("SELECT COUNT(DISTINCT date_msk) n FROM hist_ad_sku_day")[0]["n"], 60)
+        # второй сбор — только обычный период: одно окно
+        mock.calls.clear()
+        runner.run("M1", "ads", opener=mock, sleep=NOSLEEP)
+        self.assertEqual(mock.calls.count("/api/client/statistics/daily/json"), 1)

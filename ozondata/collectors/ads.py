@@ -1,6 +1,9 @@
 """Реклама (Performance API): кампании, расход по дням, «оплата за клик» по товарам, «оплата за заказ» по заказам.
 
 Каждый день перекачиваются последние history_days дней (данные за последние дни Озон досчитывает).
+Первый раз каждый блок рекламы один раз догружает год (DEEP_DAYS) — чтобы ДРР считался по всей истории заказов.
+Сколько истории хранит Performance API, Озон не пишет: догрузка идёт от свежих дат к старым, и если Озон
+отказывает за старый период, на этом останавливается (без ошибки) и больше не повторяется.
 Асинхронные отчёты: не больше одного одновременно на аккаунт, до 10 кампаний и 62 дней в отчёте.
 """
 import logging
@@ -15,12 +18,53 @@ log = logging.getLogger("ozondata.ads")
 
 REPORT_DAYS = 62
 REPORT_CAMPAIGNS = 10
+DEEP_DAYS = 364
 
 
-def period(ctx):
+def _deep_path():
+    import os
+    return os.path.join(config.DATA_DIR, "ads_deep_load.json")
+
+
+def deep_done(shop, name):
+    return bool(config.read_json(_deep_path(), {}).get("%s:%s" % (shop, name)))
+
+
+def mark_deep(shop, name, note):
+    d = config.read_json(_deep_path(), {})
+    d["%s:%s" % (shop, name)] = note
+    config.write_json(_deep_path(), d)
+
+
+def period(ctx, name=None):
+    """→ (с, по, обычное начало, догрузка года?)."""
     today = date.fromisoformat(ctx.date_msk)
-    d_from = ctx.extra.get("date_from") or (today - timedelta(days=int(ctx.settings["history_days"]))).isoformat()
-    return d_from, today.isoformat()
+    normal = (today - timedelta(days=int(ctx.settings["history_days"]))).isoformat()
+    if ctx.extra.get("date_from"):
+        return ctx.extra["date_from"], today.isoformat(), normal, False
+    if name and not deep_done(ctx.code, name):
+        d_from = (today - timedelta(days=DEEP_DAYS)).isoformat()
+        ctx.extra["mart_from"] = min(d_from, ctx.extra.get("mart_from") or d_from)
+        return d_from, today.isoformat(), normal, True
+    return normal, today.isoformat(), normal, False
+
+
+def each_window(ctx, name, fn, days=REPORT_DAYS):
+    """fn(a, b) по окнам от свежих дат к старым. Окно целиком старше обычного периода, которое Озон не отдал, —
+    конец истории: дальше не идём. Окно с днями обычного периода — ошибка как обычно."""
+    d_from, d_to, normal, deep = period(ctx, name)
+    stopped = None
+    for a, b in reversed(list(windows(d_from, d_to, days))):
+        try:
+            fn(a, b)
+        except ApiError as e:
+            if b >= normal or e.no_access:
+                raise
+            stopped = a
+            log.warning("%s %s: Озон не отдал рекламу за %s…%s (%s) — раньше не догружаю", ctx.code, name, a, b, e)
+            break
+    if deep:
+        mark_deep(ctx.code, name, "до %s" % stopped if stopped else d_from)
 
 
 def windows(d_from, d_to, days=REPORT_DAYS):
@@ -109,16 +153,18 @@ def parse_campaign_days(shop, pairs, fields):
 def run_campaigns(ctx):
     lst = campaigns(ctx)
     n = db.upsert("ad_campaigns", parse_campaigns(ctx.code, ctx.date_msk, lst))
-    d_from, d_to = period(ctx)
-    for a, b in windows(d_from, d_to):
+    cnt = [n]
+
+    def one(a, b):
         r = ctx.perf.get("/api/client/statistics/daily/json", {"dateFrom": a, "dateTo": b})
-        n += db.upsert("hist_ad_campaign_day", parse_campaign_days(
+        cnt[0] += db.upsert("hist_ad_campaign_day", parse_campaign_days(
             ctx.code, perfreport.iter_rows(r),
             ["title", "views", "clicks", "expense", "avg_bid", "orders", "orders_money"]))
         r = ctx.perf.get("/api/client/statistics/expense/json", {"dateFrom": a, "dateTo": b})
-        n += db.upsert("hist_ad_campaign_day", parse_campaign_days(
+        cnt[0] += db.upsert("hist_ad_campaign_day", parse_campaign_days(
             ctx.code, perfreport.iter_rows(r), ["title", "expense_bonus", "expense_account"]))
-    return n
+    each_window(ctx, "ads_campaigns", one)
+    return cnt[0]
 
 
 # ---------------- оплата за клик: товары по дням ----------------
@@ -155,7 +201,7 @@ def _cpc_campaign_ids(ctx, d_from):
 @register(name="ads_cpc_sku", title="Реклама «оплата за клик» по товарам и дням", group="ads", kind="history",
           schedule="daily", needs="ads_cpc", api="performance", order=61, tables=["hist_ad_sku_day"])
 def run_cpc_sku(ctx):
-    d_from, d_to = period(ctx)
+    d_from = period(ctx, "ads_cpc_sku")[0]
     ids = _cpc_campaign_ids(ctx, d_from)
     if not ids:
         return 0
@@ -172,14 +218,18 @@ def run_cpc_sku(ctx):
         quick_err = e
         log.warning("%s: /statistics/products/sku: %s", ctx.code, e)
     # 2) асинхронный отчёт с группировкой по дням — за весь период
-    for a, b in windows(d_from, d_to):
+    cnt = [n]
+
+    def one(a, b):
         for part in chunks(ids, REPORT_CAMPAIGNS):
             r = ctx.perf.post("/api/client/statistics/json",
                               {"campaigns": part, "dateFrom": a, "dateTo": b, "groupBy": "DATE"})
             data = wait_report(ctx, r["UUID"])
             pairs = perfreport.decode(data)
-            n += db.upsert("hist_ad_sku_day", parse_sku_rows(
+            cnt[0] += db.upsert("hist_ad_sku_day", parse_sku_rows(
                 ctx.code, pairs, "report", campaign=part[0] if len(part) == 1 else None))
+    each_window(ctx, "ads_cpc_sku", one)
+    n = cnt[0]
     if quick_err and not n:
         raise quick_err
     return n
@@ -207,10 +257,12 @@ def parse_cpo(shop, pairs, report):
 @register(name="ads_cpo", title="Реклама «оплата за заказ» по заказам", group="ads", kind="history",
           schedule="daily", needs="ads_cpo", api="performance", order=62, tables=["hist_ad_cpo_order"])
 def run_cpo(ctx):
-    d_from, d_to = period(ctx)
-    n, errors, ok = 0, [], 0
-    for a, b in windows(d_from, d_to):
+    st = {"n": 0, "ok": 0}
+    errors = []
+
+    def one(a, b):
         t_from, t_to = a + "T00:00:00+03:00", b + "T23:59:59+03:00"
+        win_ok, win_err = 0, None
         for report, call in (
             ("selected", lambda: ctx.perf.post("/api/client/statistic/orders/generate/json",
                                                {"from": t_from, "to": t_to})),
@@ -220,11 +272,18 @@ def run_cpo(ctx):
             try:
                 r = call()
                 data = wait_report(ctx, r["UUID"])
-                n += db.upsert("hist_ad_cpo_order", parse_cpo(ctx.code, perfreport.decode(data), report))
-                ok += 1
+                st["n"] += db.upsert("hist_ad_cpo_order", parse_cpo(ctx.code, perfreport.decode(data), report))
+                st["ok"] += 1
+                win_ok += 1
             except ApiError as e:
                 errors.append("%s: %s" % (report, e))
+                win_err = e
                 log.warning("%s: оплата за заказ (%s): %s", ctx.code, report, e)
-    if errors and not ok:
-        raise ApiError(0, "; ".join(errors)[:900], "ads_cpo")
-    return n
+        if not win_ok and win_err is not None:
+            raise win_err           # за окно ничего не отдал — для старого окна это конец истории
+    try:
+        each_window(ctx, "ads_cpo", one)
+    except ApiError:
+        if not st["ok"]:
+            raise ApiError(0, "; ".join(errors)[:900], "ads_cpo")
+    return st["n"]
