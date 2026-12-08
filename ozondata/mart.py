@@ -14,6 +14,7 @@ from . import config, db
 # за период — в среднем за день.
 METRICS = [
     ("drr_total", "ДРР общий: реклама / все заказы, %", "pct", ("ratio", "ads_expense", "revenue")),
+    ("drr_net", "ДРР после отмен и возвратов (на дату заказа), %", "pct", ("ratio", "ads_expense", "orders_net_sum")),
     ("drr_ads", "ДРР по рекламным заказам, %", "pct", ("ratio", "ads_expense", "ads_sales")),
     ("ads_expense", "Расход на рекламу, ₽", "rub", "sum"),
     ("ads_expense_cpc", "Расход «оплата за клик», ₽", "rub", "sum"),
@@ -25,6 +26,8 @@ METRICS = [
     ("ads_clicks", "Клики в рекламе", "int", "sum"),
     ("orders_qty", "Заказы по выбранным схемам, шт (без отмен)", "int", "sum"),
     ("orders_sum", "Заказы по выбранным схемам, ₽ (без отмен)", "rub", "sum"),
+    ("orders_returned_sum", "Из них потом вернули, ₽ (на дату заказа)", "rub", "sum"),
+    ("orders_net_sum", "Заказы после отмен и возвратов, ₽ (на дату заказа)", "rub", "sum"),
     ("order_price_avg", "Средняя цена продавца в заказах, ₽", "rub", ("ratio", "orders_sum", "orders_qty", 1)),
     ("customer_order_price_avg", "Заплатил покупатель в заказах, ₽ за шт", "rub",
      ("ratio", "orders_customer_sum", "orders_customer_qty", 1)),
@@ -203,6 +206,24 @@ def rebuild(shop, date_from=None, date_to=None):
             "cancel_share": rd((r["canc_q"] or 0) / r["all_q"] * 100) if r["all_q"] else None,
         })
 
+    # ---- возвраты: вычитаются из заказов того дня, когда заказ сделан (не больше заказанного) ----
+    for r in db.rows("""SELECT i.sku, i.date_msk,
+               SUM(MIN(rt.q, i.quantity)) rq, SUM(MIN(rt.q, i.quantity) * i.price) rs
+           FROM hist_posting_item i
+           JOIN (SELECT posting_number, sku, SUM(quantity) q FROM hist_return WHERE shop=?
+                 GROUP BY posting_number, sku) rt ON rt.posting_number=i.posting_number AND rt.sku=i.sku
+           WHERE i.shop=? AND i.date_msk BETWEEN ? AND ? AND i.scheme IN (%s)
+                 AND COALESCE(i.status,'') NOT LIKE 'cancelled%%'
+           GROUP BY i.sku, i.date_msk""" % ph, [shop, shop, date_from, date_to] + list(schemes)):
+        x = rows[(r["sku"], r["date_msk"])]
+        x["orders_returned_qty"] = r["rq"] or 0
+        x["orders_returned_sum"] = round(r["rs"] or 0, 2)
+    for (sku, d), x in rows.items():
+        if x.get("orders_sum") is not None:
+            x.setdefault("orders_returned_qty", 0)
+            x.setdefault("orders_returned_sum", 0)
+            x["orders_net_sum"] = round(x["orders_sum"] - x["orders_returned_sum"], 2)
+
     # ---- остатки по кластерам (снимок дня) ----
     for r in db.rows("""SELECT sku, date_msk, SUM(available) a, SUM(COALESCE(transit,0)+COALESCE(requested,0)) t,
                                COUNT(DISTINCT CASE WHEN available>0 THEN cluster_id END) c, MAX(idc) idc
@@ -257,6 +278,8 @@ def rebuild(shop, date_from=None, date_to=None):
         vals["ads_expense"] = round(vals["ads_expense_cpc"] + vals["ads_expense_cpo"], 2)
         rev = r.get("revenue")
         vals["drr_total"] = round(vals["ads_expense"] / rev * 100, 2) if rev else None
+        net = r.get("orders_net_sum")
+        vals["drr_net"] = round(vals["ads_expense"] / net * 100, 2) if net and net > 0 else None
         vals["drr_ads"] = round(vals["ads_expense"] / vals["ads_sales"] * 100, 2) if vals["ads_sales"] else None
         vals["ads_share"] = round(vals["ads_sales"] / rev * 100, 2) if rev else None
         r.update(vals)

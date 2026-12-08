@@ -58,6 +58,7 @@ def _err(req, code, msg):
 class MockOzon:
     def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1):
         self.premium_pro = premium_pro
+        self.returns_max_days = 45   # возвраты: предел периода тоже выдуман — проверяем, что сборщик дробит
         self.rating_max_days = 20   # как у Озона: на длинный период — «too wide range» (точный предел неизвестен)
         self.reviews = reviews
         self.ads = ads
@@ -273,20 +274,20 @@ class MockOzon:
         off, lim = int(b.get("offset") or 0), int(b.get("limit") or 1000)
         return {"result": {"data": rows[off:off + lim], "totals": []}}
 
-    def _postings(self, b, items, extra=None):
+    def _postings(self, b, items, extra=None, base=0):
         out, n = [], 0
         for d in _days(b["filter"]["since"], b["filter"]["to"]):
             for sku, offer, name in items:
                 rnd = random.Random("p%s%s" % (sku, d))
-                for _ in range(rnd.randint(0, 2)):
-                    n += 1
+                for k in range(rnd.randint(0, 2)):
+                    n = int(d.replace("-", "")[2:]) * 10 + k + base    # номер не зависит от периода запроса
                     price = round(rnd.uniform(820, 940), 2)
                     old = round(price * 1.4, 2)
                     cancelled = rnd.random() < .1
                     pay = rnd.choice(["карта Ozon Банка", "картой онлайн", "карта Ozon Банка", "Система Быстрых Платежей",
                                       "автосписание с карты Ozon Банка при выдаче", "SberPay"])
-                    out.append(dict({"posting_number": "%d-%04d-1" % (sku, n), "order_number": "%d-%04d" % (sku, n),
-                                     "order_id": sku * 10000 + n,
+                    out.append(dict({"posting_number": "%d-%d-1" % (sku, n), "order_number": "%d-%d" % (sku, n),
+                                     "order_id": sku * 10 ** 8 + n,
                                      "created_at": d + "T09:00:00Z", "in_process_at": d + "T09:00:00Z",
                                      "status": "cancelled" if cancelled else "delivered",
                                      "cancellation": {"cancel_reason": "Покупатель передумал", "cancellation_initiator": "Клиент",
@@ -314,7 +315,40 @@ class MockOzon:
 
     def _v4_posting_fbs_list(self, b, q, r):
         return self._postings(b, [(s, o, n) for _, s, o, n in PRODUCTS if s in (9003, 9004)],
-                              lambda sku: {"tpl_integration_type": "ozon" if sku == 9004 else "non_integrated"})
+                              lambda sku: {"tpl_integration_type": "ozon" if sku == 9004 else "non_integrated"}, base=5)
+
+    def _v1_returns_list(self, b, q, r):
+        """Возвраты по отправлениям FBO: статус меняется через 7 дней после заказа; ~15 % доставленных
+        возвращают, по отменённым приходит запись «Cancellation» (её витрина не должна вычесть второй раз)."""
+        f = (b.get("filter") or {}).get("visual_status_change_moment") or {}
+        if not f:
+            return {"returns": [], "has_next": False}
+        t0, t1 = f["time_from"][:10], f["time_to"][:10]
+        if len(list(_days(t0, t1))) > self.returns_max_days:
+            return _err(r, 400, "period is too long: max 45 days")
+        shift = lambda d, k: (date.fromisoformat(d) + timedelta(days=k)).isoformat()
+        posts = self._v3_posting_fbo_list({"filter": {"since": shift(t0, -7) + "T00:00:00Z",
+                                                      "to": shift(t1, -8) + "T23:59:59Z"}}, q, r)["postings"]
+        out = []
+        for p in posts:
+            rnd = random.Random("r" + p["posting_number"])
+            cancelled = p["status"] == "cancelled"
+            if not cancelled and rnd.random() >= .15:
+                continue
+            it, fin = p["products"][0], p["financial_data"]["products"][0]
+            rid = int(p["order_id"])
+            out.append({"id": rid, "schema": "FBO", "type": "Cancellation" if cancelled else "ClientReturn",
+                        "posting_number": p["posting_number"], "order_number": p["order_number"],
+                        "order_id": p["order_id"], "return_reason_name": "Не подошёл размер",
+                        "product": {"sku": it["sku"], "offer_id": it["offer_id"], "name": it["name"],
+                                    "quantity": it["quantity"], "price": {"price": fin["price"], "currency_code": "RUB"}},
+                        "logistic": {"return_date": shift(p["created_at"][:10], 7) + "T10:00:00Z"},
+                        "visual": {"status": {"id": 1, "display_name": "Возвращён на склад", "sys_name": "ReturnedToOzon"},
+                                   "change_moment": shift(p["created_at"][:10], 7) + "T10:00:00Z"}})
+        last = int(b.get("last_id") or 0)
+        out = sorted((x for x in out if x["id"] > last), key=lambda x: x["id"])
+        lim = int(b.get("limit") or 500)
+        return {"returns": out[:lim], "has_next": len(out) > lim}
 
     # ---- Performance API ----
     def _api_client_token(self, b, q, r):

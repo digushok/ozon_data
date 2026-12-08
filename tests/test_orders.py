@@ -170,3 +170,38 @@ class GroupsBulkTest(DataTest):
         runner.run("M1", "orders", opener=MockOzon(), sleep=NOSLEEP)
         first = db.rows("SELECT MIN(date_msk) d FROM mart_daily_sku WHERE orders_all_qty>0")[0]["d"]
         self.assertEqual(first, db.rows("SELECT MIN(date_msk) d FROM hist_posting_item")[0]["d"])
+
+
+class ReturnsTest(DataTest):
+    """Возвраты вычитаются из заказов дня, когда заказ сделан; ДРР — от того, что осталось."""
+
+    def test_returns_and_drr_net(self):
+        from ozondata.collectors import returns
+        self.add_shops(1, perf=True)
+        shops.set_caps("M1", {"seller": True, "premium_pro": True, "analytics_full": True,
+                              "ads": True, "ads_cpc": True, "ads_cpo": True})
+        mock = MockOzon()
+        r = runner.run("M1", "all", opener=mock, sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        self.assertEqual(mock.calls.count("/v1/returns/list") > 12, True)   # год кусками ≤ 45 дней
+        n = db.rows("SELECT COUNT(*) n, COUNT(DISTINCT type) t FROM hist_return")[0]
+        self.assertGreater(n["n"], 50)
+        self.assertEqual(n["t"], 2)                                         # и отмены, и возвраты
+        # возвращённое: только по неотменённым заказам, на дату заказа
+        exp = db.rows("""SELECT SUM(i.price * i.quantity) s FROM hist_posting_item i
+                         JOIN hist_return r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
+                         WHERE i.status NOT LIKE 'cancelled%'""")[0]["s"]
+        got = db.rows("SELECT SUM(orders_returned_sum) s, SUM(orders_sum) o, SUM(orders_net_sum) n FROM mart_daily_sku")[0]
+        self.assertAlmostEqual(got["s"], exp, 0)
+        self.assertAlmostEqual(got["n"], got["o"] - got["s"], 0)
+        m = db.rows("""SELECT * FROM mart_daily_sku WHERE ads_expense>0 AND orders_returned_sum>0
+                       AND orders_net_sum>0 LIMIT 1""")[0]
+        self.assertAlmostEqual(m["drr_net"], m["ads_expense"] / m["orders_net_sum"] * 100, 1)
+        s = mart.series("M1", "drr_net", m["date_msk"], m["date_msk"])
+        it = next(i for i in s["items"] if i["sku"] == m["sku"])
+        self.assertAlmostEqual(it["total"], m["drr_net"], 1)
+        # следующий день: только последние 30 дней, витрина пересчитывается с дня самого раннего заказа
+        mock.calls.clear()
+        runner.run("M1", "orders", opener=mock, sleep=NOSLEEP)
+        self.assertLessEqual(mock.calls.count("/v1/returns/list"), 2)   # 31 день: 30 + 1
+        self.assertEqual(returns.parse("M1", [{"id": 0}]), [])

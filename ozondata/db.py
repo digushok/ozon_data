@@ -240,6 +240,32 @@ TABLES = [
                                "(статусы и отмены успевают обновиться). Сведения о покупателе и доставке — hist_posting. "
                                "По ней определяется, какие товары продавались по выбранным схемам.",
       indexes=[("shop", "sku", "scheme")]),
+    T("hist_return", "Возвраты и отмены по отправлениям", "history", "/v1/returns/list", ["shop", "return_id"], [
+        SHOP,
+        ("return_id", "INTEGER", "ID возврата"),
+        ("schema", "TEXT", "Схема: FBO или FBS"),
+        ("type", "TEXT", "Тип: Cancellation — отмена до вручения, FullReturn / PartialReturn — отказ при вручении, "
+                         "ClientReturn — возврат после покупки, Unknown — технический"),
+        ("posting_number", "TEXT", "Номер отправления (по нему возврат привязан к заказу и дню заказа)"),
+        ("order_number", "TEXT", "Номер заказа"),
+        ("order_id", "INTEGER", "ID заказа"),
+        ("sku", "INTEGER", "SKU"),
+        ("offer_id", "TEXT", "Артикул"),
+        ("name", "TEXT", "Название товара"),
+        ("quantity", "REAL", "Возвращено, шт"),
+        ("price", "REAL", "Цена товара по данным возврата, ₽"),
+        ("reason", "TEXT", "Причина возврата или отмены"),
+        ("status", "TEXT", "Статус возврата"),
+        ("status_sys", "TEXT", "Системное название статуса"),
+        ("status_changed_at", "TEXT", "Когда статус изменился, UTC"),
+        ("return_date", "TEXT", "Когда покупатель вернул товар, UTC"),
+        ("return_date_msk", "TEXT", "То же, дата по Москве"),
+        ("final_moment", "TEXT", "Когда возврат прибыл на склад или выдан продавцу, UTC"),
+        ("compensated_at", "TEXT", "Когда продавцу компенсировали возврат, UTC"),
+        COLLECTED,
+    ], period="return_date_msk", note="Первый сбор — за год, дальше каждый день — последние 30 дней по дате изменения "
+                                      "статуса. Витрина вычитает возвраты из заказов того дня, когда заказ сделан.",
+      indexes=[("shop", "posting_number")]),
     # ---------------- остатки, акции, рейтинг ----------------
     T("snap_stock_cluster", "Остатки FBO по кластерам и складам (снимок раз в день)", "snapshot",
       "/v1/analytics/stocks", ["shop", "date_msk", "sku", "cluster_id", "warehouse_id"], [
@@ -474,6 +500,10 @@ TABLES = [
         ("orders_qty", "REAL", "Заказано по отправлениям выбранных схем, шт (без отмен)"),
         ("orders_sum", "REAL", "Заказано по отправлениям выбранных схем, ₽ по цене продавца с его акциями (без отмен)"),
         ("orders_old_sum", "REAL", "То же по зачёркнутой цене, ₽"),
+        ("orders_returned_qty", "REAL", "Из заказов дня потом вернули или отказались при вручении, шт"),
+        ("orders_returned_sum", "REAL", "То же, ₽ по цене продавца"),
+        ("orders_net_sum", "REAL", "Заказы дня после отмен и возвратов, ₽ = orders_sum − orders_returned_sum"),
+        ("drr_net", "REAL", "ДРР после отмен и возвратов, % = расход на рекламу / orders_net_sum × 100"),
         ("orders_customer_sum", "REAL", "Заплатили покупатели, ₽ (заказы, где Озон указал цену покупателя)"),
         ("orders_customer_qty", "REAL", "Шт в этих заказах"),
         ("orders_customer_seller_sum", "REAL", "Те же заказы по цене продавца с его акциями, ₽"),
