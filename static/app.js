@@ -25,7 +25,7 @@ function toast(msg, err) {
 
 const shopSel = () => $("#shopSel").value;
 // магазин везде показываем по названию; код (M1, M2…) — только внутренний ключ в базе
-const shopName = (code) => ((S && S.shops.find((s) => s.code === code)) || {}).name || code;
+const shopName = (code) => ((S && S.shops.find((s) => s.code === code)) || {}).name || (S && S.shop_names && S.shop_names[code]) || "удалённый магазин";
 const shopNames = (codes) => String(codes || "").split(",").filter(Boolean).map((c) => shopName(c.trim())).join(", ");
 const fmtTime = (iso) => {
   if (!iso) return "—";
@@ -543,7 +543,7 @@ function renderShops() {
 function openShop(code) {
   editing = code;
   const s = S.shops.find((x) => x.code === code) || {};
-  $("#sfTitle").textContent = code ? "Магазин " + (s.name || code) : "Новый магазин";
+  $("#sfTitle").textContent = code ? "Магазин " + (s.name || "") : "Новый магазин";
   $("#sfName").value = s.name || "";
   $("#sfCode").value = s.code || "";
   $("#sfCode").disabled = !!code;
@@ -589,10 +589,10 @@ async function loadProbe() {
   if (!d.results.length) { $("#probeBox").innerHTML = `<div class="muted small">Проверки ещё не было.</div>`; return; }
   const by = {};
   d.results.forEach((r) => (by[r.shop] ||= []).push(r));
-  $("#probeBox").innerHTML = (S.probe_running.length ? `<div class="row tight">${chip("running")} идёт проверка: ${esc(S.probe_running.join(", "))}</div>` : "") + Object.entries(by).map(([code, rows]) => {
+  $("#probeBox").innerHTML = (S.probe_running.length ? `<div class="row tight">${chip("running")} идёт проверка: ${esc(shopNames(S.probe_running.join(",")))}</div>` : "") + Object.entries(by).map(([code, rows]) => {
     const s = S.shops.find((x) => x.code === code) || {};
     const caps = s.caps || {};
-    return `<h3 style="margin:16px 0 6px">${esc(s.name || code)} <span class="muted small">проверено ${fmtTime(caps.checked_at)}</span></h3>
+    return `<h3 style="margin:16px 0 6px">${esc(shopName(code))} <span class="muted small">проверено ${fmtTime(caps.checked_at)}</span></h3>
       <div class="caps" style="margin-bottom:8px">${CAPS.map(([k, t]) => `<span class="chip ${caps[k] ? "ok" : "plain"}">${t}${caps[k] ? "" : ": нет"}</span>`).join("")}</div>
       <div class="scroll"><table class="grid"><thead><tr><th>Блок</th><th>Метод</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.block)}</td><td class="mono">${esc(r.method)}</td><td class="status">${r.status === "ok" ? '<span class="chip ok">доступно</span>' : chip(r.status)}</td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`;
   }).join("");

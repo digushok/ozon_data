@@ -1,15 +1,20 @@
 """Магазины: ключи Seller API и Performance API, найденные возможности.
 
 Хранятся в DATA_DIR/shops.json (на сервере — в томе /data, в git не попадают).
-Добавить магазин = новая запись (через «Настройки» или CLI). Код магазина (M1, M2, …) —
-короткое имя, которое пишется в колонку shop во всех таблицах и не меняется.
+Добавить магазин = новая запись (через «Настройки» или CLI). Код магазина назначается сам и
+не меняется — это внутренний ключ в колонке shop всех таблиц; людям показывается только название.
+Соответствие «код → название» (без ключей API) пишется в таблицу dim_shop — её читают соседние программы.
 """
+import logging
+import os
 import re
 import threading
 
 from . import config
 
 _lock = threading.Lock()
+log = logging.getLogger("ozondata.shops")
+_names_cache = {"key": None, "names": {}}
 
 FIELDS = ("code", "name", "client_id", "api_key", "perf_client_id", "perf_client_secret", "enabled")
 SECRET = ("api_key", "perf_client_secret")
@@ -42,10 +47,46 @@ def by_name(name):
     return None
 
 
+def names():
+    """Код → название (для подписей и журнала). Перечитывается, только когда shops.json изменился."""
+    try:
+        st = os.stat(config.SHOPS_PATH)
+        key = (config.SHOPS_PATH, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if _names_cache["key"] != key:
+        _names_cache["names"] = {s["code"]: s.get("name") or s["code"] for s in all_shops()}
+        _names_cache["key"] = key
+    return _names_cache["names"]
+
+
+def all_names():
+    """Код → название для всех магазинов, включая удалённые (их названия хранит dim_shop)."""
+    from . import db
+    try:
+        out = {r["shop"]: r["name"] for r in db.rows("SELECT shop, name FROM dim_shop")}
+    except Exception:
+        out = {}
+    out.update(names())
+    return out
+
+
+def label(code):
+    """Название магазина по коду (код, только если магазина уже нет)."""
+    return names().get(code, code)
+
+
+def labels(codes):
+    return ", ".join(label(c.strip()) for c in str(codes or "").split(",") if c.strip())
+
+
 def resolve(arg):
-    """'all' → все включённые; 'M1' или 'M1,M2' → эти магазины."""
+    """'all' → все включённые; название магазина (или несколько через запятую) → эти магазины."""
     if not arg or arg == "all":
         return all_shops(enabled_only=True)
+    whole = get(str(arg).strip()) or by_name(arg)      # код (внутренние вызовы) или название целиком
+    if whole:
+        return [whole]
     out = []
     for code in str(arg).split(","):
         s = get(code.strip()) or by_name(code)
@@ -90,9 +131,14 @@ def save(data):
                 continue
             cur[k] = v
         if not cur.get("name"):
-            cur["name"] = code
+            cur["name"] = "Магазин %s" % code.lstrip("M")
+        low = cur["name"].strip().lower()
+        if any(s is not cur and (s.get("name") or "").strip().lower() == low for s in d["shops"]):
+            raise ValueError("Магазин «%s» уже есть — дайте другое название" % cur["name"])
         config.write_json(config.SHOPS_PATH, d)
-        return dict(cur)
+        out = dict(cur)
+    sync_dim()
+    return out
 
 
 def set_caps(code, caps):
@@ -124,7 +170,7 @@ def set_tax(code, tax):
                 s["tax"] = t
                 break
         else:
-            raise ValueError("Нет магазина %s" % code)
+            raise ValueError("Нет такого магазина")
         config.write_json(config.SHOPS_PATH, d)
     return t
 
@@ -134,6 +180,32 @@ def delete(code):
         d = _load()
         d["shops"] = [s for s in d["shops"] if s["code"] != code]
         config.write_json(config.SHOPS_PATH, d)
+    sync_dim()
+
+
+def sync_dim():
+    """Таблица dim_shop: код → название и признак «включён». Секретов не пишет.
+    Удалённый магазин остаётся строкой с enabled=0 — его история в таблицах никуда не девается."""
+    from . import db
+    try:
+        now = config.iso(config.now_utc())
+        have = {r["shop"]: r for r in db.rows("SELECT shop, name, enabled FROM dim_shop")}
+        rows = []
+        cur = all_shops()
+        for s in cur:
+            row = {"shop": s["code"], "name": s.get("name") or s["code"], "enabled": 1 if s.get("enabled", True) else 0}
+            old = have.get(s["code"])
+            if not old or old["name"] != row["name"] or old["enabled"] != row["enabled"]:
+                rows.append(dict(row, updated_at=now))
+        codes = {s["code"] for s in cur}
+        for code, old in have.items():
+            if code not in codes and old["enabled"]:
+                rows.append({"shop": code, "name": old["name"], "enabled": 0, "updated_at": now})
+        db.upsert("dim_shop", rows)
+        return len(rows)
+    except Exception:
+        log.exception("Таблица dim_shop не обновилась")
+        return 0
 
 
 def public(s):

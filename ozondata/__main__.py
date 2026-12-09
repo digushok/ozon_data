@@ -1,11 +1,11 @@
 """Командная строка.
 
-  python -m ozondata collect --shop all|M1|M2 --what all|prices|products|…
-  python -m ozondata backfill --from 2026-12-01 [--shop M1] [--what orders]
-  python -m ozondata export --tables snap_price,dim_product --from 2026-12-01 --to 2026-12-31 --format csv|xlsx|parquet
-  python -m ozondata probe [--shop all]          — пробный режим: хватает ли прав у ключей
+  python -m ozondata collect --shop all|"Название магазина" --what all|prices|products|…
+  python -m ozondata backfill --from 2026-12-01 [--shop Discon] [--what orders]
+  python -m ozondata export --tables snap_price,dim_product --from 2026-12-01 --to 2026-12-31 --format csv|xlsx|parquet [--shop Discon]
+  python -m ozondata probe [--shop Discon]       — пробный режим: хватает ли прав у ключей
   python -m ozondata shops                        — список магазинов
-  python -m ozondata shop-add --name Discon --client-id … --api-key … [--perf-id … --perf-secret …] [--code M1]
+  python -m ozondata shop-add --name Discon --client-id … --api-key … [--perf-id … --perf-secret …]
   python -m ozondata dictionary                   — обновить docs/03_data_dictionary.md
   python -m ozondata serve                        — веб-интерфейс и расписание
 
@@ -24,12 +24,12 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd")
 
     c = sub.add_parser("collect", help="собрать данные сейчас")
-    c.add_argument("--shop", default="all")
+    c.add_argument("--shop", default="all", help="all или название магазина (несколько — через запятую)")
     c.add_argument("--what", default="all", help="all или через запятую: " + ", ".join(collectors.groups()))
 
     b = sub.add_parser("backfill", help="догрузить историю с даты")
     b.add_argument("--from", dest="date_from", required=True)
-    b.add_argument("--shop", default="all")
+    b.add_argument("--shop", default="all", help="all или название магазина (несколько — через запятую)")
     b.add_argument("--what", default="all")
 
     e = sub.add_parser("export", help="выгрузить таблицы")
@@ -37,17 +37,17 @@ def main(argv=None):
     e.add_argument("--from", dest="date_from")
     e.add_argument("--to", dest="date_to")
     e.add_argument("--format", default="csv", choices=export.FORMATS)
-    e.add_argument("--shop", default="all")
+    e.add_argument("--shop", default="all", help="all или название магазина (несколько — через запятую)")
     e.add_argument("--decimal", default=",", choices=[",", "."], help="десятичный разделитель в CSV")
     e.add_argument("--out")
 
     pr = sub.add_parser("probe", help="пробный режим")
-    pr.add_argument("--shop", default="all")
+    pr.add_argument("--shop", default="all", help="all или название магазина (несколько — через запятую)")
 
     sub.add_parser("shops", help="список магазинов")
-    sa = sub.add_parser("shop-add", help="добавить или изменить магазин")
-    sa.add_argument("--code")
-    sa.add_argument("--name")
+    sa = sub.add_parser("shop-add", help="добавить магазин или изменить магазин с этим названием")
+    sa.add_argument("--code", help=argparse.SUPPRESS)      # внутренний ключ, назначается сам
+    sa.add_argument("--name", required=True)
     sa.add_argument("--client-id")
     sa.add_argument("--api-key")
     sa.add_argument("--perf-id")
@@ -75,7 +75,7 @@ def main(argv=None):
         return 0
     if a.cmd == "export":
         tables = [t.strip() for t in a.tables.split(",") if t.strip()]
-        sh = None if a.shop == "all" else [s.strip() for s in a.shop.split(",")]
+        sh = None if a.shop == "all" else [s["code"] for s in shops.resolve(a.shop)]
         res = export.export(tables, a.format, a.date_from, a.date_to, sh, a.decimal, a.out)
         for f in res["files"]:
             print("%-28s %8d строк  %s" % (f["table"], f["rows"], os.path.join(res["folder"], f["file"])))
@@ -84,7 +84,7 @@ def main(argv=None):
     if a.cmd == "probe":
         for s in shops.resolve(a.shop):
             r = probe.run(s)
-            print("\n== %s (%s)" % (s["code"], s.get("name")))
+            print("\n== %s" % (s.get("name") or s["code"]))
             for x in r["results"]:
                 print("  %-12s %-14s %-48s %s %s" % (x["block"], x["status"], x["method"], x["http_status"] or "",
                                                      x["message"][:80]))
@@ -92,12 +92,13 @@ def main(argv=None):
         return 0
     if a.cmd == "shops":
         for s in shops.all_shops():
-            print(json.dumps(shops.public(s), ensure_ascii=False))
+            print(json.dumps({k: v for k, v in shops.public(s).items() if k != "code"}, ensure_ascii=False))
         return 0
     if a.cmd == "shop-add":
-        s = shops.save({"code": a.code, "name": a.name, "client_id": a.client_id, "api_key": a.api_key,
+        cur = shops.by_name(a.name)
+        s = shops.save({"code": a.code or (cur or {}).get("code"), "name": a.name, "client_id": a.client_id, "api_key": a.api_key,
                         "perf_client_id": a.perf_id, "perf_client_secret": a.perf_secret})
-        print("Сохранён магазин", s["code"])
+        print("Сохранён магазин", s["name"])
         return 0
     if a.cmd == "dictionary":
         path = os.path.join(config.ROOT, "docs", "03_data_dictionary.md")
