@@ -74,6 +74,9 @@ def _seller_probes(ctx):
             "date_from": _days(14) + "T00:00:00Z", "date_to": y + "T00:00:00Z",
             "ratings": ctx.get("ratings") or ["rating_price"], "with_premium_scores": False}, None),
         ("Отзывы", "/v2/review/count", "POST", {}, "reviews"),
+        ("Отзывы", "/v2/review/list", "POST",
+         {"filters": {"status": "ALL", "published_from": since, "published_to": to}, "limit": 20,
+          "sort_dir": "ASC", "last_id": ""}, "reviews"),
     ]
 
 
