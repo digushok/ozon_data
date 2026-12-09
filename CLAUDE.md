@@ -18,6 +18,8 @@
   `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
+- Резервная копия («Скачать всю базу») — `ozondata/backup.py` (`/download/backup?parts=…`, временные файлы
+  `exports/backup_tmp_*`); новый файл в папке данных — новая часть в `backup.PARTS`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

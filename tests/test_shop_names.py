@@ -42,6 +42,15 @@ class DimShopTest(DataTest):
         self.assertEqual(d[codes[1]]["name"], "Shop2")
         self.assertEqual(shops.all_names()[codes[1]], "Shop2")   # подпись к старым запускам
 
+    def test_readded_shop_gets_old_code_new_shop_does_not(self):
+        codes = self.add_shops(2)
+        shops.delete(codes[0])
+        other = shops.save({"name": "Новый"})["code"]
+        self.assertNotIn(other, codes)                     # чужая история новому магазину не достаётся
+        again = shops.save({"name": "shop1", "client_id": "1", "api_key": "k"})["code"]
+        self.assertEqual(again, codes[0])                  # добавили заново под тем же названием
+        self.assertEqual(self.dim()[codes[0]]["enabled"], 1)
+
     def test_filled_by_collect_for_old_install(self):
         codes = self.add_shops(1)
         db.connect().execute("DELETE FROM dim_shop")              # установка до обновления: таблица пустая

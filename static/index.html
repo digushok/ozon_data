@@ -118,7 +118,7 @@
   <section id="tab-data" class="tab hidden">
     <div class="card">
       <div class="card-h"><div><h2>Выгрузка</h2><p class="sub">Выберите таблицы и период. CSV открывается в Excel двойным щелчком (разделитель «;», UTF-8).</p></div>
-        <div class="actions"><a class="btn soft" href="/download/ozon.db" title="Вся база SQLite — для pandas, DBeaver, Power BI">Скачать всю базу</a></div>
+        <div class="actions"><button class="btn soft" id="bkOpen" title="Вся база SQLite — для pandas, DBeaver, Power BI; или резервная копия с настройками">Скачать всю базу</button></div>
       </div>
       <div class="opts">
         <label class="inl">С <input type="date" id="exFrom"></label>
@@ -338,6 +338,18 @@
   </section>
 </main>
 <div class="foot-bar" id="footBar"></div>
+<div class="modal hidden" id="bkModal" role="dialog" aria-modal="true" aria-labelledby="bkTitle">
+  <div class="modal-box">
+    <h3 id="bkTitle">Скачать всю базу</h3>
+    <p class="small">Только база — файл .db, как раньше. Для резервной копии на случай поломки диска отметьте, что ещё взять: всё выбранное придёт одним zip-архивом с инструкцией, как восстановить.</p>
+    <div class="bk-list" id="bkList"><span class="muted small">Считаю размеры…</span></div>
+    <div class="row r">
+      <button class="btn ghost" id="bkCancel">Отмена</button>
+      <a class="btn soft" id="bkDb" href="/download/ozon.db">Только база</a>
+      <button class="btn primary" id="bkGo">Скачать выбранное</button>
+    </div>
+  </div>
+</div>
 <script src="app.js"></script>
 <script src="analytics.js"></script>
 <script src="events.js"></script>

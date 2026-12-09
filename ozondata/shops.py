@@ -96,8 +96,16 @@ def resolve(arg):
     return out
 
 
+def _dim_codes():
+    from . import db
+    try:
+        return {r["shop"] for r in db.rows("SELECT shop FROM dim_shop")}
+    except Exception:
+        return set()
+
+
 def next_code():
-    used = {s["code"] for s in all_shops()}
+    used = {s["code"] for s in all_shops()} | _dim_codes()
     n = 1
     while "M%d" % n in used:
         n += 1
@@ -115,6 +123,9 @@ def save(data):
         if cur is None:
             if not code:
                 used = {s["code"] for s in d["shops"]}
+                code = _old_code(data.get("name"), used)    # магазин добавили заново — прежние данные снова его
+            if not code:
+                used |= _dim_codes()      # код удалённого магазина новому не отдаём — у того своя история
                 n = 1
                 while "M%d" % n in used:
                     n += 1
@@ -181,6 +192,21 @@ def delete(code):
         d["shops"] = [s for s in d["shops"] if s["code"] != code]
         config.write_json(config.SHOPS_PATH, d)
     sync_dim()
+
+
+def _old_code(name, used):
+    """Код удалённого магазина с тем же названием из dim_shop (после восстановления из копии без shops.json)."""
+    from . import db
+    name = (name or "").strip().lower()
+    if not name:
+        return None
+    try:
+        for r in db.rows("SELECT shop, name FROM dim_shop ORDER BY shop"):
+            if r["shop"] not in used and (r["name"] or "").strip().lower() == name:
+                return r["shop"]
+    except Exception:
+        pass
+    return None
 
 
 def sync_dim():
