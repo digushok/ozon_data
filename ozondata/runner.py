@@ -91,6 +91,7 @@ def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, 
 
 def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     cfg = config.settings()
+    shops.sync_dim()            # код → название для соседних программ (и для старых установок после обновления)
     targets = shops.resolve(shop_arg)
     chosen = collectors.select(what, schedule)
     started = config.now_utc()
@@ -223,9 +224,8 @@ def derived(code):
 
 def summarize(report):
     lines = []
-    names = {s["code"]: s.get("name") or s["code"] for s in shops.all_shops()}
     for r in report:
-        r = dict(r, shop=names.get(r["shop"], r["shop"]))
+        r = dict(r, shop=shops.label(r["shop"]))
         if r["status"] == "ok":
             lines.append("✓ %s %s: %d строк, %d запросов, %.0f с" % (r["shop"], r["collector"], r["rows"],
                                                                     r["requests"], r["seconds"]))

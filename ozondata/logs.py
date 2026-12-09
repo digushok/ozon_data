@@ -8,6 +8,28 @@ from . import config
 _done = False
 
 
+class ShopNames(logging.Filter):
+    """В журнале — названия магазинов, а не внутренние коды: аргумент сообщения, равный коду
+    магазина (или список кодов), заменяется названием."""
+
+    def filter(self, record):
+        if record.args and isinstance(record.args, tuple):
+            try:
+                from . import shops
+                names = shops.names()
+                if names:
+                    def one(a):
+                        if isinstance(a, str):
+                            return names.get(a, a)
+                        if isinstance(a, (list, tuple, set)) and a and all(isinstance(x, str) for x in a):
+                            return [names.get(x, x) for x in a]
+                        return a
+                    record.args = tuple(one(a) for a in record.args)
+            except Exception:
+                pass
+        return True
+
+
 def setup(level=logging.INFO):
     global _done
     if _done:
@@ -21,6 +43,8 @@ def setup(level=logging.INFO):
     fh.setFormatter(fmt)
     sh = logging.StreamHandler()
     sh.setFormatter(fmt)
+    for h in (fh, sh):
+        h.addFilter(ShopNames())
     root.addHandler(fh)
     root.addHandler(sh)
     _done = True

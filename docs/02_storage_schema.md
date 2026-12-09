@@ -2,7 +2,7 @@
 
 ## Принципы
 - Одна база SQLite `data/ozon.db`. Сырые ответы лежат отдельно: `data/raw/{shop}/{method}/{YYYY-MM-DD}/{HHMMSS}_{n}.json.gz`, индекс по ним в таблице `raw_responses`. Из сырых данных можно заново собрать все таблицы (`rebuild`).
-- Во всех таблицах есть `shop` (M1, M2…) и `collected_at` (UTC). Даты бизнес-событий храним в **московском времени** (`date_msk`), потому что так считает ЛК Ozon.
+- Во всех таблицах есть `shop` (внутренний ключ магазина; название — в `dim_shop`) и `collected_at` (UTC). Даты бизнес-событий храним в **московском времени** (`date_msk`), потому что так считает ЛК Ozon.
 - Связь между таблицами: `shop + sku + date`, а где есть отправление, ещё `posting_number`.
 - **Снимки** (`snap_*`): ключ `shop + snapshot_at + объект`. Есть поле `slot` (например `2026-12-04T09:00`), чтобы видеть пропущенные слоты.
 - **История** (`hist_*`): upsert по естественному ключу. Последнее значение перезаписывает старое; поле `first_seen_at` сохраняется.
@@ -22,6 +22,7 @@
 ## Справочники (обновляются снимком, храним текущее и историю изменений)
 | Таблица | Ключ | Основные колонки |
 |---|---|---|
+| `dim_shop` | shop | name (название из «Настроек» — его показывать людям), enabled (0 — выключен или удалён, история остаётся), updated_at; без ключей API и секретов, обновляется при сохранении магазина и в начале сбора |
 | `dim_product` | shop, product_id | sku, offer_id, name, barcode, description_category_id, type_id, brand, model_id, created_at, is_archived, is_super, **batch_group** (см. вопросы) |
 | `dim_sku` | shop, sku | product_id, offer_id (связь SKU, товара и артикула; у новых партий новые SKU) |
 | `dim_warehouse`, `dim_cluster` | id | имя, кластер, тип |
@@ -79,11 +80,11 @@
 | stock_available_eod, stock_transit_eod | snap_stock_cluster (сумма по кластерам) |
 | content_rating, product_rating, product_reviews, product_reviews_new | snap_content_rating, hist_review (накопительно по дате публикации) |
 | snapshot_missed_flag | если в этот день есть пропущенные слоты снимков |
-| action_days, boost_max, elastic_boost (1.5.0) | snap_action_product + snap_action: серия дней в акциях, MAX(current_boost), эластичный бустинг по названию/типу акции или price_min/max_elastic |
-| action_units_share, multi_item_share, top_cluster_share, clusters_to_count (1.5.0) | hist_posting_item + hist_posting по всем заказам дня (с отменами): actions, состав заказа, cluster_to; главный кластер — за 28 дней до дня |
-| paid_known_share (1.5.0) | доля штук без отмен с customer_price > 0 — полнота данных на момент пересчёта |
-| fin_points, fin_partner (1.5.0) | hist_accrual kind=bonus / coinvestment на дату начисления |
-| pricing_strategy, card_age_days, in_stock_since (1.5.0) | snap_pricing_strategy; dim_product.created_at; первый остаток FBO (snap_stock_cluster) или заказ FBO |
-| questions_total, questions_new (1.5.0) | hist_question накопительно по дате публикации |
-| ads_expense_search, ads_expense_banner (1.5.0) | «оплата за заказ» + «оплата за клик» с размещением «поиск» / остальная «оплата за клик» (размещение — ad_campaigns.placement) |
-| comp_wb_in_stock_change (1.5.0) | snap_competitor_price: в наличии сегодня − вчера по одним и тем же конкурентам |
+| action_days, boost_max, elastic_boost (1.6.0) | snap_action_product + snap_action: серия дней в акциях, MAX(current_boost), эластичный бустинг по названию/типу акции или price_min/max_elastic |
+| action_units_share, multi_item_share, top_cluster_share, clusters_to_count (1.6.0) | hist_posting_item + hist_posting по всем заказам дня (с отменами): actions, состав заказа, cluster_to; главный кластер — за 28 дней до дня |
+| paid_known_share (1.6.0) | доля штук без отмен с customer_price > 0 — полнота данных на момент пересчёта |
+| fin_points, fin_partner (1.6.0) | hist_accrual kind=bonus / coinvestment на дату начисления |
+| pricing_strategy, card_age_days, in_stock_since (1.6.0) | snap_pricing_strategy; dim_product.created_at; первый остаток FBO (snap_stock_cluster) или заказ FBO |
+| questions_total, questions_new (1.6.0) | hist_question накопительно по дате публикации |
+| ads_expense_search, ads_expense_banner (1.6.0) | «оплата за заказ» + «оплата за клик» с размещением «поиск» / остальная «оплата за клик» (размещение — ad_campaigns.placement) |
+| comp_wb_in_stock_change (1.6.0) | snap_competitor_price: в наличии сегодня − вчера по одним и тем же конкурентам |

@@ -77,6 +77,7 @@ def api_state(_):
         "busy": bool(runner.busy_shops()),
         "busy_shops": runner.busy_shops(),
         "probe_running": [k for k, v in BG["probe"].items() if v],
+        "shop_names": shops.all_names(),
         "groups": collectors.groups(),
         "now_msk": config.now_msk().strftime("%Y-%m-%d %H:%M"),
         "data_dir": config.DATA_DIR,
@@ -205,6 +206,10 @@ def api_preview(b):
     order = t["period"] or t["key"][0]
     rows = db.rows("SELECT * FROM %s%s ORDER BY %s DESC LIMIT 200" % (
         t["name"], (" WHERE " + " AND ".join(where)) if where else "", order), args)
+    if "shop" in cols:          # людям — название магазина, а не внутренний ключ
+        names = shops.all_names()
+        for r in rows:
+            r["shop"] = names.get(r["shop"], r["shop"])
     return {"columns": cols, "rows": rows}
 
 
@@ -627,6 +632,7 @@ def main():
     if stale:   # сбор шёл, когда программу остановили без предупреждения
         db.connect().execute("""UPDATE runs SET status='interrupted', summary=COALESCE(summary,
                                 'Прерван: программа была остановлена') WHERE status='running'""")
+    shops.sync_dim()            # dim_shop заполняется сразу после обновления, не дожидаясь сбора
     threading.Thread(target=_guarded_rebuild, daemon=True, name="mart-upgrade").start()
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()

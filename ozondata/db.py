@@ -14,7 +14,7 @@ def T(name, title, kind, source, key, columns, period=None, note="", indexes=())
             "columns": columns, "period": period, "note": note, "indexes": list(indexes)}
 
 
-SHOP = ("shop", "TEXT", "Код магазина (M1, M2, …) из настроек")
+SHOP = ("shop", "TEXT", "Внутренний ключ магазина; название — в dim_shop")
 COLLECTED = ("collected_at", "TEXT", "Когда строка записана или обновлена, UTC (ISO 8601)")
 
 TABLES = [
@@ -69,6 +69,13 @@ TABLES = [
         ("message", "TEXT", "Ответ Озона или пояснение"),
         COLLECTED,
     ]),
+    T("dim_shop", "Магазины: внутренний ключ и название", "dim", "настройки программы", ["shop"], [
+        ("shop", "TEXT", "Внутренний ключ магазина — тот же, что в колонке shop всех таблиц"),
+        ("name", "TEXT", "Название магазина из «Настроек» — его показывать людям"),
+        ("enabled", "INTEGER", "1 — магазин есть в настройках и включён, 0 — выключен или удалён (история остаётся)"),
+        ("updated_at", "TEXT", "Когда строка записана или обновлена, UTC (ISO 8601)"),
+    ], note="Обновляется при сохранении, переименовании и удалении магазина и в начале каждого сбора. "
+            "Ключей API и других секретов здесь нет."),
     T("sku_groups", "Группы SKU (партии одной модели)", "dim", "программа предлагает, можно править",
       ["shop", "sku"], [
         SHOP, ("sku", "INTEGER", "SKU Ozon"),
@@ -377,7 +384,7 @@ TABLES = [
         ("max_boost", "REAL", "Максимальный бустинг, %"),
         ("price_min_elastic", "REAL", "Эластичный бустинг: нижняя граница цены, ₽ (заполнена только у этих акций)"),
         ("price_max_elastic", "REAL", "Эластичный бустинг: верхняя граница цены, ₽"),
-    ], period="date_msk", note="Колонки min_boost … price_max_elastic — с версии 1.5.0; по ним и названию акции "
+    ], period="date_msk", note="Колонки min_boost … price_max_elastic — с версии 1.6.0; по ним и названию акции "
                                "витрина определяет эластичный бустинг (elastic_boost)."),
     T("snap_pricing_strategy", "Стратегии ценообразования Озона по товарам (снимок раз в день)", "snapshot",
       "/v1/pricing-strategy/list + /v1/pricing-strategy/products/list", ["shop", "date_msk", "product_id"], [
@@ -673,7 +680,7 @@ TABLES = [
         ("comp_wb_in_stock", "INTEGER", "Сколько из этих конкурентов WB в наличии"),
         ("comp_wb_gap_median", "REAL", "Наша цена к медиане конкурентов WB, % = (customer_price_eod или "
                                        "seller_price_eod) / comp_wb_median − 1"),
-        # ---- с версии 1.5.0: акции, состав оплаты, корзины, доставка, карточка, рынок ----
+        # ---- с версии 1.6.0: акции, состав оплаты, корзины, доставка, карточка, рынок ----
         ("action_days", "INTEGER", "Сколько дней подряд (включая этот) товар участвует в акциях Озона по снимкам "
                                    "snap_action_product; 0 — акции собирались, товара в них нет"),
         ("boost_max", "REAL", "Максимальный бустинг товара в акциях Озона за день (current_boost), %"),
@@ -811,7 +818,7 @@ TABLES = [
                          "cluster_in, cluster_out, stock_low, ad_campaign, ad_bid, competitor_price (медиана цен "
                          "конкурентов группы на WB изменилась к прошлому дню); ручные: card_fail, "
                          "returns_unchecked, cluster_refused, clearance, price_reason, experiment (эксперимент), "
-                         "other; с 1.5.0 авто: competitor_stock (конкурент WB пропал из наличия или появился)"),
+                         "other; с 1.6.0 авто: competitor_stock (конкурент WB пропал из наличия или появился)"),
         ("title", "TEXT", "Описание по-русски"),
         ("old_value", "TEXT", "Было"),
         ("new_value", "TEXT", "Стало"),
