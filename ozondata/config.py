@@ -77,6 +77,13 @@ DEFAULT_SETTINGS = {
     "schemes": ["FBO"],           # какие схемы торговли анализировать: FBO, FBS, rFBS        # автогруппы SKU: created — по дате создания карточки, name — по названию
     "keep_raw_days": 0,           # 0 — хранить сырые ответы всегда
     "paused": False,              # пауза расписания (ручной запуск работает)
+    # журнал событий и скидка Озона
+    "event_windows_hours": [12, 24],  # окна «до/после» события, часов (до — те же часы суток раньше)
+    "event_price_pct": 3,         # изменение цены продавца, %, которое считается событием
+    "event_buyer_pct": 5,         # изменение цены для покупателя, %
+    "stock_low_days": 7,          # «мало остатка»: хватит меньше чем на столько дней продаж
+    "promo_drop_pct": 20,         # старт партии: первый день, когда цена на столько % ниже первой продажи
+    "launch_dates": {},           # старт партии вручную: {"M1|группа": "ГГГГ-ММ-ДД"}
 }
 
 _lock = threading.Lock()
@@ -121,6 +128,15 @@ def save_settings(new):
         s["schemes"] = sch or ["FBO"]
         if s.get("group_by") not in ("created", "name"):
             s["group_by"] = "created"
+        hrs = s.get("event_windows_hours")
+        if isinstance(hrs, str):
+            hrs = hrs.replace(";", ",").split(",")
+        hrs = sorted({max(1, min(168, int(float(h)))) for h in (hrs or []) if str(h).strip()})
+        s["event_windows_hours"] = hrs or [12, 24]
+        for k, lo, hi in (("event_price_pct", 0.5, 90), ("event_buyer_pct", 0.5, 90),
+                          ("stock_low_days", 1, 90), ("promo_drop_pct", 1, 90)):
+            s[k] = max(lo, min(hi, float(s.get(k) or DEFAULT_SETTINGS[k])))
+        s["launch_dates"] = {str(k): str(v)[:10] for k, v in (s.get("launch_dates") or {}).items() if v}
         hh, mm = str(s["daily_at"]).split(":")
         s["daily_at"] = "%02d:%02d" % (int(hh) % 24, int(mm) % 60)
         write_json(SETTINGS_PATH, s)

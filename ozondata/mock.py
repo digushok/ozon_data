@@ -82,6 +82,11 @@ class MockOzon:
             return _Resp(200, json.dumps(self._report_state(m.group(1))).encode())
         if path.startswith("/reports/"):
             return self._report_csv(path.rsplit("/", 1)[1][:-4])
+        m = re.fullmatch(r"/api/client/campaign/(\d+)/v2/products", path)
+        if m:
+            return _Resp(200, json.dumps(self.bids(m.group(1)), ensure_ascii=False).encode())
+        if path == "/api/client/campaign/search_promo/v2/products":
+            return _Resp(200, json.dumps(self._api_client_search_promo_v2_products(body, {}, req)).encode())
         if path == "/api/client/statistics/report":
             return self._report_file(urllib.parse.parse_qs(url.query)["UUID"][0])
         fn = getattr(self, "_" + path.strip("/").replace("/", "_").replace("-", "_"), None)
@@ -419,6 +424,17 @@ class MockOzon:
                   "state": "CAMPAIGN_STATE_RUNNING"},
                  {"id": "1103", "title": "Баннер", "advObjectType": "BANNER", "paymentType": "CPM",
                   "state": "CAMPAIGN_STATE_INACTIVE"}]
+
+    def bids(self, cid):
+        """Ставки CPC: меняются через бид-сдвиг self.bid_shift (для теста событий)."""
+        sh = getattr(self, "bid_shift", 0)
+        return {"products": [{"sku": str(s), "bid": str(12000000 + s % 7 * 1000000 + sh), "title": n}
+                             for _, s, _, n in PRODUCTS[:3]]}
+
+    def _api_client_search_promo_v2_products(self, b, q, r):
+        return {"products": [{"sku": str(s), "bid": 8.5, "bidPrice": "75.00", "searchPromoStatus": True,
+                              "visibilityIndex": "5", "previousBid": {"bid": 7.0, "updatedAt": "2026-12-01T10:00:00Z"}}
+                             for _, s, _, _ in PRODUCTS[:2]], "total": "2"}
 
     def _api_client_campaign(self, b, q, r):
         return {"list": self.CAMPAIGNS, "total": str(len(self.CAMPAIGNS))}

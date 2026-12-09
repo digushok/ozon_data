@@ -287,3 +287,83 @@ def run_cpo(ctx):
         if not st["ok"]:
             raise ApiError(0, "; ".join(errors)[:900], "ads_cpo")
     return st["n"]
+
+
+# ---------------- ставки по товарам (снимок раз в день) — для журнала событий ----------------
+
+def _f(v):
+    try:
+        return float(str(v).replace(",", ".")) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def parse_cpc_bids(shop, date_msk, snapshot_at, campaign_id, products):
+    out = []
+    for p in products or []:
+        sku = p.get("sku")
+        try:
+            sku = int(sku)
+        except (TypeError, ValueError):
+            continue
+        bid = _f(p.get("bid"))
+        out.append({"shop": shop, "date_msk": date_msk, "snapshot_at": snapshot_at, "campaign_id": str(campaign_id),
+                    "sku": sku, "payment": "CPC", "bid": round(bid / 1e6, 2) if bid and bid > 1000 else bid,
+                    "target_cir": _f(p.get("targetCir")), "top_position": p.get("topPosition")})
+    return out
+
+
+def parse_cpo_bids(shop, date_msk, snapshot_at, products):
+    out = []
+    for p in products or []:
+        try:
+            sku = int(p.get("sku"))
+        except (TypeError, ValueError):
+            continue
+        prev = p.get("previousBid") or {}
+        out.append({"shop": shop, "date_msk": date_msk, "snapshot_at": snapshot_at, "campaign_id": "search_promo",
+                    "sku": sku, "payment": "CPO", "bid": _f(p.get("bid")), "bid_rub": _f(p.get("bidPrice")),
+                    "enabled": 1 if p.get("searchPromoStatus") else 0, "visibility_index": p.get("visibilityIndex"),
+                    "bid_changed_at": prev.get("updatedAt")})
+    return out
+
+
+@register(name="ads_bids", title="Реклама: ставки по товарам", group="ads", kind="snapshot",
+          schedule="daily", needs="ads", api="performance", order=63, tables=["snap_ad_bid"])
+def run_bids(ctx):
+    """CPC — по каждой работающей кампании «оплата за клик», CPO — общий список «оплаты за заказ».
+    Ставки в Озоне меняют без истории: по ежедневным снимкам журнал событий видит, когда ставка поменялась."""
+    snap = config.iso(config.now_utc())
+    ids = [r["campaign_id"] for r in db.rows(
+        """SELECT campaign_id FROM ad_campaigns WHERE shop=? AND date_msk=? AND adv_object_type='SKU'
+           AND state='CAMPAIGN_STATE_RUNNING'""", (ctx.code, ctx.date_msk))]
+    n, errors = 0, []
+    for cid in ids:
+        page = 1
+        try:
+            while True:
+                r = ctx.perf.get("/api/client/campaign/%s/v2/products" % cid, {"page": page, "pageSize": 100})
+                part = r.get("products") or []
+                n += db.upsert("snap_ad_bid", parse_cpc_bids(ctx.code, ctx.date_msk, snap, cid, part))
+                if len(part) < 100:
+                    break
+                page += 1
+        except ApiError as e:
+            errors.append("%s: %s" % (cid, e))
+            log.warning("%s: ставки кампании %s: %s", ctx.code, cid, e)
+    if (ctx.shop.get("caps") or {}).get("ads_cpo"):
+        page = 1
+        try:
+            while True:
+                r = ctx.perf.post("/api/client/campaign/search_promo/v2/products", {"page": page, "pageSize": 100})
+                part = r.get("products") or []
+                n += db.upsert("snap_ad_bid", parse_cpo_bids(ctx.code, ctx.date_msk, snap, part))
+                if len(part) < 100:
+                    break
+                page += 1
+        except ApiError as e:
+            errors.append("оплата за заказ: %s" % e)
+            log.warning("%s: ставки «оплата за заказ»: %s", ctx.code, e)
+    if errors and not n:
+        raise ApiError(0, "; ".join(errors)[:900], "ads_bids")
+    return n

@@ -12,6 +12,8 @@
 - Новый блок сбора = модуль в `ozondata/collectors/` с `register(Collector(...))`, импорт в `load_all()`,
   проба доступа в `probe.py`, ответ в `mock.py`, тест в `tests/`.
 - Новый показатель для «Аналитики» = колонка в `mart_daily_sku` + расчёт в `mart.rebuild` + строка в `mart.METRICS`.
+- Журнал событий — `ozondata/events.py` (новый детектор = функция detect_* в `rebuild`), скидка Озона —
+  `ozondata/discount.py`; оба пересчитываются после сбора (`runner.derived`), пороги — в `config.DEFAULT_SETTINGS`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

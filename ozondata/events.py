@@ -1,0 +1,578 @@
+"""Журнал событий: что менялось у товара, группы или магазина — и что было с заказами до и после.
+
+Авто-события находятся по уже собранным данным (снимки цен, акций, остатков, рекламы, заказы) и пересчитываются
+целиком после каждого сбора: повторный пересчёт даёт те же ключи, исчезнувшие — удаляются. Ручные события
+(сбой карточки, отказ кластера в приёмке и т. п.) вносятся во вкладке «События» и не трогаются.
+
+Окна «до/после»: после = [t, t+N ч), до = те же часы суток на целое число суток раньше
+(N=12 → за сутки до, N=24 → за сутки до, N=36 → за двое) — чтобы не сравнивать ночь с днём.
+"""
+import bisect
+import logging
+import math
+from datetime import date, datetime, timedelta, timezone
+
+from . import config, db
+
+log = logging.getLogger("ozondata.events")
+
+AUTO_TYPES = {
+    "seller_price": "Цена продавца",
+    "buyer_price": "Цена для покупателя",
+    "action_in": "Вошёл в акцию",
+    "action_out": "Вышел из акции",
+    "auto_action": "Автоприменение акций",
+    "price_index": "Индекс цены",
+    "cluster_in": "Появился в кластере",
+    "cluster_out": "Закончился в кластере",
+    "stock_low": "Мало остатка",
+    "ad_campaign": "Реклама: кампания",
+    "ad_bid": "Реклама: ставка",
+}
+MANUAL_TYPES = {
+    "card_fail": "Сбой карточки",
+    "returns_unchecked": "Непроверенные возвраты на склад",
+    "cluster_refused": "Кластер не принимает поставку",
+    "clearance": "Распродажа остатков",
+    "price_reason": "Причина изменения цены",
+    "other": "Другое",
+}
+TYPES = dict(AUTO_TYPES, **MANUAL_TYPES)
+COLORS = {"GREEN": "зелёный", "YELLOW": "жёлтый", "RED": "красный", "WITHOUT_INDEX": "без индекса",
+          "SUPER": "супер", "GOOD": "выгодный", "AVG": "умеренный", "BAD": "невыгодный"}
+MSK = timezone(timedelta(hours=3))
+
+
+# ---------------- время ----------------
+
+def ts(s):
+    """ISO UTC ('2026-12-01T10:00:00Z', '…00.123Z', '…+00:00') → секунды."""
+    if not s:
+        return None
+    s = str(s).replace(" ", "T")
+    try:
+        d = datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        try:
+            d = datetime.strptime(s[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
+    tail = s[19:]
+    off = 0
+    for sign in ("+", "-"):
+        if sign in tail:
+            hh, _, mm = tail.split(sign, 1)[1].partition(":")
+            try:
+                off = (int(hh[:2]) * 60 + int((mm or "0")[:2])) * (1 if sign == "+" else -1)
+            except ValueError:
+                off = 0
+    return d.replace(tzinfo=timezone.utc).timestamp() - off * 60
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def msk(t):
+    return datetime.fromtimestamp(t, MSK).strftime("%Y-%m-%d %H:%M")
+
+
+def msk_to_ts(s):
+    """'2026-12-01 10:30' / '2026-12-01T10:30' / '2026-12-01' по Москве → секунды."""
+    s = str(s).replace("T", " ").strip()
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:len(datetime(2000, 1, 1).strftime(f))], f).replace(tzinfo=MSK).timestamp()
+        except ValueError:
+            continue
+    raise ValueError("Не понял время: %s (нужно ГГГГ-ММ-ДД ЧЧ:ММ по Москве)" % s)
+
+
+def median(v):
+    v = sorted(v)
+    if not v:
+        return None
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def rnd(x, n=2):
+    return None if x is None else round(x, n)
+
+
+def _pct(a, b):
+    return (b / a - 1) * 100 if a else None
+
+
+# ---------------- данные ----------------
+
+class Orders:
+    """Заказы FBO без отмен, отсортированные по времени: по SKU, по группе, по магазину — для окон «до/после»."""
+
+    def __init__(self, shop):
+        self.groups = {r["sku"]: r["group_key"] for r in db.rows(
+            "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
+        rows = db.rows("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
+                          WHERE shop=? AND scheme='FBO' AND COALESCE(status,'') NOT LIKE 'cancelled%'
+                          AND created_at IS NOT NULL""", (shop,))
+        items = []
+        for r in rows:
+            t = ts(r["created_at"])
+            if t is None:
+                continue
+            items.append((t, r["sku"], float(r["q"] or 1), r["price"] or 0, r["cp"] or 0, r["date_msk"]))
+        items.sort()
+        self.items = items
+        self.by = {}
+        for it in items:
+            for k in (("sku", it[1]), ("group", self.groups.get(it[1])), ("shop", "")):
+                if k[1] is None:
+                    continue
+                lst = self.by.setdefault(k, ([], []))
+                lst[0].append(it[0])
+                lst[1].append(it)
+        self.last = items[-1][0] if items else None
+
+    def window(self, scope, key, t0, t1):
+        lst = self.by.get((scope, key))
+        if not lst:
+            return []
+        a = bisect.bisect_left(lst[0], t0)
+        b = bisect.bisect_left(lst[0], t1)
+        return lst[1][a:b]
+
+    def first_near(self, sku, t0, t1, value, tol, field=3):
+        """Первый заказ SKU в (t0, t1], у которого цена (field=3) или оплачено (4) близко к value."""
+        for it in self.window("sku", sku, t0 + 0.001, t1 + 0.001):
+            if it[field] and value and abs(it[field] / value - 1) <= tol:
+                return it[0]
+        return None
+
+
+def _stats(items):
+    q = sum(i[2] for i in items)
+    ps = sum(i[3] * i[2] for i in items if i[3])
+    pq = sum(i[2] for i in items if i[3])
+    cs = sum(i[4] * i[2] for i in items if i[4] and i[3])
+    cb = sum(i[3] * i[2] for i in items if i[4] and i[3])
+    cq = sum(i[2] for i in items if i[4] and i[3])
+    return {"q": q, "seller": ps / pq if pq else None, "buyer": cs / cq if cq else None,
+            "disc": (1 - cs / cb) * 100 if cb else None}
+
+
+# ---------------- поиск событий ----------------
+
+class _Found:
+    def __init__(self, shop, orders):
+        self.shop = shop
+        self.o = orders
+        self.rows = {}
+        self.offers = {r["sku"]: r["offer_id"] for r in db.rows(
+            "SELECT sku, offer_id FROM dim_sku WHERE shop=?", (shop,))}
+
+    def add(self, typ, key_extra, t, title, old=None, new=None, sku=None, scope="sku", cluster=None,
+            change=None, precision="snapshot", detail=None, key_time=None):
+        key = "%s:%s:%s:%s" % (typ, sku if sku is not None else "", key_extra or "", key_time or iso(t))
+        self.rows[key] = {
+            "shop": self.shop, "event_key": key, "at": iso(t), "at_msk": msk(t), "date_msk": msk(t)[:10],
+            "scope": scope, "sku": sku, "offer_id": self.offers.get(sku) if sku is not None else None,
+            "group_key": self.o.groups.get(sku) if sku is not None else None, "cluster": cluster,
+            "type": typ, "title": title, "old_value": _txt(old), "new_value": _txt(new), "change_pct": rnd(change, 1), "source": "auto",
+            "precision": precision, "detail": detail}
+
+
+def _txt(v):
+    if v is None:
+        return None
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v)
+
+
+def _levels(days, pct):
+    """[(дата, значение)] по дням → [(дата, было, стало)]: уровень меняется, если сдвиг ≥ pct %
+    и следующий день (если есть) подтверждает новый уровень — разовый выброс событием не считается."""
+    out = []
+    if not days:
+        return out
+    cur = days[0][1]
+    for i in range(1, len(days)):
+        d, v = days[i]
+        if not cur or not v:
+            continue
+        if abs(v / cur - 1) * 100 >= pct:
+            nxt = days[i + 1][1] if i + 1 < len(days) else None
+            # следующий день должен подтвердить новый уровень (или уйти ещё дальше в ту же сторону)
+            if nxt is not None and abs(nxt / v - 1) * 100 >= pct / 2 and (nxt - v) * (v - cur) <= 0:
+                continue
+            out.append((d, cur, v))
+            cur = v
+    return out
+
+
+def _by_day(items, field):
+    days = {}
+    for it in items:
+        if it[field] and it[3]:
+            days.setdefault(it[5], []).extend([it[field]] * max(1, int(round(it[2]))))
+    return sorted((d, median(v)) for d, v in days.items() if d)
+
+
+def detect_prices(f, cfg):
+    shop, o = f.shop, f.o
+    pct, bpct = float(cfg["event_price_pct"]), float(cfg["event_buyer_pct"])
+    snaps = {}
+    for r in db.rows("""SELECT sku, snapshot_at, COALESCE(marketing_seller_price, price) v, auto_action_enabled a,
+                               color_index c FROM snap_price WHERE shop=? AND sku IS NOT NULL ORDER BY snapshot_at""",
+                     (shop,)):
+        snaps.setdefault(r["sku"], []).append(r)
+    skus = {it[1] for it in o.items} | set(snaps)
+    seller_days = set()
+    for sku in skus:
+        items = o.window("sku", sku, 0, 1e12)
+        sn = snaps.get(sku) or []
+        first_snap = msk(ts(sn[0]["snapshot_at"]))[:10] if sn else "9999"
+        # цена продавца по заказам — за дни, когда снимков цен ещё не было
+        days = [x for x in _by_day(items, 3) if x[0] < first_snap]
+        for d, a, b in _levels(days, pct):
+            t0 = msk_to_ts(d)
+            t = o.first_near(sku, t0 - 1, t0 + 86400, b, pct / 200) or t0
+            f.add("seller_price", "orders", t, "Цена продавца %.0f → %.0f ₽ (по заказам)" % (a, b),
+                  rnd(a), rnd(b), sku, change=_pct(a, b), precision="order" if t != t0 else "day",
+                  key_time=d)
+            seller_days.add((sku, d))
+        # цена продавца, автоприменение, индекс цены — по снимкам
+        cur = prev = None
+        for r in sn:
+            t1 = ts(r["snapshot_at"])
+            if prev is not None:
+                tp = ts(prev["snapshot_at"])
+                v = r["v"]
+                if cur and v and abs(v / cur - 1) * 100 >= pct:
+                    t = o.first_near(sku, tp, t1, v, pct / 200)
+                    f.add("seller_price", "snap", t or t1, "Цена продавца %.0f → %.0f ₽" % (cur, v),
+                          rnd(cur), rnd(v), sku, change=_pct(cur, v), precision="order" if t else "snapshot",
+                          key_time=r["snapshot_at"])
+                    seller_days.add((sku, msk(t or t1)[:10]))
+                    cur = v
+                if r["a"] is not None and prev["a"] is not None and r["a"] != prev["a"]:
+                    f.add("auto_action", "", t1, "Автоприменение акций " + ("включено" if r["a"] else "выключено"),
+                          "вкл" if prev["a"] else "выкл", "вкл" if r["a"] else "выкл", sku)
+                if r["c"] and prev["c"] and r["c"] != prev["c"]:
+                    a, b = (COLORS.get(str(x).replace("COLOR_INDEX_", ""), x) for x in (prev["c"], r["c"]))
+                    f.add("price_index", "", t1, "Индекс цены: %s → %s" % (a, b), a, b, sku)
+            if cur is None and r["v"]:
+                cur = r["v"]
+            prev = r
+        # цена для покупателя (оплачено) по заказам
+        for d, a, b in _levels(_by_day(items, 4), bpct):
+            if (sku, d) in seller_days:
+                continue            # цену поменял продавец — это его событие
+            t0 = msk_to_ts(d)
+            t = o.first_near(sku, t0 - 1, t0 + 86400, b, bpct / 200, field=4) or t0
+            f.add("buyer_price", "", t, "Цена для покупателя %.0f → %.0f ₽" % (a, b),
+                  rnd(a), rnd(b), sku, change=_pct(a, b), precision="order" if t != t0 else "day", key_time=d)
+
+
+def _consecutive(rows, date_key="date_msk"):
+    """Строки по датам снимков → [(дата, строки)] по порядку."""
+    by = {}
+    for r in rows:
+        by.setdefault(r[date_key], []).append(r)
+    return sorted(by.items())
+
+
+def detect_actions(f):
+    titles = {r["action_id"]: r["title"] for r in db.rows(
+        "SELECT action_id, title FROM snap_action WHERE shop=? ORDER BY date_msk", (f.shop,))}
+    rows = db.rows("SELECT date_msk, action_id, sku, collected_at FROM snap_action_product WHERE shop=? AND sku IS NOT NULL",
+                   (f.shop,))
+    days = _consecutive(rows)
+    prev = None
+    for d, lst in days:
+        cur = {}
+        for r in lst:
+            cur.setdefault(r["sku"], set()).add(r["action_id"])
+        t = min(ts(r["collected_at"]) or msk_to_ts(d) for r in lst)
+        if prev is not None and len(cur) >= len(prev) * 0.3:
+            for sku in set(cur) | set(prev):
+                for aid in cur.get(sku, set()) - prev.get(sku, set()):
+                    f.add("action_in", aid, t, "Вошёл в акцию «%s»" % (titles.get(aid) or aid), None,
+                          titles.get(aid) or aid, sku, precision="day", key_time=d)
+                for aid in prev.get(sku, set()) - cur.get(sku, set()):
+                    f.add("action_out", aid, t, "Вышел из акции «%s»" % (titles.get(aid) or aid),
+                          titles.get(aid) or aid, None, sku, precision="day", key_time=d)
+        prev = cur
+
+
+def detect_stock(f, cfg):
+    o = f.o
+    rows = db.rows("""SELECT date_msk, sku, cluster_name, SUM(available) a, MIN(snapshot_at) s
+                      FROM snap_stock_cluster WHERE shop=? GROUP BY date_msk, sku, cluster_name""", (f.shop,))
+    days = _consecutive(rows)
+    # средние продажи в день за 14 дней до даты
+    sold, first = {}, {}
+    for it in o.items:
+        sold.setdefault((it[1], it[5]), 0)
+        sold[(it[1], it[5])] += it[2]
+        first.setdefault(it[1], it[5])
+    low_days = float(cfg["stock_low_days"])
+    prev, prev_low = None, {}
+    for d, lst in days:
+        cur, tot = {}, {}
+        t = min(ts(r["s"]) or msk_to_ts(d) for r in lst)
+        for r in lst:
+            a = r["a"] or 0
+            cur.setdefault(r["sku"], {})[r["cluster_name"] or "?"] = a
+            tot[r["sku"]] = tot.get(r["sku"], 0) + a
+        if prev is not None and len(cur) < len(prev) * 0.5:
+            continue                  # снимок неполный (сбор прервался) — сравнивать не с чем
+        d0 = date.fromisoformat(d)
+        for sku in set(cur) | set(prev or {}):
+            if prev is not None:
+                a, b = prev.get(sku, {}), cur.get(sku, {})
+                for cl in set(a) | set(b):
+                    if (a.get(cl) or 0) <= 0 < (b.get(cl) or 0):
+                        f.add("cluster_in", cl, t, "Появился в кластере %s (%d шт)" % (cl, b[cl]), 0, b[cl], sku,
+                              cluster=cl, key_time=d)
+                    elif (a.get(cl) or 0) > 0 >= (b.get(cl) or 0):
+                        f.add("cluster_out", cl, t, "Закончился в кластере %s" % cl, a[cl], 0, sku,
+                              cluster=cl, key_time=d)
+            # средние продажи за 14 дней до даты (у нового товара — за дни с первой продажи, если их ≥ 3)
+            span = min(14, (d0 - date.fromisoformat(first[sku])).days) if sku in first else 0
+            avg = sum(sold.get((sku, (d0 - timedelta(days=k)).isoformat()), 0)
+                      for k in range(1, span + 1)) / span if span >= 3 else 0
+            left = tot.get(sku, 0) / avg if avg > 0 else None
+            low = left is not None and left < low_days
+            if low and prev is not None and not prev_low.get(sku):
+                f.add("stock_low", "", t, "Мало остатка: %d шт — на %.1f дн. продаж" % (tot.get(sku, 0), left),
+                      None, "%.1f дн." % left, sku, detail="Продажи в среднем %.1f шт/день за %d дн." % (avg, span),
+                      key_time=d)
+            prev_low[sku] = low
+        prev = cur
+
+
+def detect_ads(f):
+    rows = db.rows("""SELECT date_msk, campaign_id, title, state, strategy, daily_budget, weekly_budget, budget,
+                             collected_at FROM ad_campaigns WHERE shop=? ORDER BY date_msk""", (f.shop,))
+    last = {}
+    states = {"CAMPAIGN_STATE_RUNNING": "работает", "CAMPAIGN_STATE_STOPPED": "остановлена",
+              "CAMPAIGN_STATE_INACTIVE": "не активна", "CAMPAIGN_STATE_ARCHIVED": "в архиве",
+              "CAMPAIGN_STATE_PLANNED": "запланирована", "CAMPAIGN_STATE_FINISHED": "закончилась"}
+    names = {"state": "статус", "strategy": "стратегия", "daily_budget": "дневной бюджет",
+             "weekly_budget": "недельный бюджет", "budget": "бюджет"}
+    for r in rows:
+        p = last.get(r["campaign_id"])
+        if p is not None:
+            t = msk_to_ts(r["date_msk"])
+            for k in names:
+                if (p[k] or None) != (r[k] or None) and not (p[k] is None and k != "state"):
+                    a, b = (states.get(x, x) if k == "state" else x for x in (p[k], r[k]))
+                    f.add("ad_campaign", "%s:%s" % (r["campaign_id"], k), t,
+                          "Кампания «%s»: %s %s → %s" % (r["title"] or r["campaign_id"], names[k], a, b),
+                          a, b, scope="shop", precision="day", key_time=r["date_msk"])
+        last[r["campaign_id"]] = r
+    # ставки по товарам (снимок раз в день)
+    bids = db.rows("""SELECT * FROM snap_ad_bid WHERE shop=? ORDER BY snapshot_at""", (f.shop,))
+    last = {}
+    for r in bids:
+        k = (r["campaign_id"], r["sku"])
+        p = last.get(k)
+        last[k] = r
+        if p is None:
+            continue
+        t1, tp = ts(r["snapshot_at"]), ts(p["snapshot_at"])
+        t = t1
+        prec = "snapshot"
+        ch = ts(r.get("bid_changed_at"))
+        if ch and tp < ch <= t1:
+            t, prec = ch, "exact"
+        kind = "оплата за заказ" if r["payment"] == "CPO" else "оплата за клик"
+        unit = "%" if r["payment"] == "CPO" else " ₽"
+        if p["bid"] is not None and r["bid"] is not None and abs(p["bid"] - r["bid"]) >= 0.005:
+            f.add("ad_bid", r["campaign_id"], t, "Ставка (%s): %g%s → %g%s" % (kind, p["bid"], unit, r["bid"], unit),
+                  p["bid"], r["bid"], r["sku"], change=_pct(p["bid"], r["bid"]), precision=prec,
+                  detail=_drr_note(f.shop, r["sku"], msk(t)[:10]), key_time=r["snapshot_at"])
+        if p["enabled"] is not None and r["enabled"] is not None and p["enabled"] != r["enabled"]:
+            f.add("ad_bid", r["campaign_id"] + ":on", t1, "Продвижение (%s) %s" % (
+                  kind, "включено" if r["enabled"] else "выключено"), p["enabled"], r["enabled"], r["sku"],
+                  key_time=r["snapshot_at"])
+        if (p["target_cir"] or None) != (r["target_cir"] or None) and p["target_cir"] is not None:
+            f.add("ad_bid", r["campaign_id"] + ":cir", t1, "Целевой ДРР кампании %s: %s%% → %s%%" % (
+                  r["campaign_id"], p["target_cir"], r["target_cir"]), p["target_cir"], r["target_cir"], r["sku"],
+                  key_time=r["snapshot_at"])
+
+
+def _drr_note(shop, sku, d):
+    """ДРР товара за 7 дней до и 7 дней после даты (по витрине)."""
+    d0 = date.fromisoformat(d)
+    out = []
+    for name, a, b in (("до", d0 - timedelta(days=7), d0 - timedelta(days=1)),
+                       ("после", d0 + timedelta(days=1), d0 + timedelta(days=7))):
+        r = db.rows("""SELECT SUM(ads_expense) e, SUM(orders_sum) s FROM mart_daily_sku
+                       WHERE shop=? AND sku=? AND date_msk BETWEEN ? AND ?""", (shop, sku, a.isoformat(), b.isoformat()))
+        if r and r[0]["s"]:
+            out.append("ДРР 7 дн. %s: %.1f%%" % (name, (r[0]["e"] or 0) / r[0]["s"] * 100))
+    return "; ".join(out) or None
+
+
+# ---------------- окна «до/после» ----------------
+
+def windows_for(o, ev, hours, now=None):
+    t = ts(ev["at"])
+    now = now or config.now_utc().timestamp()
+    out = []
+    scope = ev.get("scope") or "sku"
+    key = ev["sku"] if scope == "sku" else ev.get("group_key") if scope == "group" else ""
+    for n in hours:
+        k = max(1, math.ceil(n / 24))
+        a0, a1 = t, t + n * 3600
+        b0 = t - k * 86400
+        b1 = b0 + n * 3600
+        row = {"shop": ev["shop"], "event_key": ev["event_key"], "hours": n, "type": ev["type"], "scope": scope,
+               "sku": ev.get("sku"), "group_key": ev.get("group_key"), "date_msk": ev["date_msk"],
+               "before_from": iso(b0), "before_to": iso(b1), "after_from": iso(a0), "after_to": iso(a1),
+               "complete": 1 if a1 <= now else 0}
+        if key is None:
+            out.append(row)
+            continue
+        bf, af = _stats(o.window(scope, key, b0, b1)), _stats(o.window(scope, key, a0, a1))
+        row.update(orders_before=bf["q"], orders_after=af["q"], orders_change_pct=rnd(_pct(bf["q"], af["q"]), 1),
+                   seller_price_before=rnd(bf["seller"]), seller_price_after=rnd(af["seller"]),
+                   buyer_price_before=rnd(bf["buyer"]), buyer_price_after=rnd(af["buyer"]),
+                   ozon_disc_before=rnd(bf["disc"]), ozon_disc_after=rnd(af["disc"]),
+                   ozon_disc_change=rnd(af["disc"] - bf["disc"]) if None not in (af["disc"], bf["disc"]) else None)
+        g = o.groups.get(ev.get("sku")) if scope == "sku" else None
+        if g is not None:
+            gb = sum(i[2] for i in o.window("group", g, b0, b1))
+            ga = sum(i[2] for i in o.window("group", g, a0, a1))
+            row.update(group_share_before=rnd(bf["q"] / gb * 100, 1) if gb else None,
+                       group_share_after=rnd(af["q"] / ga * 100, 1) if ga else None)
+        out.append(row)
+    return out
+
+
+def refresh_windows(shop, keys=None, orders=None):
+    cfg = config.settings()
+    hours = cfg["event_windows_hours"]
+    o = orders or Orders(shop)
+    evs = db.rows("SELECT * FROM events WHERE shop=?", (shop,))
+    if keys is not None:
+        keys = set(keys)
+        evs = [e for e in evs if e["event_key"] in keys]
+    rows = []
+    for e in evs:
+        rows.extend(windows_for(o, e, hours))
+    c = db.connect()
+    if keys is None:
+        c.execute("DELETE FROM event_windows WHERE shop=? AND (hours NOT IN (%s) OR event_key NOT IN "
+                  "(SELECT event_key FROM events WHERE shop=?))" % ",".join("?" * len(hours)),
+                  [shop] + list(hours) + [shop])
+    for i in range(0, len(rows), 2000):
+        db.upsert("event_windows", rows[i:i + 2000])
+    return len(rows)
+
+
+# ---------------- пересчёт ----------------
+
+def rebuild(shop):
+    """Найти авто-события магазина заново, удалить исчезнувшие, посчитать окна. → число событий."""
+    cfg = config.settings()
+    o = Orders(shop)
+    f = _Found(shop, o)
+    for fn in (lambda: detect_prices(f, cfg), lambda: detect_actions(f), lambda: detect_stock(f, cfg),
+               lambda: detect_ads(f)):
+        try:
+            fn()
+        except Exception:
+            log.exception("%s: часть журнала событий не посчиталась", shop)
+    new = list(f.rows.values())
+    old = {r["event_key"] for r in db.rows("SELECT event_key FROM events WHERE shop=? AND source='auto'", (shop,))}
+    gone = list(old - set(f.rows))
+    c = db.connect()
+    for i in range(0, len(gone), 500):
+        part = gone[i:i + 500]
+        c.execute("DELETE FROM events WHERE shop=? AND source='auto' AND event_key IN (%s)" % ",".join("?" * len(part)),
+                  [shop] + part)
+    for i in range(0, len(new), 2000):
+        db.upsert("events", new[i:i + 2000])
+    refresh_windows(shop, orders=o)
+    log.info("%s: журнал событий — %d авто-событий", shop, len(new))
+    return len(new)
+
+
+# ---------------- ручные события и выборка для интерфейса ----------------
+
+def save_manual(b):
+    shop = b["shop"]
+    key = b.get("event_key")
+    if key and not key.startswith("m:"):
+        # у авто-события можно поменять только комментарий
+        db.update("events", {"shop": shop, "event_key": key}, {"comment": b.get("comment") or None})
+        return key
+    typ = b.get("type") or "other"
+    if typ not in MANUAL_TYPES:
+        raise ValueError("Тип ручного события: " + ", ".join(MANUAL_TYPES))
+    t = msk_to_ts(b["at_msk"])
+    scope = b.get("scope") or ("sku" if b.get("sku") else "group" if b.get("group_key") else "shop")
+    sku = int(b["sku"]) if scope == "sku" and str(b.get("sku") or "").strip() else None
+    if scope == "sku" and sku is None:
+        raise ValueError("Укажите SKU")
+    group = b.get("group_key") or None
+    if sku is not None:
+        g = db.rows("SELECT group_key FROM sku_groups WHERE shop=? AND sku=?", (shop, sku))
+        group = g[0]["group_key"] if g else group
+    if scope == "group" and not group:
+        raise ValueError("Укажите группу")
+    off = db.rows("SELECT offer_id FROM dim_sku WHERE shop=? AND sku=?", (shop, sku)) if sku else []
+    if not key:
+        key = "m:%d" % int(config.now_utc().timestamp() * 1000)
+    title = (b.get("title") or "").strip() or MANUAL_TYPES[typ] + (" — " + b["cluster"] if b.get("cluster") else "")
+    db.upsert("events", [{
+        "shop": shop, "event_key": key, "at": iso(t), "at_msk": msk(t), "date_msk": msk(t)[:10], "scope": scope,
+        "sku": sku, "offer_id": off[0]["offer_id"] if off else None, "group_key": group,
+        "cluster": b.get("cluster") or None, "type": typ, "title": title,
+        "old_value": b.get("old_value") or None, "new_value": b.get("new_value") or None, "change_pct": None,
+        "source": "manual", "precision": "exact", "detail": None, "comment": b.get("comment") or None}])
+    refresh_windows(shop, [key])
+    return key
+
+
+def delete_manual(shop, key):
+    if not str(key).startswith("m:"):
+        raise ValueError("Удалить можно только ручное событие")
+    c = db.connect()
+    c.execute("DELETE FROM events WHERE shop=? AND event_key=?", (shop, key))
+    c.execute("DELETE FROM event_windows WHERE shop=? AND event_key=?", (shop, key))
+
+
+def listing(b):
+    hours = int(b.get("hours") or config.settings()["event_windows_hours"][0])
+    where, args = ["1=1"], [hours]
+    for k, col in (("shop", "e.shop"), ("source", "e.source")):
+        if b.get(k):
+            where.append(col + "=?")
+            args.append(b[k])
+    if b.get("types"):
+        where.append("e.type IN (%s)" % ",".join("?" * len(b["types"])))
+        args.extend(b["types"])
+    if b.get("from"):
+        where.append("e.date_msk >= ?")
+        args.append(b["from"])
+    if b.get("to"):
+        where.append("e.date_msk <= ?")
+        args.append(b["to"])
+    if b.get("q"):
+        q = "%" + str(b["q"]).strip() + "%"
+        where.append("(CAST(e.sku AS TEXT) LIKE ? OR e.offer_id LIKE ? OR e.group_key LIKE ? OR e.title LIKE ?)")
+        args.extend([q] * 4)
+    limit = min(int(b.get("limit") or 1000), 5000)
+    rows = db.rows("""SELECT e.*, w.complete, w.orders_before, w.orders_after, w.orders_change_pct,
+                             w.seller_price_before, w.seller_price_after, w.buyer_price_before, w.buyer_price_after,
+                             w.ozon_disc_before, w.ozon_disc_after, w.ozon_disc_change,
+                             w.group_share_before, w.group_share_after
+                      FROM events e LEFT JOIN event_windows w
+                        ON w.shop=e.shop AND w.event_key=e.event_key AND w.hours=?
+                      WHERE %s ORDER BY e.at DESC LIMIT %d""" % (" AND ".join(where), limit), args)
+    return {"events": rows, "types": TYPES, "manual_types": MANUAL_TYPES,
+            "hours": config.settings()["event_windows_hours"], "hours_selected": hours}

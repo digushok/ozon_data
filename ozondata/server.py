@@ -244,6 +244,10 @@ def api_analytics(b):
 def api_settings(b):
     old = config.settings().get("schemes")
     s = config.save_settings(b)
+    if any(k in b for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
+                            "promo_drop_pct")):
+        from . import runner
+        threading.Thread(target=lambda: [runner.derived(x["code"]) for x in shops.all_shops()], daemon=True).start()
     if s.get("schemes") != old:
         threading.Thread(target=_rebuild_all_marts, daemon=True).start()
     return {"settings": s}
@@ -277,6 +281,15 @@ def _guarded_rebuild():
         _rebuild_if_new_metrics()
     except Exception:
         log.exception("Пересчёт витрины после обновления не удался")
+    # журнал событий и скидка Озона появились в новой версии — посчитать по уже собранному, не дожидаясь сбора
+    from . import runner
+    for s in shops.all_shops():
+        try:
+            if not db.rows("SELECT 1 FROM discount_batch WHERE shop=? LIMIT 1", (s["code"],)) and \
+                    db.rows("SELECT 1 FROM hist_posting_item WHERE shop=? LIMIT 1", (s["code"],)):
+                runner.derived(s["code"])
+        except Exception:
+            log.exception("Журнал событий %s не посчитался", s["code"])
 
 
 def _rebuild_all_marts():
@@ -290,6 +303,41 @@ def _rebuild_all_marts():
             mart.rebuild(s["code"], (first and first[0]["d"]) or None)
         except Exception:
             log.exception("Витрина %s не пересчиталась", s["code"])
+
+
+def api_events(b):
+    from . import events
+    return events.listing(b)
+
+
+def api_event_save(b):
+    from . import events
+    return {"ok": True, "event_key": events.save_manual(b)}
+
+
+def api_event_delete(b):
+    from . import events
+    events.delete_manual(b["shop"], b["event_key"])
+    return {"ok": True}
+
+
+def api_discount(b):
+    from . import discount
+    return discount.view(b)
+
+
+def api_discount_launch(b):
+    from . import discount
+    discount.set_launch(b["shop"], b["group"], b.get("date") or "")
+    return {"ok": True}
+
+
+def api_derived_rebuild(b):
+    from . import runner
+    for s in shops.all_shops():
+        if not b.get("shop") or b["shop"] == s["code"]:
+            runner.derived(s["code"])
+    return {"ok": True}
 
 
 def api_log(b):
@@ -306,6 +354,9 @@ ROUTES = {
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
     "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics, "/api/yesterday": api_yesterday,
     "/api/settings": api_settings, "/api/log": api_log,
+    "/api/events": api_events, "/api/event/save": api_event_save, "/api/event/delete": api_event_delete,
+    "/api/discount": api_discount, "/api/discount/launch": api_discount_launch,
+    "/api/derived/rebuild": api_derived_rebuild,
 }
 
 

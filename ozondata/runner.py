@@ -157,6 +157,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
             mart.rebuild(shop["code"], mart_from.get(shop["code"]))
         except Exception:
             log.error("Витрина %s не пересчиталась:\n%s", shop["code"], traceback.format_exc())
+        derived(shop["code"])
     errors = [r for r in report if r["status"] == "error"]
     oks = [r for r in report if r["status"] == "ok"]
     status = "ok" if not errors else ("partial" if oks else "error")
@@ -166,6 +167,16 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None, active={})
     log.info("Запуск %s закончен (%s):\n%s", run_id, status, summary)
     return {"run_id": run_id, "status": status, "slot": slot, "items": report, "summary": summary}
+
+
+def derived(code):
+    """Журнал событий и скидка Озона — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
+    from . import discount, events
+    for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild)):
+        try:
+            fn(code)
+        except Exception:
+            log.error("%s: %s не пересчитался:\n%s", code, name, traceback.format_exc())
 
 
 def summarize(report):

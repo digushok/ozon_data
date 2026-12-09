@@ -27,6 +27,8 @@ b { font-weight: 600; }
 .tabs { display: flex; gap: 4px; background: #e9eaf2; padding: 4px; border-radius: 999px; }
 .tabs button { border: 0; background: none; padding: 7px 18px; border-radius: 999px; cursor: pointer; color: var(--ink2); font-weight: 500; transition: background .15s, color .15s; }
 .tabs button:hover { color: var(--ink); }
+.tabs button { white-space: nowrap; }
+@media (max-width: 1440px) { .tabs button { padding: 7px 12px; } }
 .tabs button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(20, 22, 31, .12); }
 .shop { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .shop select { min-width: 190px; background: var(--card); border-radius: 999px; padding-left: 14px; box-shadow: var(--shadow); }
@@ -480,3 +482,30 @@ body.noscroll { overflow: hidden; }
   #anFilters .pick-row { flex-wrap: wrap; }
   #anFilters .pick-row .pk { flex: 1 1 55%; }
 }
+
+/* ---------------- события и скидка Озона ---------------- */
+.nowrap { white-space: nowrap; }
+.form3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 18px; }
+.form3 .wide { grid-column: 1 / -1; }
+.sub-card { background: var(--field); box-shadow: none; margin: 0 0 16px; }
+.sub-card input, .sub-card select { background: #fff; }
+.grid.ev td { vertical-align: top; font-size: 13px; }
+.grid.ev td .chip { font-size: 12px; padding: 2px 8px; margin-bottom: 3px; }
+.grid.ev .evcr { display: flex; gap: 4px; margin-top: 4px; }
+.grid.ev input.evc { width: 100%; min-width: 160px; padding: 3px 8px; font-size: 12.5px; background: transparent; }
+.grid.ev input.evc:hover, .grid.ev input.evc:focus { background: var(--field); }
+.grid.ev td:nth-child(3) { min-width: 260px; }
+.dl { font-size: 12px; font-weight: 600; }
+.dl.up { color: var(--err); }
+.dl.down { color: var(--ok); }
+#evQ { min-width: 240px; }
+#dsInfo span { white-space: nowrap; }
+#dsInfo input[type=date] { padding: 4px 8px; }
+details.more { margin-top: 14px; }
+details.more > summary { cursor: pointer; color: var(--accent); font-weight: 500; font-size: 13px; }
+.kpis { display: flex; flex-wrap: wrap; gap: 12px; }
+.kpis .kpi { background: var(--field); border-radius: var(--r-md); padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 240px; }
+.kpis .kpi span { color: var(--muted); font-size: 12.5px; }
+.kpis .kpi b { font-size: 24px; letter-spacing: -.01em; }
+.kpis .kpi small { color: var(--ink2); font-size: 12px; }
+@media (max-width: 760px) { .form3 { grid-template-columns: 1fr; } #evQ { min-width: 0; width: 100%; } }

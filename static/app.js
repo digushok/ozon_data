@@ -69,7 +69,8 @@ function showTab(name) {
 // Загрузка вкладки. Если сервер ещё запускается или был занят и вкладка не загрузилась, она
 // перезагружается сама при следующем опросе (раньше оставалась пустой, пока не переключишь вкладку).
 const LOADERS = { analytics: () => loadAnalytics(), data: () => loadData(), groups: () => loadGroups(),
-                  journal: () => loadJournal(), settings: () => loadProbe() };
+                  journal: () => loadJournal(), settings: () => loadProbe(),
+                  events: () => loadEvents(), discount: () => loadDiscount() };
 const TAB = { name: null, failed: false, busy: false };
 async function loadTab(name) {
   TAB.name = name; TAB.failed = false;
@@ -513,6 +514,11 @@ function renderSettings() {
   $("#stDaily").value = st.daily_at;
   $("#stHist").value = st.history_days;
   $("#stPaused").checked = !!st.paused;
+  $("#stEvH").value = (st.event_windows_hours || [12, 24]).join(", ");
+  $("#stEvP").value = st.event_price_pct;
+  $("#stEvB").value = st.event_buyer_pct;
+  $("#stEvS").value = st.stock_low_days;
+  $("#stEvD").value = st.promo_drop_pct;
   if (!document.activeElement?.closest(".schemes")) $$("input[name=scheme]").forEach((c) => { c.checked = (st.schemes || ["FBO"]).includes(c.value); });
   $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
     <p class="muted small">Папка данных: <span class="mono">${esc(S.data_dir)}</span></p>
@@ -522,6 +528,15 @@ $("#stSave").addEventListener("click", async () => {
   try {
     await api("/api/settings", { price_every_hours: +$("#stEvery").value, daily_at: $("#stDaily").value, history_days: +$("#stHist").value, paused: $("#stPaused").checked });
     toast("Сохранено");
+    refresh();
+  } catch (e) { toast(e.message, true); }
+});
+
+$("#stEvSave").addEventListener("click", async () => {
+  try {
+    await api("/api/settings", { event_windows_hours: $("#stEvH").value, event_price_pct: +$("#stEvP").value,
+      event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value });
+    toast("Сохранено — журнал событий и скидка пересчитываются");
     refresh();
   } catch (e) { toast(e.message, true); }
 });

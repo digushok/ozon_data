@@ -21,6 +21,8 @@
       <button data-tab="analytics">Аналитика</button>
       <button data-tab="data">Данные</button>
       <button data-tab="groups">Группы SKU</button>
+      <button data-tab="events">События</button>
+      <button data-tab="discount">Скидка</button>
       <button data-tab="journal">Журнал</button>
       <button data-tab="settings">Настройки</button>
     </nav>
@@ -32,6 +34,8 @@
     <button data-tab="analytics">Аналитика</button>
     <button data-tab="data">Данные</button>
     <button data-tab="groups">Группы SKU</button>
+    <button data-tab="events">События</button>
+    <button data-tab="discount">Скидка</button>
     <button data-tab="journal">Журнал</button>
     <button data-tab="settings">Настройки</button>
   </nav>
@@ -171,6 +175,57 @@
     </div>
   </section>
 
+  <!-- ======================= СОБЫТИЯ ======================= -->
+  <section id="tab-events" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>События</h2><p class="sub">Что менялось у товаров и магазина и что было с заказами FBO до и после. Авто-события программа находит сама после каждого сбора (цены, акции, индекс цены, остатки по кластерам, реклама); остальное — «+ Событие». «До» — те же часы суток на сутки раньше.</p></div>
+        <div class="actions"><select id="evShop" class="pill-select hidden"></select><button class="btn soft" id="evAdd">+ Событие</button></div></div>
+      <div class="opts">
+        <input type="search" id="evQ" placeholder="SKU, артикул, группа, текст" autocomplete="off">
+        <select id="evType" class="pill-select"></select>
+        <select id="evSrc" class="pill-select"><option value="">Все</option><option value="auto">Авто</option><option value="manual">Ручные</option></select>
+        <label class="inl small">с <input type="date" id="evFrom"></label><label class="inl small">по <input type="date" id="evTo"></label>
+        <label class="inl small">Окно <select id="evHours" class="pill-select"></select></label>
+        <span class="muted small" id="evN"></span>
+      </div>
+      <div class="card sub-card hidden" id="evForm">
+        <div class="form3">
+          <label class="fld">Когда (по Москве)<input type="datetime-local" id="efAt"></label>
+          <label class="fld">Что<select id="efType"></select></label>
+          <label class="fld">К чему<select id="efScope"><option value="sku">Товар (SKU)</option><option value="group">Группа SKU</option><option value="shop">Весь магазин</option></select></label>
+          <label class="fld" id="efSkuL">SKU<input id="efSku" inputmode="numeric" list="efSkuList"><datalist id="efSkuList"></datalist></label>
+          <label class="fld hidden" id="efGroupL">Группа<select id="efGroup"></select></label>
+          <label class="fld">Кластер (если важно)<input id="efCluster"></label>
+          <label class="fld">Было<input id="efOld"></label>
+          <label class="fld">Стало<input id="efNew"></label>
+          <label class="fld wide">Комментарий<input id="efComment"></label>
+        </div>
+        <div class="row"><button class="btn primary" id="efSave">Сохранить</button><button class="btn ghost" id="efCancel">Отмена</button></div>
+      </div>
+      <div class="scroll"><table class="grid ev" id="evTable"></table></div>
+    </div>
+  </section>
+
+  <!-- ======================= СКИДКА ======================= -->
+  <section id="tab-discount" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Скидка Озона по дням жизни партии</h2><p class="sub">Скидка Озона = 1 − «Оплачено покупателем» / цена продавца, по заказам FBO без отмен. День 0 — старт партии: первый день, когда цена стала на <span id="dsDrop">20</span>% ниже цены первой продажи (правило «Поставок»), или дата, заданная вручную. Линия — медиана по штукам, полоса — от 25-го до 75-го перцентиля.</p></div>
+        <div class="actions"><select id="dsShop" class="pill-select hidden"></select><select id="dsGroup" class="pill-select"></select></div></div>
+      <div class="opts" id="dsInfo"></div>
+      <div class="chart" id="dsChart"></div>
+      <div class="chart-legend" id="dsLegend"></div>
+      <details class="more"><summary>Таблица по дням</summary><div class="scroll"><table class="grid" id="dsTable"></table></div></details>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Магазин в целом</h2><p class="sub">Запасной вариант для новой партии без своей истории: скидка Озона по всем заказам за последние 2 и 4 недели (до вчера).</p></div></div>
+      <div id="dsRecent"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Как меняется скидка после событий</h2><p class="sub">По журналу событий: насколько скидка Озона в окне «после» отличается от «до» (п.п.), медиана и разброс по всем событиям этого типа.</p></div></div>
+      <div class="scroll"><table class="grid" id="dsEff"></table></div>
+    </div>
+  </section>
+
   <!-- ======================= ЖУРНАЛ ======================= -->
   <section id="tab-journal" class="tab hidden">
     <div class="card">
@@ -230,6 +285,17 @@
         <div class="row"><button class="btn primary" id="stSave">Сохранить</button></div>
       </div>
       <div class="card">
+        <div class="card-h"><div><h2>События и скидка Озона</h2><p class="sub">Пороги, по которым программа отмечает события, и правило старта партии. После сохранения журнал и скидка пересчитываются по уже собранному.</p></div></div>
+        <div class="form2">
+          <label class="fld">Окна «до/после», часов (через запятую)<input id="stEvH" placeholder="12, 24"></label>
+          <label class="fld">Изменение цены продавца — событие от, %<input type="number" id="stEvP" min="0.5" max="90" step="0.5"></label>
+          <label class="fld">Изменение цены для покупателя — событие от, %<input type="number" id="stEvB" min="0.5" max="90" step="0.5"></label>
+          <label class="fld">«Мало остатка» — хватит меньше чем на, дней продаж<input type="number" id="stEvS" min="1" max="90"></label>
+          <label class="fld">Старт партии: цена ниже первой продажи на, %<input type="number" id="stEvD" min="1" max="90"></label>
+        </div>
+        <div class="row"><button class="btn primary" id="stEvSave">Сохранить</button></div>
+      </div>
+      <div class="card">
         <div class="card-h"><div><h2>О программе</h2></div></div>
         <div id="about"></div>
       </div>
@@ -239,5 +305,6 @@
 <div class="foot-bar" id="footBar"></div>
 <script src="app.js"></script>
 <script src="analytics.js"></script>
+<script src="events.js"></script>
 </body>
 </html>

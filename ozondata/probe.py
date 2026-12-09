@@ -174,6 +174,20 @@ def run(shop, opener=None, save_raw=True):
                     record("performance", "Реклама", method, "ok", 200, "")
                 except ApiError as e:
                     record("performance", "Реклама", method, _status_of(e), e.status or None, e.message)
+            cpc = [c for c in lst if c.get("advObjectType") == "SKU"]
+            bid_probes = []
+            if cpc:
+                bid_probes.append(("/api/client/campaign/{id}/v2/products", lambda: perf.get(
+                    "/api/client/campaign/%s/v2/products" % cpc[0].get("id"), {"page": 1, "pageSize": 1})))
+            if caps["ads_cpo"]:
+                bid_probes.append(("/api/client/campaign/search_promo/v2/products", lambda: perf.post(
+                    "/api/client/campaign/search_promo/v2/products", {"page": 1, "pageSize": 1})))
+            for method, call in bid_probes:
+                try:
+                    call()
+                    record("performance", "Реклама: ставки", method, "ok", 200, "")
+                except ApiError as e:
+                    record("performance", "Реклама: ставки", method, _status_of(e), e.status or None, e.message)
         except ApiError as e:
             record("performance", "Реклама", "/api/client/token", _status_of(e), e.status or None, e.message)
 
