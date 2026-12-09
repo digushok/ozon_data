@@ -75,5 +75,5 @@
 | price_eod, old_price_eod, min_price_eod, price_index_color_eod, idx_ozon_value_eod | последний снимок дня из snap_price |
 | in_actions_count, action_ids, max_action_discount | snap_action_product за день |
 | stock_available_eod, stock_transit_eod | snap_stock_cluster (сумма по кластерам) |
-| content_rating, review_rating_avg | snap_content_rating, hist_review |
+| content_rating, product_rating, product_reviews, product_reviews_new | snap_content_rating, hist_review (накопительно по дате публикации) |
 | snapshot_missed_flag | если в этот день есть пропущенные слоты снимков |

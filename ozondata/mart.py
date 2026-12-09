@@ -69,6 +69,9 @@ METRICS = [
     ("ozon_actions", "В скольких акциях Озона участвует", "num", "avg"),
     ("action_price_min", "Цена по акции Озона (самая низкая), ₽", "rub", "avg"),
     ("content_rating", "Контент-рейтинг карточки, 0–100", "num", "avg"),
+    ("product_rating", "Средняя оценка товара покупателями, 1–5", "num", "avg"),
+    ("product_reviews", "Отзывов на товар всего", "int", "level"),
+    ("product_reviews_new", "Новых отзывов за день", "int", "sum"),
     ("shop_localization", "Индекс локализации магазина, %", "pct", "avg"),
     ("shop_review_avg", "Средняя оценка товаров магазина", "num", "avg"),
     ("shop_price_green", "Рейтинг продавца: выгодный индекс цен", "num", "avg"),
@@ -322,6 +325,8 @@ def rebuild(shop, date_from=None, date_to=None):
     for k, v in fin.items():
         rows[k].update(v)
 
+    _reviews(shop, date_to, rows)
+
     missed = {r["d"] for r in db.rows("""SELECT DISTINCT substr(slot,1,10) AS d FROM snapshot_slots
                                          WHERE shop=? AND status='missed' AND slot BETWEEN ? AND ?""",
                                       (shop, date_from, date_to + "T99"))}
@@ -334,6 +339,45 @@ def rebuild(shop, date_from=None, date_to=None):
         r.update(vals)
         out.append(r)
     return db.upsert("mart_daily_sku", out)
+
+
+def _reviews(shop, date_to, rows):
+    """Оценка товара покупателями на конец каждого дня — накопительно по дате публикации отзыва (по Москве).
+
+    Отзывы, опубликованные позже дня, в его значения не попадают. Средняя — по отзывам, которые участвуют
+    в рейтинге (is_rating_participant; неизвестно — считается участвующим). Отзывы не собираются (нет подписки) —
+    колонки пустые; собираются, но у товара их нет — product_reviews = 0.
+    """
+    import bisect
+    collected = db.rows("""SELECT 1 FROM run_methods WHERE shop=? AND collector='reviews' AND status='ok' LIMIT 1""",
+                        (shop,)) or db.rows("SELECT 1 FROM hist_review WHERE shop=? LIMIT 1", (shop,))
+    if not collected:
+        return
+    days, cum = defaultdict(list), defaultdict(list)     # sku → дни; sku → (всего, сумма оценок, их число)
+    tot = s = k = 0
+    prev = None
+    for r in db.rows("""SELECT sku, date_msk, COUNT(*) n,
+                               SUM(CASE WHEN rating BETWEEN 1 AND 5 AND COALESCE(is_rating_participant, 1)=1
+                                        THEN rating END) s,
+                               SUM(CASE WHEN rating BETWEEN 1 AND 5 AND COALESCE(is_rating_participant, 1)=1
+                                        THEN 1 ELSE 0 END) k
+                        FROM hist_review WHERE shop=? AND sku IS NOT NULL AND date_msk IS NOT NULL AND date_msk<=?
+                        GROUP BY sku, date_msk ORDER BY sku, date_msk""", (shop, date_to)):
+        if r["sku"] != prev:
+            tot = s = k = 0
+            prev = r["sku"]
+        tot, s, k = tot + r["n"], s + (r["s"] or 0), k + (r["k"] or 0)
+        days[r["sku"]].append(r["date_msk"])
+        cum[r["sku"]].append((tot, s, k, r["n"]))
+    for (sku, d), r in rows.items():
+        lst = days.get(sku) or []
+        i = bisect.bisect_right(lst, d) - 1
+        if i < 0:
+            r.update(product_reviews=0, product_reviews_new=0, product_rating=None)
+            continue
+        tot, s, k, n = cum[sku][i]
+        r.update(product_reviews=tot, product_reviews_new=n if lst[i] == d else 0,
+                 product_rating=round(s / k, 4) if k else None)
 
 
 def scheme_filter(schemes, alias="mart_daily_sku"):

@@ -37,6 +37,23 @@ CREATED = {101: "2026-11-01T10:00:00Z", 102: "2026-11-20T22:30:00Z", 103: "2026-
            104: "2026-11-20T22:40:00Z"}
 
 
+def review(rid, sku, rating, published_at, status="PROCESSED", participant=True):
+    return {"id": rid, "sku": sku, "rating": rating, "published_at": published_at, "status": status,
+            "order_status": "DELIVERED", "is_rating_participant": participant}
+
+
+def default_reviews():
+    """Отзывы за последние три недели (от сегодняшнего дня): 9001 — шесть, 9003 — два, 9002 и 9004 — без отзывов."""
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc).date()
+
+    def at(days_ago, hhmm="10:00"):
+        return "%sT%s:00Z" % ((today - timedelta(days=days_ago)).isoformat(), hhmm)
+    return [review("r1", 9001, 5, at(20)), review("r2", 9001, 4, at(12)), review("r3", 9001, 5, at(12, "15:30")),
+            review("r4", 9001, 3, at(6), "VIEWED"), review("r5", 9001, 1, at(3), "NEW", participant=False),
+            review("r6", 9001, 5, at(2), "NEW"), review("r7", 9003, 5, at(9)), review("r8", 9003, 2, at(4))]
+
+
 def _days(a, b):
     d, end = date.fromisoformat(a[:10]), date.fromisoformat(b[:10])
     while d <= end:
@@ -81,6 +98,7 @@ class MockOzon:
         self.reports = {}                   # UUID → (вид, параметры), для асинхронных отчётов рекламы
         self.wb = {k: list(v) for k, v in WB_PRODUCTS.items()}   # тест может поменять цену или убрать карточку
         self.wb_format = "v4"               # v4 — {"products": [...]}, v2 — {"data": {"products": [...]}}
+        self.review_items = default_reviews()  # отзывы на свои товары (тест может заменить список)
 
     def __call__(self, req, timeout):
         url = urllib.parse.urlparse(req.full_url)
@@ -366,7 +384,33 @@ class MockOzon:
     def _v2_review_count(self, b, q, r):
         if not self.reviews:
             return _err(r, 403, "Доступно для продавцов с подпиской Управление отзывами")
-        return {"total": 10}
+        return {"total": len(self.review_items)}
+
+    def _v2_review_list(self, b, q, r):
+        if not self.reviews:
+            return _err(r, 403, "Доступно для продавцов с подпиской Управление отзывами или Premium Pro")
+        lim = b.get("limit")
+        if not isinstance(lim, int) or not 20 <= lim <= 100:
+            return _err(r, 400, "limit must be between 20 and 100")
+        f = b.get("filters") or {}
+        items = sorted(self.review_items, key=lambda x: (x["published_at"], x["id"]))
+        if f.get("published_from"):
+            items = [x for x in items if x["published_at"] >= f["published_from"]]
+        if f.get("published_to"):
+            items = [x for x in items if x["published_at"] < f["published_to"]]
+        if f.get("skus"):
+            items = [x for x in items if str(x["sku"]) in {str(s) for s in f["skus"]}]
+        if f.get("status") not in (None, "ALL"):
+            items = [x for x in items if x["status"] == f["status"]]
+        if b.get("sort_dir") == "DESC":
+            items.reverse()
+        if b.get("last_id"):
+            ids = [x["id"] for x in items]
+            items = items[ids.index(b["last_id"]) + 1:] if b["last_id"] in ids else []
+        page = items[:lim]
+        return {"reviews": [dict(x, text="Текст отзыва", comments_amount=0, photos_amount=0, videos_amount=0)
+                            for x in page],
+                "has_next": len(items) > lim, "last_id": page[-1]["id"] if page else ""}
 
     def _v1_analytics_data(self, b, q, r):
         metrics = b.get("metrics") or []

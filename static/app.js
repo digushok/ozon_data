@@ -43,8 +43,8 @@ const CAPS = [
   ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
   ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"], ["wb_public", "Карточки WB"],
 ];
-const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_wb: "Цены конкурентов WB" };
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB" };
+const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_wb: "Цены конкурентов WB", reviews: "Отзывы на товары" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB", reviews: "Отзывы на товары (подписка «Управление отзывами» или Premium Pro)" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
