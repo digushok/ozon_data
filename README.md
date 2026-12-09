@@ -183,7 +183,7 @@ python -m ozondata collect --shop all --what all
 ```
 
 ```bash
-python -m ozondata collect --shop M1 --what prices
+python -m ozondata collect --shop "Мой магазин" --what prices
 ```
 
 ```bash
@@ -195,18 +195,20 @@ python -m ozondata export --tables mart_daily_sku,snap_price --from 2026-11-01 -
 ```
 
 ```bash
-python -m ozondata probe --shop M2
+python -m ozondata probe --shop "Мой магазин"
 ```
 
 `--format`: `csv` (для Excel: UTF-8 с BOM, разделитель «;», десятичная запятая; `--decimal .` — точка),
-`xlsx`, `parquet` (для pandas / Power BI).
+`xlsx`, `parquet` (для pandas / Power BI). `--shop` — название магазина как в «Настройках»
+(несколько — через запятую), по умолчанию все. В CSV и XLSX магазин — колонкой `shop_name` (название),
+в Parquet — ещё и `shop` (внутренний ключ).
 
 ## Данные
 
 Всё лежит в одной папке `data/` (на сервере — в томе `/data`):
 
-- `ozon.db` — база SQLite; в каждой таблице есть `shop` (M1, M2, …) и `collected_at`;
-  связь — по магазину + SKU + дате или номеру отправления;
+- `ozon.db` — база SQLite; в каждой таблице есть `shop` (внутренний ключ магазина; название — в таблице
+  `dim_shop`) и `collected_at`; связь — по магазину + SKU + дате или номеру отправления;
 - `raw/` — сжатые исходные ответы Озона (можно пересчитать таблицы без повторных запросов);
 - `exports/` — выгрузки; `logs/app.log` — журнал (ротация 5 × 5 МБ);
 - описание всех таблиц и колонок — [docs/03_data_dictionary.md](docs/03_data_dictionary.md).
@@ -229,7 +231,7 @@ python -m ozondata probe --shop M2
 
 Восстановить: остановить контейнер, положить файлы из архива в папку данных (`data/`, на сервере — том `/data`),
 удалить старые `ozon.db-wal` / `ozon.db-shm`, запустить. Без `shops.json` магазины добавьте заново в «Настройках»
-с теми же кодами (M1, M2…) — данные в базе привязаны к коду.
+под теми же названиями — собранные данные снова к ним привяжутся (по таблице `dim_shop`).
 
 ## Разработка
 

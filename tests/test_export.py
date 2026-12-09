@@ -48,9 +48,10 @@ class ExportTest(DataTest):
         raw = open(os.path.join(r["folder"], "snap_price.csv"), "rb").read()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "нужен BOM для Excel")
         rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig")), delimiter=";"))
-        self.assertIn("shop", rows[0])
+        self.assertNotIn("shop", rows[0])          # внутренний ключ людям не показываем
         self.assertIn("collected_at", rows[0])
-        self.assertEqual(rows[1][rows[0].index("shop_name")], "Shop1")  # название магазина рядом с кодом
+        self.assertEqual(rows[1][rows[0].index("shop_name")], "Shop1")  # вместо него — название магазина
+        self.assertNotIn("M1", raw.decode("utf-8-sig"))
         self.assertEqual(len(rows) - 1, db.counts()["snap_price"])
         price = rows[1][rows[0].index("price")]
         self.assertNotIn(".", price)  # десятичная запятая

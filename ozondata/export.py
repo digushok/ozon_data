@@ -1,5 +1,8 @@
 """Выгрузка таблиц за период: CSV (для Excel), XLSX, Parquet.
 
+Магазин: в CSV и XLSX — колонка shop_name (название), внутреннего ключа shop там нет;
+в Parquet (для программ) — обе колонки, shop и shop_name.
+
 CSV: UTF-8 с BOM, разделитель «;», десятичная запятая — русский Excel открывает двойным щелчком.
 В pandas: pd.read_csv(path, sep=";", decimal=",").
 Можно выбрать десятичную точку (decimal=".") — тогда pd.read_csv(path, sep=";").
@@ -29,7 +32,7 @@ def _period_where(t, date_from, date_to):
     return " AND ".join(where), args
 
 
-def query(table, date_from=None, date_to=None, shops=None):
+def query(table, date_from=None, date_to=None, shops=None, keep_key=True):
     t = db.TABLE_BY_NAME[table]
     cols = [c[0] for c in t["columns"]]
     where, args = [], []
@@ -45,13 +48,15 @@ def query(table, date_from=None, date_to=None, shops=None):
     sel = list(cols)
     if "shop" in cols:
         from . import shops as shops_mod
-        names = [(s["code"], s.get("name") or s["code"]) for s in shops_mod.all_shops()]
+        names = sorted(shops_mod.all_names().items())
         case = "CASE shop %s ELSE shop END" % " ".join("WHEN ? THEN ?" for _ in names) if names else "shop"
         i = cols.index("shop") + 1
         sel.insert(i, case + " AS shop_name")
         cols = cols[:i] + ["shop_name"] + cols[i:]
         spec.insert(i, ("shop_name", "TEXT", "Название магазина"))
         args = [x for pair in names for x in pair] + args
+        if not keep_key:            # CSV и XLSX смотрят люди — внутренний ключ не показываем
+            del sel[i - 1], cols[i - 1], spec[i - 1]
     sql = "SELECT %s FROM %s%s ORDER BY %s" % (", ".join(sel), table,
                                               (" WHERE " + " AND ".join(where)) if where else "",
                                               ", ".join(order))
@@ -80,7 +85,7 @@ def _csv_value(v, decimal):
 
 
 def write_table(table, fmt, folder, date_from=None, date_to=None, shops=None, decimal=","):
-    cols, spec, sql, args = query(table, date_from, date_to, shops)
+    cols, spec, sql, args = query(table, date_from, date_to, shops, keep_key=(fmt == "parquet"))
     path = os.path.join(folder, "%s.%s" % (table, fmt))
     if fmt == "csv":
         n = 0
