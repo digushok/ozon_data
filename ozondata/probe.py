@@ -6,14 +6,15 @@
   premium_pro       — открывается /v1/product/prices/details (цена покупателя);
   analytics_full    — /v1/analytics/data отдаёт показы и позицию (Premium Plus или Premium Pro);
   reviews           — открываются отзывы (подписка «Управление отзывами» или Premium Pro);
-  ads, ads_cpc, ads_cpo, ads_banner — Performance API и какие типы кампаний есть.
+  ads, ads_cpc, ads_cpo, ads_banner — Performance API и какие типы кампаний есть;
+  wb_public         — открывается карточка товара WB (цены конкурентов); если нет — skipped, не ошибка.
 Ничего не меняет в магазине — только читает.
 """
 import logging
 from datetime import timedelta
 
 from . import config, db, shops
-from .clients import PerformanceClient, SellerClient
+from .clients import PerformanceClient, SellerClient, WbClient
 from .http import ApiError
 
 log = logging.getLogger("ozondata.probe")
@@ -145,6 +146,20 @@ def run(shop, opener=None, save_raw=True):
     # Premium Pro даёт и полную аналитику
     if caps["premium_pro"]:
         caps["analytics_full"] = True
+
+    # ---- открытая карточка WB (цены конкурентов) ----
+    caps["wb_public"] = False
+    wb = WbClient(shop, opener=opener, save_raw=save_raw)
+    arts = db.rows("SELECT article FROM dim_competitor WHERE marketplace='wb' ORDER BY shop=? DESC LIMIT 1", (code,))
+    nm = arts[0]["article"] if arts else "1"
+    try:
+        got = wb.detail([nm], retries=1)
+        caps["wb_public"] = True
+        record("wb_public", "Конкуренты WB", "card.wb.ru /cards/detail", "ok", 200,
+               "карточка %s: %s" % (nm, "найдена" if got else "пусто (артикула нет — это нормально для проверки)"))
+    except ApiError as e:
+        record("wb_public", "Конкуренты WB", "card.wb.ru /cards/detail", "skipped", e.status or None,
+               "WB недоступен — цены конкурентов собираться не будут: %s" % e.message)
 
     # ---- реклама ----
     perf = PerformanceClient(shop, opener=opener, save_raw=save_raw)

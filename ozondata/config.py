@@ -46,6 +46,10 @@ SERVER_MODE = os.environ.get("OZON_DATA_SERVER") == "1"
 
 SELLER_BASE = os.environ.get("OZON_SELLER_BASE", "https://api-seller.ozon.ru")
 PERF_BASE = os.environ.get("OZON_PERF_BASE", "https://api-performance.ozon.ru")
+# открытая карточка товара WB (неофициальный адрес — меняется; при 404 сборщик пробует WB_CARD_FALLBACK)
+WB_CARD_URL = os.environ.get("OZON_WB_CARD_URL", "https://card.wb.ru/cards/v4/detail")
+WB_CARD_FALLBACK = os.environ.get("OZON_WB_CARD_FALLBACK", "https://card.wb.ru/cards/v2/detail")
+WB_DEST = os.environ.get("OZON_WB_DEST", "-1257786")     # регион выдачи (Москва) — от него зависят цена и остаток
 
 # Москва живёт по UTC+3 без перехода на летнее время — так считает и личный кабинет Озона.
 MSK = timezone(timedelta(hours=3), "MSK")
@@ -83,6 +87,7 @@ DEFAULT_SETTINGS = {
     "event_buyer_pct": 5,         # изменение цены для покупателя, %
     "stock_low_days": 7,          # «мало остатка»: хватит меньше чем на столько дней продаж
     "promo_drop_pct": 20,         # старт партии: первый день, когда цена на столько % ниже первой продажи
+    "event_competitor_pct": 5,    # медиана цен конкурентов группы на WB изменилась к прошлому дню, %
     "launch_dates": {},           # старт партии вручную: {"M1|группа": "ГГГГ-ММ-ДД"}
 }
 
@@ -134,7 +139,7 @@ def save_settings(new):
         hrs = sorted({max(1, min(168, int(float(h)))) for h in (hrs or []) if str(h).strip()})
         s["event_windows_hours"] = hrs or [12, 24]
         for k, lo, hi in (("event_price_pct", 0.5, 90), ("event_buyer_pct", 0.5, 90),
-                          ("stock_low_days", 1, 90), ("promo_drop_pct", 1, 90)):
+                          ("stock_low_days", 1, 90), ("promo_drop_pct", 1, 90), ("event_competitor_pct", 0.5, 90)):
             s[k] = max(lo, min(hi, float(s.get(k) or DEFAULT_SETTINGS[k])))
         s["launch_dates"] = {str(k): str(v)[:10] for k, v in (s.get("launch_dates") or {}).items() if v}
         hh, mm = str(s["daily_at"]).split(":")

@@ -10,7 +10,7 @@ import traceback
 from dataclasses import dataclass, field
 
 from . import collectors, config, db, shops
-from .clients import PerformanceClient, SellerClient
+from .clients import PerformanceClient, SellerClient, WbClient
 from .http import ApiError
 
 log = logging.getLogger("ozondata.runner")
@@ -66,6 +66,7 @@ class Ctx:
     date_msk: str
     settings: dict
     extra: dict = field(default_factory=dict)
+    wb: object = None          # открытая карточка WB (сборщики с api='wb_public')
 
 
 def slot_of(dt_msk, every_hours):
@@ -113,12 +114,13 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
         perf = PerformanceClient(shop, run_id, opener=opener, sleep=sleep)
         ctx = Ctx(shop, shop["code"], run_id, seller, perf, slot, config.iso(config.now_utc()),
                   now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
+        ctx.wb = WbClient(shop, run_id, opener=opener, sleep=sleep)
         ctxs[shop["code"]] = ctx
         for c in chosen:
             with _cur_lock:
                 CURRENT["active"][shop["code"]] = c.name
                 CURRENT.update(shop=shop["code"], collector=c.name)
-            client = perf if c.api == "performance" else seller
+            client = {"performance": perf, "wb_public": ctx.wb}.get(c.api, seller)
             before = client.counter.n
             t0 = time.monotonic()
             row = {"run_id": run_id, "shop": shop["code"], "collector": c.name,

@@ -164,6 +164,7 @@
           <div class="gb-head"><div><span class="link small gb-back" id="grpBack">← Все группы</span><h3 id="grpTitle">—</h3><span class="muted small" id="grpSub"></span></div>
             <div class="actions"><span class="link small" id="grpAll">Отметить все</span><button class="btn ghost small hidden" id="grpRename">Переименовать</button></div></div>
           <div class="gb-items" id="grpItems"></div>
+          <div class="gb-comp hidden" id="grpComp"></div>
           <div class="gb-bar hidden" id="grpBar">
             <b id="grpN"></b>
             <span class="muted">→</span>
@@ -326,6 +327,7 @@
           <label class="fld">Изменение цены для покупателя — событие от, %<input type="number" id="stEvB" min="0.5" max="90" step="0.5"></label>
           <label class="fld">«Мало остатка» — хватит меньше чем на, дней продаж<input type="number" id="stEvS" min="1" max="90"></label>
           <label class="fld">Старт партии: цена ниже первой продажи на, %<input type="number" id="stEvD" min="1" max="90"></label>
+          <label class="fld">Цены конкурентов WB: медиана группы изменилась к прошлому дню на, %<input type="number" id="stEvC" min="0.5" max="90" step="0.5"></label>
         </div>
         <div class="row"><button class="btn primary" id="stEvSave">Сохранить</button></div>
       </div>

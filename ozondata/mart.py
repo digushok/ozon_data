@@ -6,7 +6,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 
-from . import config, db
+from . import competitors, config, db
 
 # Показатели для вкладки «Аналитика»: колонка витрины, подпись, единица, как считать итог.
 # agg: avg — среднее по дням, sum — сумма, ("ratio", числитель, знаменатель[, множитель]) — сумма / сумма × 100
@@ -78,6 +78,11 @@ METRICS = [
     ("conv_tocart", "Конверсия в корзину, %", "pct", "avg"),
     ("position_category", "Позиция в поиске и каталоге", "num", "avg"),
     ("price_changes", "Смен цены за день", "int", "sum"),
+    ("comp_wb_median", "Конкуренты WB: медиана цен группы, ₽", "rub", "avg"),
+    ("comp_wb_min", "Конкуренты WB: минимальная цена группы, ₽", "rub", "avg"),
+    ("comp_wb_gap_median", "Наша цена к медиане конкурентов WB, %", "pct", "avg"),
+    ("comp_wb_count", "Конкуренты WB: сколько с ценой", "num", "avg"),
+    ("comp_wb_in_stock", "Конкуренты WB: сколько в наличии", "num", "avg"),
 ]
 METRIC_BY_ID = {m[0]: m for m in METRICS}
 
@@ -293,6 +298,22 @@ def rebuild(shop, date_from=None, date_to=None):
         vals["drr_ads"] = round(vals["ads_expense"] / vals["ads_sales"] * 100, 2) if vals["ads_sales"] else None
         vals["ads_share"] = round(vals["ads_sales"] / rev * 100, 2) if rev else None
         r.update(vals)
+
+    # ---- конкуренты WB: по группе за день, одинаково в каждый SKU группы ----
+    comp = competitors.daily_stats(shop, date_from, date_to)
+    if comp:
+        members = defaultdict(list)
+        for r in db.rows("SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,)):
+            members[r["group_key"]].append(r["sku"])
+        for (g, d), st in comp.items():
+            skus = [s for s in members.get(g, []) if (s, d) in rows] or members.get(g, [])
+            for sku in skus:
+                x = rows[(sku, d)]
+                ours = x.get("customer_price_eod") or x.get("seller_price_eod")
+                x.update({"comp_wb_count": st["count"], "comp_wb_min": st["min"], "comp_wb_median": st["median"],
+                          "comp_wb_in_stock": st["in_stock"],
+                          "comp_wb_gap_median": round((ours / st["median"] - 1) * 100, 2)
+                          if ours and st["median"] else None})
 
     # ---- финансы: начисления Озона, себестоимость, налог, чистая прибыль (на дату начисления) ----
     from . import finance

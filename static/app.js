@@ -41,10 +41,10 @@ const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; retu
 const CAPS = [
   ["seller", "Seller API"], ["premium", "Premium"], ["premium_plus", "Premium Plus"], ["premium_pro", "Premium Pro"],
   ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
-  ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"],
+  ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"], ["wb_public", "Карточки WB"],
 ];
-const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг" };
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек" };
+const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_wb: "Цены конкурентов WB" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
@@ -329,7 +329,91 @@ function renderGroups() {
       <span class="src ${g.source === "manual" ? "src-manual" : ""}">${g.source === "manual" ? "вручную" : "авто"}</span>
     </div>`).join("") : `<div class="muted small pad">${GR.data.groups.length ? "Ничего не найдено" : "Товаров пока нет — они появятся после первого сбора"}</div>`;
   renderGrpBar();
+  loadComp();
 }
+
+// ---------------- конкуренты группы ----------------
+// В карточке группы: ссылки или артикулы WB похожих товаров. Программа каждый день сохраняет их цены
+// (медиана и минимум по группе — в «Аналитике»). Конкуренты на Ozon хранятся, но цены их не собираются.
+const CMP = { key: null, data: null };
+const fmtRub = (v) => (v == null ? "—" : Math.round(v).toLocaleString("ru-RU") + " ₽");
+const CMP_ST = { ok: ["ok", "ok"], not_found: ["warn", "нет карточки"], error: ["err", "ошибка WB"] };
+
+async function loadComp(force) {
+  const box = $("#grpComp");
+  if (!GR.cur) { box.classList.add("hidden"); CMP.key = null; return; }
+  const key = GR.shop + "|" + GR.cur;
+  box.classList.remove("hidden");
+  if (CMP.key === key && !force) return;
+  CMP.key = key;
+  try {
+    const d = await api("/api/competitors", { shop: GR.shop, group: GR.cur });
+    if (CMP.key !== key) return;
+    CMP.data = d;
+    renderComp();
+  } catch (e) { box.innerHTML = `<div class="muted small pad">${esc(e.message)}</div>`; }
+}
+
+function renderComp() {
+  const items = (CMP.data && CMP.data.items) || [];
+  const row = (c) => {
+    const l = c.last, w = c.week_ago;
+    const st = !c.collect ? `<span class="chip plain">сбор цен Ozon не подключён</span>`
+      : !l ? `<span class="chip plain">ещё не собиралось</span>`
+      : (([k, t]) => `<span class="chip ${k}">${esc(t)}</span>`)(CMP_ST[l.status] || ["plain", l.status]);
+    const name = (l && l.name) || c.note || "";
+    const link = c.url || (c.marketplace === "wb" ? `https://www.wildberries.ru/catalog/${c.article}/detail.aspx` : `https://www.ozon.ru/product/${c.article}/`);
+    const ch = l && l.price && w && w.price ? (l.price / w.price - 1) * 100 : null;
+    return `<tr class="${c.active ? "" : "dim"}" data-mp="${esc(c.marketplace)}" data-art="${esc(c.article)}">
+      <td><a class="cmp-a" href="${esc(link)}" target="_blank" rel="noopener">${c.marketplace === "wb" ? "WB" : "Ozon"} ${esc(c.article)}</a>
+        <div class="small nm" title="${esc(name)}">${esc(name)}${l && l.brand ? ` <span class="muted">· ${esc(l.brand)}</span>` : ""}</div>
+        <input class="cmp-note" value="${esc(c.note || "")}" placeholder="пометка"></td>
+      <td class="r"><b>${l && l.status === "ok" ? fmtRub(l.price) : "—"}</b>${l && l.price_basic && l.status === "ok" ? `<div class="muted small"><s>${fmtRub(l.price_basic)}</s></div>` : ""}</td>
+      <td class="small">${l ? fmtDate(l.date_msk) : "—"}${l && l.status === "ok" && l.in_stock != null ? `<div class="muted">${l.in_stock > 0 ? "в наличии " + l.in_stock + " шт" : "нет в наличии"}</div>` : ""}</td>
+      <td>${st}</td>
+      <td class="r small">${w ? fmtRub(w.price) + `<div class="muted">${fmtDate(w.date_msk)}${ch != null ? ` · ${ch > 0 ? "+" : ""}${ch.toFixed(1)}%` : ""}</div>` : "—"}</td>
+      <td class="r nowrap"><span class="link small cmp-pause">${c.active ? "Пауза" : "Включить"}</span><br><span class="link small muted cmp-del" title="Удалить вместе с историей цен">Удалить</span></td>
+    </tr>`;
+  };
+  const ok = items.filter((c) => c.active && c.last && c.last.status === "ok" && c.last.price > 0).map((c) => c.last.price).sort((a, b) => a - b);
+  const med = ok.length ? (ok.length % 2 ? ok[(ok.length - 1) / 2] : (ok[ok.length / 2 - 1] + ok[ok.length / 2]) / 2) : null;
+  $("#grpComp").innerHTML = `<div class="gb-comp-h"><h3>Конкуренты</h3>
+      <span class="muted small">${ok.length ? `WB: ${ok.length} с ценой · медиана ${fmtRub(med)} · минимум ${fmtRub(ok[0])}` : "Цены WB собираются раз в день вместе с ежедневным сбором"}</span></div>
+    <div class="cmp-add"><input id="cmpIn" placeholder="Ссылка wildberries.ru/catalog/… или артикул WB" autocomplete="off">
+      <input id="cmpNote" placeholder="Пометка (необязательно)" autocomplete="off">
+      <button class="btn primary small" id="cmpAdd">Добавить</button></div>
+    ${items.length ? `<div style="overflow-x:auto"><table class="grid cmp"><thead><tr><th>Товар</th><th class="r">Цена</th><th>Дата</th><th>Статус</th><th class="r">7 дней назад</th><th></th></tr></thead><tbody>${items.map(row).join("")}</tbody></table></div>`
+      : `<div class="muted small pad">Конкурентов пока нет — добавьте 5–15 похожих товаров на WB: по их ценам считаются медиана и минимум группы.</div>`}`;
+}
+
+$("#grpComp").addEventListener("click", async (e) => {
+  if (e.target.id === "cmpAdd") {
+    const input = $("#cmpIn").value.trim(); if (!input) return;
+    try {
+      const r = await api("/api/competitor/save", { shop: GR.shop, group: GR.cur, input, note: $("#cmpNote").value });
+      toast(r.existed ? `Уже был в списке: ${r.article}` : r.marketplace === "wb" ? `Добавлен WB ${r.article} — цена появится после ежедневного сбора` : `Добавлен Ozon ${r.article} — сбор цен Ozon не подключён`);
+      loadComp(true);
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  const tr = e.target.closest("tr[data-art]"); if (!tr) return;
+  const c = CMP.data.items.find((x) => x.article === tr.dataset.art && x.marketplace === tr.dataset.mp);
+  const k = { shop: GR.shop, group: GR.cur, marketplace: tr.dataset.mp, article: tr.dataset.art };
+  try {
+    if (e.target.classList.contains("cmp-pause")) { await api("/api/competitor/active", { ...k, active: !c.active }); loadComp(true); }
+    if (e.target.classList.contains("cmp-del")) {
+      if (!confirm(`Удалить конкурента ${k.article}? История его цен тоже удалится. Чтобы просто перестать собирать — «Пауза».`)) return;
+      await api("/api/competitor/delete", k); loadComp(true);
+    }
+  } catch (err) { toast(err.message, true); }
+});
+$("#grpComp").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.target.id === "cmpIn" || e.target.id === "cmpNote")) $("#cmpAdd").click(); });
+$("#grpComp").addEventListener("change", async (e) => {
+  if (!e.target.classList.contains("cmp-note")) return;
+  const tr = e.target.closest("tr[data-art]");
+  try { await api("/api/competitor/note", { shop: GR.shop, group: GR.cur, marketplace: tr.dataset.mp, article: tr.dataset.art, note: e.target.value }); toast("Пометка сохранена"); }
+  catch (err) { toast(err.message, true); }
+});
 
 function renderGrpBar() {
   const n = GR.sel.size;
@@ -525,6 +609,7 @@ function renderSettings() {
   $("#stEvB").value = st.event_buyer_pct;
   $("#stEvS").value = st.stock_low_days;
   $("#stEvD").value = st.promo_drop_pct;
+  $("#stEvC").value = st.event_competitor_pct;
   if (!document.activeElement?.closest(".schemes")) $$("input[name=scheme]").forEach((c) => { c.checked = (st.schemes || ["FBO"]).includes(c.value); });
   $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
     <p class="muted small">Папка данных: <span class="mono">${esc(S.data_dir)}</span></p>
@@ -541,7 +626,8 @@ $("#stSave").addEventListener("click", async () => {
 $("#stEvSave").addEventListener("click", async () => {
   try {
     await api("/api/settings", { event_windows_hours: $("#stEvH").value, event_price_pct: +$("#stEvP").value,
-      event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value });
+      event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value,
+      event_competitor_pct: +$("#stEvC").value });
     toast("Сохранено — журнал событий и скидка пересчитываются");
     refresh();
   } catch (e) { toast(e.message, true); }

@@ -191,7 +191,13 @@ def rename(shop, old, new):
     skus = [r["sku"] for r in db.rows("SELECT sku FROM sku_groups WHERE shop=? AND group_key=?", (shop, old))]
     if not (new or "").strip():
         raise ValueError("Укажите новое название группы")
-    return set_many(shop, skus, new)
+    n = set_many(shop, skus, new)
+    # конкуренты группы и их цены переезжают вместе с группой (если в новой группе такого ещё нет)
+    c = db.connect()
+    new = new.strip()
+    for t in ("dim_competitor", "snap_competitor_price"):
+        c.execute("UPDATE OR IGNORE %s SET group_key=? WHERE shop=? AND group_key=?" % t, (new, shop, old))
+    return n
 
 
 def listing(shop, schemes=None):
