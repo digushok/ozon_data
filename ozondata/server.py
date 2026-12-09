@@ -69,7 +69,8 @@ def api_state(_):
         "settings": config.settings(),
         "scheduler": scheduler.STATE,
         "current": runner.current(),
-        "busy": runner._run_lock.locked(),
+        "busy": bool(runner.busy_shops()),
+        "busy_shops": runner.busy_shops(),
         "probe_running": [k for k, v in BG["probe"].items() if v],
         "groups": collectors.groups(),
         "now_msk": config.now_msk().strftime("%Y-%m-%d %H:%M"),
@@ -136,9 +137,11 @@ def api_probe_results(b):
 
 
 def api_collect(b):
-    if runner._run_lock.locked():
-        return {"error": "Сбор уже идёт — дождитесь окончания"}
     shop, what = b.get("shop") or "all", b.get("what") or "all"
+    busy = runner.is_busy(shop)
+    if busy:
+        names = ", ".join((shops.get(c) or {}).get("name") or c for c in busy)
+        return {"error": "У магазина %s уже идёт сбор — дождитесь окончания (другие магазины можно собирать)" % names}
     collectors.select(what)       # проверка названий до запуска
     _bg("collect", lambda: runner.run(shop, what, trigger="manual"))
     return {"started": True}

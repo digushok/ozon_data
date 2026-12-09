@@ -16,9 +16,30 @@ from .http import ApiError
 log = logging.getLogger("ozondata.runner")
 
 LIVE_EVERY = 300   # с: пока идёт сбор, витрина (графики) пересчитывается за уже загруженное
-_run_lock = threading.Lock()     # одновременно идёт один запуск: так проще соблюдать лимиты Озона
+# у каждого магазина свой замок: один магазин не собирается дважды одновременно (лимиты Озона — по ключу),
+# а разные магазины (у них разные ключи) можно собирать одновременно, хоть кнопкой, хоть по расписанию
+_shop_locks = {}
+_locks_guard = threading.Lock()
+_runs = {}                       # run_id → коды магазинов, идущие сейчас запуски
 CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
 _cur_lock = threading.Lock()
+
+
+def _lock_of(code):
+    with _locks_guard:
+        return _shop_locks.setdefault(code, threading.Lock())
+
+
+def busy_shops():
+    """Магазины, у которых сейчас идёт сбор."""
+    with _locks_guard:
+        return sorted(c for c, l in _shop_locks.items() if l.locked())
+
+
+def is_busy(shop_arg="all"):
+    """Занят ли хоть один из магазинов запуска."""
+    busy = set(busy_shops())
+    return [s["code"] for s in shops.resolve(shop_arg) if s["code"] in busy]
 
 
 def current():
@@ -56,8 +77,15 @@ def slot_of(dt_msk, every_hours):
 def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, opener=None, sleep=time.sleep,
         extra=None):
     """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily' — только сборщики этого расписания."""
-    with _run_lock:
+    codes = sorted({s["code"] for s in shops.resolve(shop_arg)})
+    locks = [_lock_of(c) for c in codes]       # по порядку кодов — без взаимной блокировки двух запусков
+    for lk in locks:
+        lk.acquire()
+    try:
         return _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra or {})
+    finally:
+        for lk in reversed(locks):
+            lk.release()
 
 
 def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
@@ -70,7 +98,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     run_id = db.insert("runs", {"trigger": trigger, "what": what if what else "all",
                                 "shops": ",".join(s["code"] for s in targets),
                                 "started_at": config.iso(started), "status": "running"})
-    CURRENT.update(run_id=run_id, what=what, started_at=config.iso(started))
+    with _cur_lock:
+        _runs[run_id] = [s["code"] for s in targets]
+        CURRENT.update(run_id=run_id, what=what, started_at=config.iso(started))
     log.info("Запуск %s: магазины %s, сборщики %s", run_id, [s["code"] for s in targets],
              [c.name for c in chosen])
     report = {s["code"]: [] for s in targets}
@@ -136,7 +166,6 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     live_t.start()
 
     # магазины собираются параллельно: у каждого свои ключи и свои лимиты Озона
-    CURRENT["active"] = {}
     try:
         if len(targets) == 1:
             one_shop(targets[0])
@@ -164,7 +193,12 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     summary = summarize(report)
     db.update("runs", {"run_id": run_id}, {"finished_at": config.iso(config.now_utc()), "status": status,
                                            "summary": summary})
-    CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None, active={})
+    with _cur_lock:
+        _runs.pop(run_id, None)
+        for s in targets:
+            CURRENT["active"].pop(s["code"], None)
+        if not _runs:                 # другой запуск (другого магазина) ещё идёт — его состояние не трогаем
+            CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None, active={})
     log.info("Запуск %s закончен (%s):\n%s", run_id, status, summary)
     return {"run_id": run_id, "status": status, "slot": slot, "items": report, "summary": summary}
 

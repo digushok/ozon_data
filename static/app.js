@@ -157,7 +157,12 @@ function renderOverview() {
   const what = act.length ? act.map(([s, c]) => esc(shopName(s)) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
     : cur.shop ? esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : "";
   $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
-  $("#collectBtn").disabled = S.busy;
+  // сбор занят только у своего магазина: другой магазин можно собирать одновременно
+  const busy = S.busy_shops || [];
+  const sel = shopSel();
+  const blocked = sel ? busy.includes(sel) : busy.length > 0;
+  $("#collectBtn").disabled = blocked;
+  $("#collectBtn").title = blocked ? (sel ? "У этого магазина уже идёт сбор" : "Идёт сбор магазина " + shopNames(busy.join(",")) + " — выберите другой магазин вверху, чтобы собрать его") : "";
   const code = shopSel();
   const list = S.shops.filter((s) => !code || s.code === code);
   $("#shopTiles").innerHTML = list.map((s) => {

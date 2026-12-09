@@ -123,3 +123,33 @@ class LiveMartTest(DataTest):
         self.assertGreater(len(calls), 1)                          # были пересчёты по ходу сбора и в конце
         self.assertTrue(calls[0] and calls[0] < "2026-06-01")      # по ходу — за весь догружаемый год
         self.assertGreater(db.rows("SELECT COUNT(*) n FROM mart_daily_sku")[0]["n"], 0)
+
+
+class ShopLockTest(DataTest):
+    def test_other_shop_runs_while_first_collects(self):
+        """Пока собирается один магазин, другой можно запустить; тот же магазин — нет."""
+        import threading
+        from ozondata import server
+        self.add_shops(2)
+        started, release = threading.Event(), threading.Event()
+        mock = MockOzon()
+
+        def slow(req, timeout=None):
+            if threading.current_thread().name == "slow-M1" and not release.is_set():
+                started.set()
+                release.wait(20)
+            return mock(req, timeout)
+        t = threading.Thread(target=lambda: runner.run("M1", "products", opener=slow, sleep=lambda s: None),
+                             name="slow-M1")
+        t.start()
+        self.assertTrue(started.wait(20))
+        self.assertEqual(runner.busy_shops(), ["M1"])
+        self.assertIn("error", server.api_collect({"shop": "M1", "what": "products"}))
+        self.assertIn("error", server.api_collect({"shop": "all", "what": "products"}))
+        r = runner.run("M2", "products", opener=mock, sleep=lambda s: None)    # не ждёт M1
+        self.assertEqual(r["status"], "ok", r["summary"])
+        self.assertEqual(runner.current()["active"].get("M1") is not None, True)  # состояние M1 не сброшено
+        release.set()
+        t.join(30)
+        self.assertEqual(runner.busy_shops(), [])
+        self.assertIsNone(runner.current()["run_id"])
