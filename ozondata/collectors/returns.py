@@ -88,13 +88,16 @@ def _fetch(ctx, start, end):
 @register(name="returns", title="Возвраты и отмены", group="orders", kind="history",
           schedule="daily", order=32, tables=["hist_return"])
 def run(ctx):
+    from .. import rfbs
     start, to = _windows(ctx)
+    ex = rfbs.skus(ctx.code)
     window, n, postings = WINDOW, 0, set()
     while start < to:
         end = min(start + timedelta(days=window), to)
         try:
             for part in _fetch(ctx, start, end):
-                rows = parse(ctx.code, part)
+                rows = [x for x in rfbs.keep(ctx.code, parse(ctx.code, part), excluded=ex)
+                        if str(x["schema"] or "").upper() != "RFBS"]       # rFBS программа не учитывает
                 n += db.upsert("hist_return", rows)
                 postings |= {x["posting_number"] for x in rows if x["posting_number"]}
         except ApiError as e:

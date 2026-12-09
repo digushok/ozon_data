@@ -106,6 +106,11 @@ TABLES = [
         ("visible", "INTEGER", "1 — виден покупателям (есть цена и остаток)"),
         ("vat", "TEXT", "Ставка НДС"),
         ("volume_weight", "REAL", "Объёмный вес"),
+        ("stock_fbo", "INTEGER", "Остаток на складах Озона (FBO) по /v3/product/info/list, шт"),
+        ("stock_fbs", "INTEGER", "Остаток на своём складе с доставкой Озона (FBS), шт"),
+        ("stock_rfbs", "INTEGER", "Остаток на своём складе с доставкой не Озона (rFBS), шт"),
+        ("rfbs_only", "INTEGER", "1 — товар продаётся только по rFBS: программа его не собирает и не показывает "
+                                 "(ozondata/rfbs.py)"),
         ("first_seen_at", "TEXT", "Когда программа впервые увидела товар, UTC"),
         COLLECTED,
     ]),
@@ -186,7 +191,7 @@ TABLES = [
       "/v3/posting/fbo/list, /v4/posting/fbs/list (with analytics_data, financial_data)", ["shop", "posting_number"], [
         SHOP,
         ("posting_number", "TEXT", "Номер отправления"),
-        ("scheme", "TEXT", "Схема: FBO, FBS или rFBS"),
+        ("scheme", "TEXT", "Схема: FBO или FBS (rFBS с версии 1.3.0 не собирается, старое удаляется)"),
         ("order_id", "INTEGER", "ID заказа"),
         ("order_number", "TEXT", "Номер заказа"),
         ("created_at", "TEXT", "Создано, UTC"),
@@ -219,10 +224,10 @@ TABLES = [
         ("payout", "REAL", "Выплата продавцу, ₽"),
         COLLECTED,
     ], period="date_msk", note="Обновляется вместе с hist_posting_item. Данные о юрлице (ИНН) не собираются."),
-    T("hist_posting_item", "Отправления: товары в заказах по схемам FBO / FBS / rFBS", "history",
+    T("hist_posting_item", "Отправления: товары в заказах по схемам FBO / FBS", "history",
       "/v3/posting/fbo/list, /v4/posting/fbs/list", ["shop", "posting_number", "sku"], [
         SHOP,
-        ("scheme", "TEXT", "Схема: FBO, FBS или rFBS (rFBS — доставка не службой Озона)"),
+        ("scheme", "TEXT", "Схема: FBO или FBS (rFBS программа не учитывает)"),
         ("posting_number", "TEXT", "Номер отправления"),
         ("order_number", "TEXT", "Номер заказа"),
         ("sku", "INTEGER", "SKU"),

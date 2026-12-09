@@ -42,6 +42,8 @@ def run(ctx):
     r = ctx.seller.get("/v1/actions")
     acts = parse_actions(ctx.code, r.get("result") or [], ctx.date_msk)
     n = db.upsert("snap_action", acts)
+    from .. import rfbs
+    ex = rfbs.product_ids(ctx.code)
     sku_by_product = {x["product_id"]: x["sku"] for x in db.rows(
         "SELECT product_id, sku FROM dim_product WHERE shop=?", (ctx.code,))}
     for a in acts:
@@ -51,8 +53,9 @@ def run(ctx):
         while True:
             p = ctx.seller.post("/v2/actions/products", {"action_id": a["action_id"], "limit": 100, "last_id": last})
             items = p.get("products") or []
-            n += db.upsert("snap_action_product",
-                           parse_action_products(ctx.code, a["action_id"], items, ctx.date_msk, sku_by_product))
+            n += db.upsert("snap_action_product", rfbs.keep(
+                ctx.code, parse_action_products(ctx.code, a["action_id"], items, ctx.date_msk, sku_by_product),
+                "product_id", excluded=ex))
             last = p.get("last_id") or ""
             if not items or not last:
                 break

@@ -137,6 +137,8 @@ def run(ctx):
     today = config.now_msk().date()
     days = days_to_load(ctx.code, today, ctx.settings, ctx.extra.get("date_from"))
     n, earliest, errors = 0, None, []
+    from .. import rfbs
+    ex = rfbs.skus(ctx.code)
     for day in days:
         try:
             rows, cnt = _fetch_day(ctx, day)
@@ -150,7 +152,7 @@ def run(ctx):
             continue
         c = db.connect()
         c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))   # начисление могли пересчитать
-        n += db.upsert("hist_accrual", rows)
+        n += db.upsert("hist_accrual", rfbs.keep(ctx.code, rows, excluded=ex))    # без товаров «только rFBS»
         db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": cnt}])
         earliest = day
     if earliest:

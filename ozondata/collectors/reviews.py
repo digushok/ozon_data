@@ -82,10 +82,12 @@ def _fetch(ctx, since):
 @register(name="reviews", title="Отзывы на товары", group="reviews", kind="history", schedule="daily",
           needs="reviews", order=72, tables=["hist_review"])
 def run(ctx):
+    from .. import rfbs
     since = _since(ctx)
+    ex = rfbs.skus(ctx.code)
     n, first = 0, None
     for part in _fetch(ctx, since):
-        rows = parse(ctx.code, part)
+        rows = rfbs.keep(ctx.code, parse(ctx.code, part), excluded=ex)
         n += db.upsert("hist_review", rows)
         days = [x["date_msk"] for x in rows if x["date_msk"]]
         if days and (first is None or min(days) < first):

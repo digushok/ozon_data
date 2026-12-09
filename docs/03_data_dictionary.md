@@ -150,6 +150,10 @@
 | `visible` | INTEGER | 1 — виден покупателям (есть цена и остаток) |
 | `vat` | TEXT | Ставка НДС |
 | `volume_weight` | REAL | Объёмный вес |
+| `stock_fbo` | INTEGER | Остаток на складах Озона (FBO) по /v3/product/info/list, шт |
+| `stock_fbs` | INTEGER | Остаток на своём складе с доставкой Озона (FBS), шт |
+| `stock_rfbs` | INTEGER | Остаток на своём складе с доставкой не Озона (rFBS), шт |
+| `rfbs_only` | INTEGER | 1 — товар продаётся только по rFBS: программа его не собирает и не показывает (ozondata/rfbs.py) |
 | `first_seen_at` | TEXT | Когда программа впервые увидела товар, UTC |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
@@ -257,7 +261,7 @@
 |---|---|---|
 | `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
 | `posting_number` | TEXT | Номер отправления |
-| `scheme` | TEXT | Схема: FBO, FBS или rFBS |
+| `scheme` | TEXT | Схема: FBO или FBS (rFBS с версии 1.3.0 не собирается, старое удаляется) |
 | `order_id` | INTEGER | ID заказа |
 | `order_number` | TEXT | Номер заказа |
 | `created_at` | TEXT | Создано, UTC |
@@ -290,7 +294,7 @@
 | `payout` | REAL | Выплата продавцу, ₽ |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
-## `hist_posting_item` — Отправления: товары в заказах по схемам FBO / FBS / rFBS
+## `hist_posting_item` — Отправления: товары в заказах по схемам FBO / FBS
 
 - Тип: история — за период, догружается и обновляется (upsert)
 - Источник: `/v3/posting/fbo/list, /v4/posting/fbs/list`
@@ -301,7 +305,7 @@
 | Колонка | Тип | Что значит |
 |---|---|---|
 | `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
-| `scheme` | TEXT | Схема: FBO, FBS или rFBS (rFBS — доставка не службой Озона) |
+| `scheme` | TEXT | Схема: FBO или FBS (rFBS программа не учитывает) |
 | `posting_number` | TEXT | Номер отправления |
 | `order_number` | TEXT | Номер заказа |
 | `sku` | INTEGER | SKU |

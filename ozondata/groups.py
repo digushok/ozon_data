@@ -114,7 +114,7 @@ def _cards(shop):
                       LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
                       LEFT JOIN dim_category c ON c.description_category_id=p.description_category_id
                                               AND c.type_id=p.type_id
-                      WHERE s.shop=?""", (shop,))
+                      WHERE s.shop=? AND COALESCE(p.rfbs_only, 0)=0""", (shop,))
 
 
 def refresh_auto(shop, recompute=False):
@@ -206,7 +206,8 @@ def listing(shop, schemes=None):
                       FROM sku_groups g
                       LEFT JOIN dim_sku s ON s.shop=g.shop AND s.sku=g.sku
                       LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
-                      WHERE g.shop=? ORDER BY g.group_key, p.created_at, g.sku""", (shop,))
+                      WHERE g.shop=? AND COALESCE(p.rfbs_only, 0)=0
+                      ORDER BY g.group_key, p.created_at, g.sku""", (shop,))
     sold = None
     if schemes:
         ph = ",".join("?" * len(schemes))

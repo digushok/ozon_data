@@ -31,6 +31,11 @@ def parse_product_info(shop, items):
         pid = intv(it.get("id"))
         sku = intv(it.get("sku"))
         st = it.get("statuses") or {}
+        stock = {"fbo": 0, "fbs": 0, "rfbs": 0}
+        for x in (it.get("stocks") or {}).get("stocks") or []:
+            src = str(x.get("source") or x.get("type") or "").lower()
+            if src in stock:
+                stock[src] += intv(x.get("present")) or 0
         vis = it.get("visibility_details") or {}
         model = it.get("model_info") or {}
         products.append({
@@ -49,6 +54,7 @@ def parse_product_info(shop, items):
             "visible": 1 if (vis.get("has_price") and vis.get("has_stock")) else 0,
             "vat": it.get("vat"),
             "volume_weight": num(it.get("volume_weight")),
+            "stock_fbo": stock["fbo"], "stock_fbs": stock["fbs"], "stock_rfbs": stock["rfbs"],
         })
         seen = set()
         for src in it.get("sources") or []:
@@ -103,6 +109,7 @@ def run(ctx):
         load_categories(ctx.seller, ctx.code)
     except ApiError as e:     # без названий категорий группы всё равно не смешают типы (по ID)
         log.warning("%s: справочник категорий: %s", ctx.code, e)
-    from .. import groups
+    from .. import groups, rfbs
+    rfbs.refresh(ctx.code)
     groups.refresh_auto(ctx.code)
     return n

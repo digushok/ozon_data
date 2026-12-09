@@ -1,4 +1,4 @@
-"""Заказы по схемам торговли (FBO / FBS / rFBS) — как отчёт заказов в личном кабинете.
+"""Заказы по схемам торговли (FBO / FBS) — как отчёт заказов в личном кабинете. rFBS не собирается.
 
 hist_posting — отправление: способ оплаты (в т.ч. карта Ozon Банка), Premium, юрлицо, доставка, город,
                кластеры, склад, отмена и кто отменил;
@@ -20,7 +20,7 @@ from .util import dumps, flag, intv, money, num
 
 log = logging.getLogger("ozondata.orders")
 
-SCHEMES = ("FBO", "FBS", "rFBS")
+SCHEMES = ("FBO", "FBS")      # rFBS программа не учитывает: такие отправления не сохраняются
 PAGE = 100
 REFETCH_DAYS = 30
 WITH = {"analytics_data": True, "financial_data": True}
@@ -202,7 +202,7 @@ def _pages(ctx, path, since, to):
     log.info("%s %s: загружено %d отправлений, %d страниц", ctx.code, path, total, page)
 
 
-@register(name="postings", title="Заказы по схемам FBO / FBS / rFBS", group="orders", kind="history",
+@register(name="postings", title="Заказы по схемам FBO / FBS", group="orders", kind="history",
           schedule="daily", order=30, tables=["hist_posting", "hist_posting_item"])
 def run(ctx):
     schemes = selected_schemes(ctx.settings)
@@ -216,7 +216,7 @@ def run(ctx):
         # API не отдаёт цену покупателя и перезаписал её пустой — вернуть из отчёта ЛК (если уже загружен)
         from .fbo_report import apply_to_orders
         apply_to_orders(ctx.code, since[:10])
-    fbs_kinds = [s for s in schemes if s in ("FBS", "rFBS")]
+    fbs_kinds = [s for s in schemes if s == "FBS"]
     if fbs_kinds:
         since, to = _period(ctx, fbs_kinds)
         for part in _pages(ctx, "/v4/posting/fbs/list", since, to):

@@ -98,7 +98,8 @@ class MockOzon:
         self.reports = {}                   # UUID → (вид, параметры), для асинхронных отчётов рекламы
         self.wb = {k: list(v) for k, v in WB_PRODUCTS.items()}   # тест может поменять цену или убрать карточку
         self.wb_format = "v4"               # v4 — {"products": [...]}, v2 — {"data": {"products": [...]}}
-        self.review_items = default_reviews()  # отзывы на свои товары (тест может заменить список)
+        self.review_items = default_reviews()
+        self.rfbs_products = set()           # product_id, у которых остаток только на складе rFBS  # отзывы на свои товары (тест может заменить список)
 
     def __call__(self, req, timeout):
         url = urllib.parse.urlparse(req.full_url)
@@ -229,7 +230,10 @@ class MockOzon:
                             "statuses": {"status_name": "Продается", "moderate_status": "approved"},
                             "visibility_details": {"has_price": True, "has_stock": True},
                             "model_info": {"model_id": 555, "count": 2}, "vat": "0.2", "volume_weight": 0.1,
-                            "sources": [{"sku": s, "source": "SDS"}]})
+                            "sources": [{"sku": s, "source": "SDS"}],
+                            "stocks": {"has_stock": True, "stocks": [
+                                {"sku": s, "source": "rfbs" if p in self.rfbs_products else "fbo",
+                                 "present": 5, "reserved": 0}]}})
         return {"items": out}
 
     def _v5_product_info_prices(self, b, q, r):
@@ -337,7 +341,10 @@ class MockOzon:
 
     def _v1_analytics_stocks(self, b, q, r):
         items = []
+        rfbs_skus = {s for p, s, _, _ in PRODUCTS if p in self.rfbs_products}
         for s in b.get("skus") or []:
+            if int(s) in rfbs_skus:          # товар только со своего склада — на складах Озона его нет
+                continue
             for cid, cname, wid, wname in self.CLUSTERS:
                 rnd = random.Random("s%s%s" % (s, cid))
                 items.append({"sku": int(s), "offer_id": "x", "cluster_id": cid, "cluster_name": cname,

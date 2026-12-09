@@ -44,7 +44,7 @@ def _seller_probes(ctx):
         ("Акции", "/v1/seller-actions/list", "POST", {"limit": 1}, None),
         ("Заказы FBO", "/v3/posting/fbo/list", "POST",
          {"cursor": "", "filter": {"since": since, "to": to}, "limit": 1, "with": {"financial_data": True, "analytics_data": True}}, None),
-        ("Заказы FBS и rFBS", "/v4/posting/fbs/list", "POST",
+        ("Заказы FBS", "/v4/posting/fbs/list", "POST",
          {"filter": {"since": since, "to": to}, "limit": 1}, None),
         ("Заказы FBO", "/v1/report/list", "POST", {"page": 1, "page_size": 1, "report_type": "SELLER_POSTINGS"}, None),
         ("Финансы", "/v1/finance/accrual/types", "POST", {}, None),

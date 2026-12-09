@@ -32,16 +32,15 @@ class SchemesTest(DataTest):
         self.assertEqual(s["schemes_unknown"], [])
         self.assertTrue(all(g["count"] <= 3 for g in s["groups"]))
 
-    def test_fbs_and_rfbs(self):
-        config.save_settings({"schemes": ["FBS", "rFBS"]})
+    def test_fbs_without_rfbs(self):
+        # rFBS программа не учитывает: из настроек выбрасывается, отправления rFBS не сохраняются
+        self.assertEqual(config.save_settings({"schemes": ["FBS", "rFBS"]})["schemes"], ["FBS"])
         runner.run("M1", "products,prices,analytics,orders", opener=MockOzon(), sleep=NOSLEEP)
         by = {(r["scheme"], r["sku"]) for r in db.rows("SELECT DISTINCT scheme, sku FROM hist_posting_item")}
-        self.assertEqual(by, {("FBS", 9004), ("rFBS", 9003)})
+        self.assertEqual(by, {("FBS", 9004)})
         skus, _ = self._skus()
-        self.assertEqual(skus, {9003, 9004})
-        config.save_settings({"schemes": ["rFBS"]})
-        skus, _ = self._skus()
-        self.assertEqual(skus, {9003})
+        self.assertEqual(skus, {9004})
+        self.assertEqual(config.save_settings({"schemes": ["rFBS"]})["schemes"], ["FBO"])
 
     def test_settings_validation(self):
         self.assertEqual(config.save_settings({"schemes": ["XYZ"]})["schemes"], ["FBO"])

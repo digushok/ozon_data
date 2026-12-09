@@ -7,7 +7,7 @@
 """
 from datetime import date, timedelta
 
-from .. import db
+from .. import rfbs, db
 from . import register
 from .util import chunks, intv, num
 
@@ -42,7 +42,7 @@ def parse_stocks(shop, items, date_msk, snapshot_at):
 @register(name="stocks_cluster", title="Остатки по кластерам", group="stocks", kind="snapshot",
           schedule="daily", order=50, tables=["snap_stock_cluster"])
 def run_stocks(ctx):
-    skus = [r["sku"] for r in db.rows("SELECT DISTINCT sku FROM dim_sku WHERE shop=?", (ctx.code,))]
+    skus = rfbs.active_skus(ctx.code)
     n = 0
     for part in chunks(skus, 100):
         r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
@@ -73,7 +73,7 @@ def parse_local(shop, items, day):
 @register(name="local_sale", title="Локальность продаж по кластерам", group="stocks", kind="history",
           schedule="daily", order=51, tables=["hist_local_sale"])
 def run_local(ctx):
-    skus = [r["sku"] for r in db.rows("SELECT DISTINCT sku FROM dim_sku WHERE shop=?", (ctx.code,))]
+    skus = rfbs.active_skus(ctx.code)
     if not skus:
         return 0
     have = db.rows("SELECT 1 FROM hist_local_sale WHERE shop=? LIMIT 1", (ctx.code,))

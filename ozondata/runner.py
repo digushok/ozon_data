@@ -183,7 +183,13 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
         live_t.join()
     report = [r for s in targets for r in report[s["code"]]]
     from . import mart
+    from . import rfbs
     for shop in targets:
+        try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
+            rfbs.refresh(shop["code"])
+            rfbs.purge(shop["code"])
+        except Exception:
+            log.error("%s: не удалось убрать данные rFBS:\n%s", shop["code"], traceback.format_exc())
         try:
             mart.rebuild(shop["code"], mart_from.get(shop["code"]))
         except Exception:
