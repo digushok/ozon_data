@@ -84,6 +84,13 @@ class SellerClient:
     def get(self, path, retries=6):
         return self.call("GET", path, None, retries)
 
+    def download(self, url, retries=6):
+        """Файл готового отчёта (ссылка из /v1/report/info) — без ключей, байты как есть."""
+        self.counter.n += 1
+        _, _, rawb, _ = http.request(url, "GET", {"Accept": "*/*"}, None, opener=self.opener,
+                                     label="файл отчёта", retries=retries, sleep=self.sleep)
+        return rawb
+
 
 class PerformanceClient:
     """Рекламный API: OAuth client_credentials, токен живёт 30 минут."""

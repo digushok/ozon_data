@@ -213,6 +213,9 @@ def run(ctx):
             heads, items = parse(ctx.code, part, lambda p: "FBO")
             db.upsert("hist_posting", heads)
             n += db.upsert("hist_posting_item", items)
+        # API не отдаёт цену покупателя и перезаписал её пустой — вернуть из отчёта ЛК (если уже загружен)
+        from .fbo_report import apply_to_orders
+        apply_to_orders(ctx.code, since[:10])
     fbs_kinds = [s for s in schemes if s in ("FBS", "rFBS")]
     if fbs_kinds:
         since, to = _period(ctx, fbs_kinds)

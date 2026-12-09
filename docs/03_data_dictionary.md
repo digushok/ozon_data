@@ -325,6 +325,44 @@
 | `is_marketplace_buyout` | INTEGER | 1 — товар выкупил Озон |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
+## `hist_fbo_report` — Отчёт «Заказы со склада Ozon» (как CSV в ЛК): сколько заплатил покупатель
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v1/report/postings/create (FBO)`
+- Ключ (повтор не создаёт дублей): `shop + posting_number + sku`
+- Период при выгрузке: по колонке `date_msk`
+- Первый сбор — за год кусками по 30 дней, дальше — последние 30 дней. «Оплачено покупателем» переносится в hist_posting_item.customer_price (API заказов его не отдаёт).
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `posting_number` | TEXT | Номер отправления |
+| `order_number` | TEXT | Номер заказа |
+| `sku` | INTEGER | SKU |
+| `offer_id` | TEXT | Артикул |
+| `name` | TEXT | Название товара |
+| `processed_at` | TEXT | Принят в обработку (время Москвы, как в отчёте) |
+| `date_msk` | TEXT | Дата заказа по Москве |
+| `shipment_date` | TEXT | Дата отгрузки |
+| `status` | TEXT | Статус (как в ЛК) |
+| `delivery_date` | TEXT | Дата доставки покупателю |
+| `handed_to_delivery_at` | TEXT | Фактическая дата передачи в доставку |
+| `quantity` | REAL | Количество |
+| `paid_total` | REAL | Оплачено покупателем, ₽ (за строку) |
+| `customer_price` | REAL | Оплачено покупателем за 1 шт, ₽ = paid_total / quantity |
+| `tariff_base` | REAL | Сумма для расчёта тарифа, ₽ |
+| `currency` | TEXT | Валюта покупателя |
+| `cluster_from` | TEXT | Кластер отгрузки |
+| `cluster_to` | TEXT | Кластер доставки (покупателя) |
+| `warehouse_name` | TEXT | Склад отгрузки |
+| `region` | TEXT | Регион доставки |
+| `city` | TEXT | Город доставки |
+| `delivery_method` | TEXT | Способ доставки |
+| `client_segment` | TEXT | Сегмент клиента (Премиум / Не премиум) |
+| `payment_method` | TEXT | Способ оплаты |
+| `is_legal` | INTEGER | 1 — юрлицо |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
 ## `hist_return` — Возвраты и отмены по отправлениям
 
 - Тип: история — за период, догружается и обновляется (upsert)

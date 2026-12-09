@@ -226,3 +226,50 @@ class MartUpgradeTest(DataTest):
         db.connect().execute("UPDATE mart_daily_sku SET drr_net=NULL")
         server._rebuild_if_new_metrics()                    # подпись та же — второй раз не пересчитывает
         self.assertEqual(n(), 0)
+
+
+class FboReportTest(DataTest):
+    """Отчёт «Заказы со склада Ozon»: «Оплачено покупателем» → цена покупателя в заказах."""
+
+    CSV = ('﻿"Номер заказа";"Номер отправления";"Принят в обработку";"Дата отгрузки";"Статус";"Объект размещения";'
+           '"Дата доставки";"Фактическая дата передачи в доставку";"Сумма для расчета тарифа";"Название товара";"SKU";'
+           '"Артикул";"Доупаковка";"Пломбирование";"Оплачено покупателем";"Код валюты покупателя";"Количество";'
+           '"Кластер отгрузки";"Кластер доставки";"Склад отгрузки";"Способ доставки";"Сегмент клиента";'
+           '"Юридическое лицо";"Способ оплаты"\n'
+           '"1-1";"1-1-1";"2026-12-01 07:33:41";"2026-12-02 15:00:00";"Доставлен";"Склад";"2026-12-04 10:00:00";'
+           '"2026-12-02 06:01:56";"4099.00";"Карта";"9001";"A1";"нет";"нет";"1795.46";"RUB";"1";"Ярославль";'
+           '"Санкт-Петербург и СЗО";"ЯРОСЛАВЛЬ_РФЦ";"Курьер";"Не премиум";"нет";"Ozon Банк"\n'
+           '"2-1";"2-1-1";"2026-12-01 08:00:00";"";"Ожидает сборки";"Склад";"";"";"1000.00";"Карта";"9001";"A1";'
+           '"нет";"нет";"1600.00";"RUB";"2";"Москва";"Москва";"ХОРУГВИНО_РФЦ";"ПВЗ";"Премиум";"да";"СБП"\n')
+
+    def test_parse_and_apply(self):
+        from ozondata.collectors import fbo_report
+        rows = {r["posting_number"]: r for r in fbo_report.parse_csv("M1", self.CSV.encode("utf-8"))}
+        a, b = rows["1-1-1"], rows["2-1-1"]
+        self.assertEqual((a["sku"], a["paid_total"], a["customer_price"], a["date_msk"], a["cluster_to"]),
+                         (9001, 1795.46, 1795.46, "2026-12-01", "Санкт-Петербург и СЗО"))
+        self.assertEqual(a["handed_to_delivery_at"], "2026-12-02 06:01:56")
+        self.assertEqual((b["customer_price"], b["is_legal"]), (800.0, 1))       # за 1 шт
+        db.upsert("hist_fbo_report", list(rows.values()))
+        db.upsert("hist_posting_item", [{"shop": "M1", "scheme": "FBO", "posting_number": "1-1-1", "sku": 9001,
+                                         "date_msk": "2026-12-01", "quantity": 1, "price": 2000, "old_price": 4099}])
+        db.upsert("hist_posting", [{"shop": "M1", "posting_number": "1-1-1", "scheme": "FBO"}])
+        self.assertEqual(fbo_report.apply_to_orders("M1"), "2026-12-01")
+        i = db.rows("SELECT * FROM hist_posting_item")[0]
+        self.assertEqual((i["customer_price"], i["ozon_discount_pct"]), (1795.46, 10.23))
+        self.assertAlmostEqual(i["buyer_discount_pct"], 56.2, 1)
+        h = db.rows("SELECT * FROM hist_posting")[0]
+        self.assertEqual((h["customer_amount"], h["ozon_discount_pct"]), (1795.46, 10.23))
+        self.assertIsNone(fbo_report.apply_to_orders("M1"))                     # повтор — ничего не меняет
+
+    def test_collect_keeps_price_after_orders_refetch(self):
+        self.add_shops(1)
+        mock = MockOzon()
+        r = runner.run("M1", "orders", opener=mock, sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        self.assertGreater(mock.calls.count("/v1/report/postings/create"), 11)   # год кусками ≤ 31 дня
+        q = "SELECT COUNT(*) n FROM hist_posting_item WHERE customer_price > 0"
+        n1 = db.rows(q)[0]["n"]
+        self.assertGreater(n1, 100)
+        runner.run("M1", "postings", opener=MockOzon(), sleep=NOSLEEP)          # API заказов перезаписал строки
+        self.assertEqual(db.rows(q)[0]["n"], n1)                                # цена покупателя на месте

@@ -60,6 +60,7 @@ class MockOzon:
     def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1):
         self.premium_pro = premium_pro
         self.ads_max_age_days = None  # реклама: старше — 400 (сколько хранит Озон, неизвестно)
+        self.report_max_days = 31   # отчёт заказов: предел периода выдуман — проверяем, что сборщик дробит
         self.returns_max_days = 45   # возвраты: предел периода тоже выдуман — проверяем, что сборщик дробит
         self.rating_max_days = 20   # как у Озона: на длинный период — «too wide range» (точный предел неизвестен)
         self.reviews = reviews
@@ -79,6 +80,8 @@ class MockOzon:
         m = re.fullmatch(r"/api/client/statistics/([0-9a-f-]{36})", path)
         if m:
             return _Resp(200, json.dumps(self._report_state(m.group(1))).encode())
+        if path.startswith("/reports/"):
+            return self._report_csv(path.rsplit("/", 1)[1][:-4])
         if path == "/api/client/statistics/report":
             return self._report_file(urllib.parse.parse_qs(url.query)["UUID"][0])
         fn = getattr(self, "_" + path.strip("/").replace("/", "_").replace("-", "_"), None)
@@ -316,13 +319,52 @@ class MockOzon:
                                                         "warehouse_name": "ХОРУГВИНО_РФЦ"},
                                      "financial_data": {"cluster_from": "Москва, МО и Дальние регионы", "cluster_to": "Москва",
                                                         "products": [{"product_id": sku, "price": price, "old_price": old,
-                                                                      "customer_price": round(price * .86, 2),
                                                                       "total_discount_value": round(old - price, 2),
                                                                       "total_discount_percent": round((old - price) / old * 100, 2),
                                                                       "commission": {"amount": round(price * .19, 2), "percent": 19, "currency": "RUB"},
                                                                       "payout": round(price * .81, 2), "actions": ["Скидка 30%"]}]}},
                                     **(extra(sku) if extra else {})))
         return {"postings": out, "cursor": "", "has_next": False}
+
+    # ---- отчёт «Заказы со склада Ozon»: «Оплачено покупателем» = 86 % цены продавца ----
+    def _v1_report_postings_create(self, b, q, r):
+        f = b.get("filter") or {}
+        if f.get("delivery_schema") != ["fbo"]:
+            return _err(r, 400, "delivery_schema: only one value")
+        if len(list(_days(f["processed_at_from"], f["processed_at_to"]))) > self.report_max_days:
+            return _err(r, 400, "period is too long")
+        u = "rep-%d" % len(self.reports)
+        self.reports[u] = ["postings", f, 0]
+        return {"result": {"code": u}}
+
+    def _v1_report_info(self, b, q, r):
+        rep = self.reports[b["code"]]
+        rep[2] += 1
+        done = rep[2] > 1
+        return {"result": {"code": b["code"], "status": "success" if done else "processing",
+                           "file": "https://cdn.example/reports/%s.csv" % b["code"] if done else ""}}
+
+    def _v1_report_list(self, b, q, r):
+        return {"result": {"reports": [], "total": 0}}
+
+    def _report_csv(self, code):
+        f = self.reports[code][1]
+        posts = self._v3_posting_fbo_list({"filter": {"since": f["processed_at_from"], "to": f["processed_at_to"]}},
+                                          {}, None)["postings"]
+        head = ["Номер заказа", "Номер отправления", "Принят в обработку", "Дата отгрузки", "Статус", "Дата доставки",
+                "Фактическая дата передачи в доставку", "Сумма для расчета тарифа", "Название товара", "SKU", "Артикул",
+                "Оплачено покупателем", "Код валюты покупателя", "Количество", "Кластер отгрузки", "Кластер доставки",
+                "Склад отгрузки", "Способ доставки", "Сегмент клиента", "Юридическое лицо", "Способ оплаты"]
+        lines = [";".join('"%s"' % h for h in head)]
+        for p in posts:
+            it, fin = p["products"][0], p["financial_data"]["products"][0]
+            t = p["created_at"][:10] + " 12:00:00"
+            lines.append(";".join('"%s"' % v for v in [
+                p["order_number"], p["posting_number"], t, "", "Доставлен" if p["status"] == "delivered" else "Отменён",
+                "", "", "%.2f" % fin["old_price"], it["name"], it["sku"], it["offer_id"],
+                "%.2f" % (fin["price"] * .86 * it["quantity"]), "RUB", it["quantity"], "Москва, МО и Дальние регионы",
+                p["financial_data"]["cluster_to"], "ХОРУГВИНО_РФЦ", "ПВЗ", "Не премиум", "нет", "Ozon Банк"]))
+        return _Resp(200, ("\ufeff" + "\n".join(lines)).encode("utf-8"), {"Content-Type": "text/csv"})
 
     # FBO продаются карты и флешка; повербанк — только со своего склада (FBS), флешка ещё и rFBS
     def _v3_posting_fbo_list(self, b, q, r):
