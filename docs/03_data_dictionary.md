@@ -36,7 +36,7 @@
 | `collector` | TEXT | Сборщик (prices, products, …) |
 | `status` | TEXT | ok, skipped (нет прав или подписки), error |
 | `rows` | INTEGER | Сколько строк записано |
-| `requests` | INTEGER | Сколько запросов к Озону |
+| `requests` | INTEGER | Сколько запросов к Озону (для competitors_wb — к WB) |
 | `seconds` | REAL | Длительность |
 | `error` | TEXT | Текст ошибки |
 | `started_at` | TEXT | Начало, UTC |
@@ -68,7 +68,7 @@
 |---|---|---|
 | `id` | INTEGER | Номер |
 | `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
-| `api` | TEXT | seller или performance |
+| `api` | TEXT | seller, performance или wb_public |
 | `method` | TEXT | Путь метода, например /v5/product/info/prices |
 | `http_status` | INTEGER | HTTP-код ответа |
 | `file` | TEXT | Файл относительно папки raw/ (JSON, сжатый gzip) |
@@ -84,11 +84,11 @@
 | Колонка | Тип | Что значит |
 |---|---|---|
 | `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
-| `api` | TEXT | seller или performance |
+| `api` | TEXT | seller, performance или wb_public (открытая карточка WB) |
 | `method` | TEXT | Путь метода |
 | `block` | TEXT | Блок данных (Товары, Цены, …) |
 | `seq` | INTEGER | Порядок проверки |
-| `status` | TEXT | ok, no_access (403/401 — нет прав или подписки), error, not_configured |
+| `status` | TEXT | ok, no_access (403/401 — нет прав или подписки), error, not_configured, skipped (WB недоступен — не ошибка магазина) |
 | `http_status` | INTEGER | HTTP-код |
 | `message` | TEXT | Ответ Озона или пояснение |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
@@ -817,13 +817,18 @@
 | `tax` | REAL | Налог, ₽ (по настройке магазина; с прибыли — без учёта убытков других дней) |
 | `profit` | REAL | Чистая прибыль по товару: начислено − себестоимость − реклама − НДС − налог, ₽ |
 | `profit_margin` | REAL | Рентабельность: прибыль / продажи, % |
+| `comp_wb_count` | INTEGER | Конкуренты WB группы: сколько с ценой в этот день (последний снимок дня, status=ok, price>0; одинаково для всех SKU группы) |
+| `comp_wb_min` | REAL | Минимальная цена конкурентов группы на WB, ₽ |
+| `comp_wb_median` | REAL | Медиана цен конкурентов группы на WB, ₽ |
+| `comp_wb_in_stock` | INTEGER | Сколько из этих конкурентов WB в наличии |
+| `comp_wb_gap_median` | REAL | Наша цена к медиане конкурентов WB, % = (customer_price_eod или seller_price_eod) / comp_wb_median − 1 |
 | `snapshots` | INTEGER | Сколько снимков цен было за день |
 | `snapshot_missed` | INTEGER | 1 — в этот день были пропущенные слоты снимков |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
 ## `dim_accrual_type` — Справочник типов начислений Озона
 
-- Тип: dictionary
+- Тип: справочник Озона
 - Источник: `/v1/finance/accrual/types`
 - Ключ (повтор не создаёт дублей): `type_id`
 
@@ -875,7 +880,7 @@
 
 ## `dim_cost` — Себестоимость товаров (вносится вручную во вкладке «Финансы»)
 
-- Тип: manual
+- Тип: вносится вручную в интерфейсе
 - Источник: `пользователь`
 - Ключ (повтор не создаёт дублей): `shop + sku`
 
@@ -887,9 +892,55 @@
 | `cost` | REAL | Себестоимость одной штуки, ₽ (закупка, доставка до склада, упаковка…) |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
+## `dim_competitor` — Конкуренты групп SKU (вносятся вручную в карточке группы)
+
+- Тип: вносится вручную в интерфейсе
+- Источник: `пользователь`
+- Ключ (повтор не создаёт дублей): `shop + group_key + marketplace + article`
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `group_key` | TEXT | Группа SKU (sku_groups.group_key); конкурент задаётся внутри магазина |
+| `marketplace` | TEXT | wb или ozon (цены Ozon-конкурентов пока не собираются) |
+| `article` | TEXT | nm_id на WB или SKU на Ozon |
+| `url` | TEXT | Ссылка, которую ввёл пользователь |
+| `note` | TEXT | Пометка пользователя |
+| `active` | INTEGER | 1 — собирать, 0 — пауза (строка не удаляется, чтобы история не теряла смысл) |
+| `added_at` | TEXT | Когда добавлен, UTC |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `snap_competitor_price` — Снимки цен конкурентов на WB (раз в день)
+
+- Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
+- Источник: `открытая карточка WB card.wb.ru/cards/v4/detail`
+- Ключ (повтор не создаёт дублей): `shop + group_key + marketplace + article + slot`
+- Период при выгрузке: по колонке `date_msk`
+- Цены WB в ответе — в копейках, в таблице — в рублях. Медиана и минимум по группе — в mart_daily_sku (comp_wb_*).
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Код магазина (M1, M2, …) из настроек |
+| `group_key` | TEXT | Группа SKU, как в dim_competitor |
+| `marketplace` | TEXT | wb |
+| `article` | TEXT | nm_id на WB |
+| `slot` | TEXT | Слот снимка по Москве, YYYY-MM-DDTHH:MM |
+| `snapshot_at` | TEXT | Фактическое время снимка, UTC |
+| `date_msk` | TEXT | Дата снимка по Москве |
+| `name` | TEXT | Название товара конкурента |
+| `brand` | TEXT | Бренд |
+| `seller` | TEXT | Продавец, если есть в ответе |
+| `price` | REAL | Цена для покупателя на витрине, ₽ (без персональных скидок и кошелька) |
+| `price_basic` | REAL | Цена до скидки, ₽ |
+| `in_stock` | INTEGER | Остаток, шт., если есть в ответе; 0 — нет в наличии |
+| `rating` | REAL | Рейтинг товара |
+| `feedbacks` | INTEGER | Число отзывов |
+| `status` | TEXT | ok, not_found (карточки нет), error (WB не ответил) |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
 ## `events` — Журнал событий: что менялось у товаров, групп и магазина
 
-- Тип: derived
+- Тип: считается программой из собранного
 - Источник: `программа (по снимкам цен, акций, остатков, рекламы и заказам) + ручные записи`
 - Ключ (повтор не создаёт дублей): `shop + event_key`
 - Период при выгрузке: по колонке `date_msk`
@@ -907,7 +958,7 @@
 | `offer_id` | TEXT | Артикул |
 | `group_key` | TEXT | Группа SKU |
 | `cluster` | TEXT | Кластер (для событий по остаткам и ручных «кластер не принимает») |
-| `type` | TEXT | Тип: seller_price, buyer_price, action_in, action_out, auto_action, price_index, cluster_in, cluster_out, stock_low, ad_campaign, ad_bid; ручные: card_fail, returns_unchecked, cluster_refused, clearance, price_reason, other |
+| `type` | TEXT | Тип: seller_price, buyer_price, action_in, action_out, auto_action, price_index, cluster_in, cluster_out, stock_low, ad_campaign, ad_bid, competitor_price (медиана цен конкурентов группы на WB изменилась к прошлому дню); ручные: card_fail, returns_unchecked, cluster_refused, clearance, price_reason, other |
 | `title` | TEXT | Описание по-русски |
 | `old_value` | TEXT | Было |
 | `new_value` | TEXT | Стало |
@@ -920,7 +971,7 @@
 
 ## `event_windows` — События: показатели до и после (окна N часов в те же часы суток)
 
-- Тип: derived
+- Тип: считается программой из собранного
 - Источник: `программа (по заказам FBO)`
 - Ключ (повтор не создаёт дублей): `shop + event_key + hours`
 - Период при выгрузке: по колонке `date_msk`
@@ -956,7 +1007,7 @@
 
 ## `discount_batch` — Скидка Озона: старт партии (группы SKU)
 
-- Тип: derived
+- Тип: считается программой из собранного
 - Источник: `программа (по заказам FBO)`
 - Ключ (повтор не создаёт дублей): `shop + group_key`
 
@@ -976,7 +1027,7 @@
 
 ## `discount_curve` — Скидка Озона по дням жизни партии
 
-- Тип: derived
+- Тип: считается программой из собранного
 - Источник: `программа (по заказам FBO)`
 - Ключ (повтор не создаёт дублей): `shop + level + item + day_n`
 - Медиана и перцентили — по штукам (заказ из 3 шт весит втрое).
@@ -1003,7 +1054,7 @@
 
 ## `discount_recent` — Скидка Озона по магазину за последние недели (запасной вариант)
 
-- Тип: derived
+- Тип: считается программой из собранного
 - Источник: `программа (по заказам FBO)`
 - Ключ (повтор не создаёт дублей): `shop + days`
 
@@ -1023,7 +1074,7 @@
 
 ## `discount_event_effect` — Скидка Озона: как меняется после событий (по журналу)
 
-- Тип: derived
+- Тип: считается программой из собранного
 - Источник: `программа (event_windows)`
 - Ключ (повтор не создаёт дублей): `shop + type + hours`
 

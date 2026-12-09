@@ -16,6 +16,8 @@
   `ozondata/discount.py`; оба пересчитываются после сбора (`runner.derived`), пороги — в `config.DEFAULT_SETTINGS`.
 - Финансы — сбор `collectors/finance.py` (начисления по дням), расчёт `ozondata/finance.py` (статьи, себестоимость
   `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
+- Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
+  (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

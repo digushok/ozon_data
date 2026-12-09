@@ -155,3 +155,65 @@ class PerformanceClient:
 
     def post(self, path, body=None, raw_bytes=False):
         return self.call("POST", path, body=body if body is not None else {}, raw_bytes=raw_bytes)
+
+
+class WbClient:
+    """Открытая карточка товара Wildberries (без ключа): цены, остаток, рейтинг по артикулам nm_id.
+
+    Адрес неофициальный — config.WB_CARD_URL; если он ответил 404, один раз пробуем WB_CARD_FALLBACK.
+    Не чаще одного запроса в WB_INTERVAL секунд на всю программу (лимит общий для всех магазинов).
+    """
+    api = "wb_public"
+    configured = True
+    WB_INTERVAL = 2.5
+    HEADERS = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 (compatible; ozon-data-collector)"}
+
+    def __init__(self, shop=None, run_id=None, opener=None, save_raw=True, sleep=time.sleep):
+        self.shop = shop or {}
+        self.code = self.shop.get("code") or "wb"
+        self.run_id = run_id
+        self.opener = opener or default_opener()
+        self.save_raw = save_raw
+        self.sleep = sleep
+        self.counter = Counter()
+        self.limiter = _limiter("wb_public", 1.0 / self.WB_INTERVAL)
+
+    def url(self, base, nms):
+        q = urllib.parse.urlencode({"appType": 1, "curr": "rub", "dest": config.WB_DEST, "spp": 30,
+                                    "hide_dtype": 13, "ab_testing": "false", "lang": "ru"})
+        return "%s?%s&nm=%s" % (base, q, ";".join(str(n) for n in nms))
+
+    def detail(self, nms, retries=3):
+        """Карточки по списку nm_id → список товаров из ответа (как есть)."""
+        last = None
+        for base in dict.fromkeys([config.WB_CARD_URL, config.WB_CARD_FALLBACK]):
+            path = urllib.parse.urlsplit(base).path
+            self.limiter.wait("wb", self.sleep)
+            self.counter.n += 1
+
+            def keep(status, parsed, _raw, _h, path=path):
+                if self.save_raw:
+                    raw.save(self.code, self.api, path, {"nm": list(nms)}, parsed, status, self.run_id)
+            try:
+                _, parsed, _, _ = http.request(self.url(base, nms), "GET", self.HEADERS, None, opener=self.opener,
+                                               on_response=keep, label="WB " + path, retries=retries,
+                                               sleep=self.sleep, timeout=30)
+            except http.ApiError as e:
+                if e.status == 404:          # адрес сменился — пробуем запасной
+                    last = e
+                    continue
+                raise
+            return products_of(parsed)
+        raise last
+
+
+def products_of(parsed):
+    """Список товаров из ответа WB: v4 — {"products": [...]}, v2 — {"data": {"products": [...]}}."""
+    if not isinstance(parsed, dict):
+        return []
+    if isinstance(parsed.get("products"), list):
+        return parsed["products"]
+    data = parsed.get("data")
+    if isinstance(data, dict) and isinstance(data.get("products"), list):
+        return data["products"]
+    return []

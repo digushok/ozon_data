@@ -21,6 +21,16 @@ PRODUCTS = [
 ]
 
 
+# конкуренты на WB: nm_id → (название, бренд, продавец, цена ₽, цена до скидки ₽, остаток, рейтинг, отзывов)
+WB_PRODUCTS = {
+    100001: ("Карта памяти microSDXC 64 ГБ A1", "Kingston", "ООО Память", 799, 1490, 120, 4.8, 5321),
+    100002: ("Карта памяти 64GB Class 10", "Netac", "ИП Иванов", 690, 1200, 35, 4.6, 812),
+    100003: ("microSD 64 ГБ U3 V30", "SanDisk", "ООО Флеш", 915, 1800, 0, 4.9, 20110),
+    100004: ("Флешка USB 3.2 32 ГБ металл", "Netac", "ИП Петров", 420, 900, 64, 4.7, 410),
+    100005: ("Повербанк 20000 мА·ч 22,5 Вт", "Baseus", "ООО Заряд", 1990, 3500, 12, 4.8, 9876),
+}
+
+
 # две партии: первые карточки созданы 1 ноября, вторая партия — 20 ноября (22:30 UTC = 21 ноября по Москве)
 TYPES = {9001: 91565, 9002: 91565, 9003: 970000002, 9004: 970000001}   # карта, карта, флешка, повербанк
 CREATED = {101: "2026-11-01T10:00:00Z", 102: "2026-11-20T22:30:00Z", 103: "2026-11-01T12:00:00Z",
@@ -69,6 +79,8 @@ class MockOzon:
         self.calls = []
         self.rnd = random.Random(seed)
         self.reports = {}                   # UUID → (вид, параметры), для асинхронных отчётов рекламы
+        self.wb = {k: list(v) for k, v in WB_PRODUCTS.items()}   # тест может поменять цену или убрать карточку
+        self.wb_format = "v4"               # v4 — {"products": [...]}, v2 — {"data": {"products": [...]}}
 
     def __call__(self, req, timeout):
         url = urllib.parse.urlparse(req.full_url)
@@ -96,6 +108,34 @@ class MockOzon:
         if isinstance(res, urllib.error.HTTPError):
             raise res
         return _Resp(200, json.dumps(res, ensure_ascii=False).encode())
+
+    # ---- открытая карточка WB (card.wb.ru) ----
+    def wb_product(self, nm):
+        name, brand, seller, price, basic, qty, rating, fb = self.wb[nm]
+        sizes = [{"name": "", "origName": "0", "optionId": nm * 10,
+                  "stocks": [{"wh": 507, "dtype": 4, "qty": qty, "priority": 1}] if qty else [],
+                  "price": {"basic": int(basic * 100), "product": int(price * 100), "total": int(price * 100),
+                            "logistics": 0, "return": 0} if qty else None}]
+        if not qty:
+            sizes[0].pop("price")
+        return {"id": nm, "root": nm // 10, "kindId": 0, "brand": brand, "brandId": 1, "name": name,
+                "supplier": seller, "supplierId": 1000 + nm % 100, "supplierRating": 4.8, "pics": 5,
+                "rating": round(rating), "reviewRating": rating, "nmReviewRating": rating,
+                "feedbacks": fb, "nmFeedbacks": fb, "volume": 1, "colors": [], "sizes": sizes,
+                "totalQuantity": qty}
+
+    def _wb_detail(self, q):
+        nms = [int(x) for x in (q.get("nm") or [""])[0].split(";") if x.strip().isdigit()]
+        products = [self.wb_product(n) for n in nms if n in self.wb]
+        return {"products": products} if self.wb_format == "v4" else {"state": 0, "data": {"products": products}}
+
+    def _cards_v4_detail(self, b, q, r):
+        if self.wb_format != "v4":
+            return _err(r, 404, "not found")
+        return self._wb_detail(q)
+
+    def _cards_v2_detail(self, b, q, r):
+        return self._wb_detail(q)
 
     # ---- Seller API ----
     ACCRUAL_TYPES = [(1, "Комиссия за продажу"), (2, "Логистика"), (3, "Последняя миля"),

@@ -531,3 +531,19 @@ details.more > summary { cursor: pointer; color: var(--accent); font-weight: 500
 #taxTable input { width: 90px; text-align: right; }
 #taxTable input:disabled { opacity: .35; }
 @media (max-width: 760px) { .kpis .kpi { min-width: 0; flex: 1 1 100%; padding: 10px 14px; } .kpis .kpi b { font-size: 20px; } }
+
+/* конкуренты в карточке группы */
+.gb-comp { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.gb-comp-h { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.gb-comp-h h3 { margin: 0; }
+.cmp-add { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.cmp-add input { flex: 1 1 220px; min-width: 0; }
+.cmp-add #cmpNote { flex: 1 1 140px; }
+table.cmp { width: 100%; }
+table.cmp td { vertical-align: top; }
+table.cmp td.r, table.cmp td:nth-child(3), table.cmp td:nth-child(4) { white-space: nowrap; }
+table.cmp .cmp-a { color: inherit; font-weight: 600; }
+table.cmp .nm { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.cmp tr.dim { opacity: .55; }
+table.cmp .cmp-note { width: 100%; max-width: 320px; margin-top: 4px; font-size: 12px; padding: 2px 6px; }
+table.cmp .nowrap { white-space: nowrap; }

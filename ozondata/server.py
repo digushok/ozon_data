@@ -16,7 +16,7 @@ import urllib.request
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import collectors, config, db, export, groups, logs, probe, runner, scheduler, shops
+from . import collectors, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
 
 sys.path.insert(0, config.ROOT)
 import version  # noqa: E402
@@ -218,6 +218,30 @@ def api_group_rename(b):
     return {"ok": True, "n": groups.rename(b["shop"], b["from"], b.get("to") or "")}
 
 
+def api_competitors(b):
+    return {"items": competitors.listing(b["shop"], b.get("group")), "counts": competitors.counts(b["shop"])}
+
+
+def api_competitor_save(b):
+    return dict(competitors.save(b["shop"], b.get("group"), b.get("input"), b.get("note"), b.get("marketplace")),
+                ok=True)
+
+
+def api_competitor_active(b):
+    competitors.set_active(b["shop"], b["group"], b["marketplace"], b["article"], b.get("active"))
+    return {"ok": True}
+
+
+def api_competitor_note(b):
+    competitors.set_note(b["shop"], b["group"], b["marketplace"], b["article"], b.get("note"))
+    return {"ok": True}
+
+
+def api_competitor_delete(b):
+    competitors.delete(b["shop"], b["group"], b["marketplace"], b["article"])
+    return {"ok": True}
+
+
 def api_analytics_meta(b):
     from . import mart
     shop = b.get("shop") or None
@@ -248,7 +272,7 @@ def api_settings(b):
     old = config.settings().get("schemes")
     s = config.save_settings(b)
     if any(k in b for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
-                            "promo_drop_pct")):
+                            "promo_drop_pct", "event_competitor_pct")):
         from . import runner
         threading.Thread(target=lambda: [runner.derived(x["code"]) for x in shops.all_shops()], daemon=True).start()
     if s.get("schemes") != old:
@@ -393,6 +417,9 @@ ROUTES = {
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
+    "/api/competitors": api_competitors, "/api/competitor/save": api_competitor_save,
+    "/api/competitor/active": api_competitor_active, "/api/competitor/note": api_competitor_note,
+    "/api/competitor/delete": api_competitor_delete,
     "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics, "/api/yesterday": api_yesterday,
     "/api/settings": api_settings, "/api/log": api_log,
     "/api/events": api_events, "/api/event/save": api_event_save, "/api/event/delete": api_event_delete,

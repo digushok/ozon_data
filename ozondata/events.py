@@ -28,6 +28,7 @@ AUTO_TYPES = {
     "stock_low": "Мало остатка",
     "ad_campaign": "Реклама: кампания",
     "ad_bid": "Реклама: ставка",
+    "competitor_price": "Цены конкурентов WB",
 }
 MANUAL_TYPES = {
     "card_fail": "Сбой карточки",
@@ -171,12 +172,14 @@ class _Found:
             "SELECT sku, offer_id FROM dim_sku WHERE shop=?", (shop,))}
 
     def add(self, typ, key_extra, t, title, old=None, new=None, sku=None, scope="sku", cluster=None,
-            change=None, precision="snapshot", detail=None, key_time=None):
+            change=None, precision="snapshot", detail=None, key_time=None, group_key=None):
         key = "%s:%s:%s:%s" % (typ, sku if sku is not None else "", key_extra or "", key_time or iso(t))
+        if group_key is None and sku is not None:
+            group_key = self.o.groups.get(sku)
         self.rows[key] = {
             "shop": self.shop, "event_key": key, "at": iso(t), "at_msk": msk(t), "date_msk": msk(t)[:10],
             "scope": scope, "sku": sku, "offer_id": self.offers.get(sku) if sku is not None else None,
-            "group_key": self.o.groups.get(sku) if sku is not None else None, "cluster": cluster,
+            "group_key": group_key, "cluster": cluster,
             "type": typ, "title": title, "old_value": _txt(old), "new_value": _txt(new), "change_pct": rnd(change, 1), "source": "auto",
             "precision": precision, "detail": detail}
 
@@ -403,6 +406,27 @@ def detect_ads(f):
                   key_time=r["snapshot_at"])
 
 
+def detect_competitor_price(f, cfg):
+    """Медиана цен конкурентов группы на WB изменилась больше чем на event_competitor_pct % к прошлому дню
+    (к предыдущему дню, за который есть цены)."""
+    from . import competitors
+    pct = float(cfg.get("event_competitor_pct") or 5)
+    by = {}
+    for (g, d), st in competitors.daily_stats(f.shop).items():
+        by.setdefault(g, []).append((d, st))
+    for g, days in by.items():
+        days.sort(key=lambda x: x[0])
+        for (d0, a), (d1, b) in zip(days, days[1:]):
+            ch = _pct(a["median"], b["median"])
+            if ch is None or abs(ch) < pct:
+                continue
+            t = ts(b["at"]) or msk_to_ts(d1)
+            f.add("competitor_price", g, t, "Конкуренты WB: медиана %.0f → %.0f ₽ (%+.1f%%)" % (a["median"], b["median"], ch),
+                  rnd(a["median"]), rnd(b["median"]), scope="group", group_key=g, change=ch, precision="day",
+                  key_time=d1, detail="Конкурентов с ценой: %d → %d; минимум %.0f → %.0f ₽; сравнение с %s" % (
+                      a["count"], b["count"], a["min"], b["min"], d0))
+
+
 def _drr_note(shop, sku, d):
     """ДРР товара за 7 дней до и 7 дней после даты (по витрине)."""
     d0 = date.fromisoformat(d)
@@ -481,7 +505,7 @@ def rebuild(shop):
     o = Orders(shop)
     f = _Found(shop, o)
     for fn in (lambda: detect_prices(f, cfg), lambda: detect_actions(f), lambda: detect_stock(f, cfg),
-               lambda: detect_ads(f)):
+               lambda: detect_ads(f), lambda: detect_competitor_price(f, cfg)):
         try:
             fn()
         except Exception:

@@ -35,7 +35,7 @@ TABLES = [
         ("collector", "TEXT", "Сборщик (prices, products, …)"),
         ("status", "TEXT", "ok, skipped (нет прав или подписки), error"),
         ("rows", "INTEGER", "Сколько строк записано"),
-        ("requests", "INTEGER", "Сколько запросов к Озону"),
+        ("requests", "INTEGER", "Сколько запросов к Озону (для competitors_wb — к WB)"),
         ("seconds", "REAL", "Длительность"),
         ("error", "TEXT", "Текст ошибки"),
         ("started_at", "TEXT", "Начало, UTC"),
@@ -50,7 +50,7 @@ TABLES = [
     ], period="slot"),
     T("raw_responses", "Сырые ответы Озона (указатели на файлы)", "service", "все методы", ["id"], [
         ("id", "INTEGER", "Номер"), SHOP,
-        ("api", "TEXT", "seller или performance"),
+        ("api", "TEXT", "seller, performance или wb_public"),
         ("method", "TEXT", "Путь метода, например /v5/product/info/prices"),
         ("http_status", "INTEGER", "HTTP-код ответа"),
         ("file", "TEXT", "Файл относительно папки raw/ (JSON, сжатый gzip)"),
@@ -59,11 +59,12 @@ TABLES = [
     ], period="collected_at"),
     T("probe_results", "Проверка доступа к методам", "service", "пробный режим",
       ["shop", "api", "method"], [
-        SHOP, ("api", "TEXT", "seller или performance"),
+        SHOP, ("api", "TEXT", "seller, performance или wb_public (открытая карточка WB)"),
         ("method", "TEXT", "Путь метода"),
         ("block", "TEXT", "Блок данных (Товары, Цены, …)"),
         ("seq", "INTEGER", "Порядок проверки"),
-        ("status", "TEXT", "ok, no_access (403/401 — нет прав или подписки), error, not_configured"),
+        ("status", "TEXT", "ok, no_access (403/401 — нет прав или подписки), error, not_configured, "
+                           "skipped (WB недоступен — не ошибка магазина)"),
         ("http_status", "INTEGER", "HTTP-код"),
         ("message", "TEXT", "Ответ Озона или пояснение"),
         COLLECTED,
@@ -608,6 +609,13 @@ TABLES = [
         ("tax", "REAL", "Налог, ₽ (по настройке магазина; с прибыли — без учёта убытков других дней)"),
         ("profit", "REAL", "Чистая прибыль по товару: начислено − себестоимость − реклама − НДС − налог, ₽"),
         ("profit_margin", "REAL", "Рентабельность: прибыль / продажи, %"),
+        ("comp_wb_count", "INTEGER", "Конкуренты WB группы: сколько с ценой в этот день (последний снимок дня, status=ok, "
+                                     "price>0; одинаково для всех SKU группы)"),
+        ("comp_wb_min", "REAL", "Минимальная цена конкурентов группы на WB, ₽"),
+        ("comp_wb_median", "REAL", "Медиана цен конкурентов группы на WB, ₽"),
+        ("comp_wb_in_stock", "INTEGER", "Сколько из этих конкурентов WB в наличии"),
+        ("comp_wb_gap_median", "REAL", "Наша цена к медиане конкурентов WB, % = (customer_price_eod или "
+                                       "seller_price_eod) / comp_wb_median − 1"),
         ("snapshots", "INTEGER", "Сколько снимков цен было за день"),
         ("snapshot_missed", "INTEGER", "1 — в этот день были пропущенные слоты снимков"),
         COLLECTED,
@@ -658,6 +666,42 @@ TABLES = [
         COLLECTED,
     ]),
 
+    # ---------------- конкуренты ----------------
+    T("dim_competitor", "Конкуренты групп SKU (вносятся вручную в карточке группы)", "manual", "пользователь",
+      ["shop", "group_key", "marketplace", "article"], [
+        SHOP,
+        ("group_key", "TEXT", "Группа SKU (sku_groups.group_key); конкурент задаётся внутри магазина"),
+        ("marketplace", "TEXT", "wb или ozon (цены Ozon-конкурентов пока не собираются)"),
+        ("article", "TEXT", "nm_id на WB или SKU на Ozon"),
+        ("url", "TEXT", "Ссылка, которую ввёл пользователь"),
+        ("note", "TEXT", "Пометка пользователя"),
+        ("active", "INTEGER", "1 — собирать, 0 — пауза (строка не удаляется, чтобы история не теряла смысл)"),
+        ("added_at", "TEXT", "Когда добавлен, UTC"),
+        COLLECTED,
+    ]),
+    T("snap_competitor_price", "Снимки цен конкурентов на WB (раз в день)", "snapshot",
+      "открытая карточка WB card.wb.ru/cards/v4/detail", ["shop", "group_key", "marketplace", "article", "slot"], [
+        SHOP,
+        ("group_key", "TEXT", "Группа SKU, как в dim_competitor"),
+        ("marketplace", "TEXT", "wb"),
+        ("article", "TEXT", "nm_id на WB"),
+        ("slot", "TEXT", "Слот снимка по Москве, YYYY-MM-DDTHH:MM"),
+        ("snapshot_at", "TEXT", "Фактическое время снимка, UTC"),
+        ("date_msk", "TEXT", "Дата снимка по Москве"),
+        ("name", "TEXT", "Название товара конкурента"),
+        ("brand", "TEXT", "Бренд"),
+        ("seller", "TEXT", "Продавец, если есть в ответе"),
+        ("price", "REAL", "Цена для покупателя на витрине, ₽ (без персональных скидок и кошелька)"),
+        ("price_basic", "REAL", "Цена до скидки, ₽"),
+        ("in_stock", "INTEGER", "Остаток, шт., если есть в ответе; 0 — нет в наличии"),
+        ("rating", "REAL", "Рейтинг товара"),
+        ("feedbacks", "INTEGER", "Число отзывов"),
+        ("status", "TEXT", "ok, not_found (карточки нет), error (WB не ответил)"),
+        COLLECTED,
+    ], period="date_msk", indexes=[("shop", "group_key", "date_msk")],
+      note="Цены WB в ответе — в копейках, в таблице — в рублях. Медиана и минимум по группе — в mart_daily_sku "
+           "(comp_wb_*)."),
+
     # ---------------- журнал событий и скидка Озона ----------------
     T("events", "Журнал событий: что менялось у товаров, групп и магазина", "derived",
       "программа (по снимкам цен, акций, остатков, рекламы и заказам) + ручные записи", ["shop", "event_key"], [
@@ -672,7 +716,8 @@ TABLES = [
         ("group_key", "TEXT", "Группа SKU"),
         ("cluster", "TEXT", "Кластер (для событий по остаткам и ручных «кластер не принимает»)"),
         ("type", "TEXT", "Тип: seller_price, buyer_price, action_in, action_out, auto_action, price_index, "
-                         "cluster_in, cluster_out, stock_low, ad_campaign, ad_bid; ручные: card_fail, "
+                         "cluster_in, cluster_out, stock_low, ad_campaign, ad_bid, competitor_price (медиана цен "
+                         "конкурентов группы на WB изменилась к прошлому дню); ручные: card_fail, "
                          "returns_unchecked, cluster_refused, clearance, price_reason, other"),
         ("title", "TEXT", "Описание по-русски"),
         ("old_value", "TEXT", "Было"),
