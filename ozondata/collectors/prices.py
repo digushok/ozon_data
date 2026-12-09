@@ -111,6 +111,7 @@ def _fill_new_products(ctx, items, skus):
 @register(name="prices", title="Цены и индекс цен", group="prices", kind="snapshot", schedule="prices",
           order=20, tables=["snap_price"])
 def run(ctx):
+    from .. import rfbs
     skus = _sku_map(ctx.code)
     n, cursor = 0, ""
     while True:
@@ -118,7 +119,8 @@ def run(ctx):
                             {"cursor": cursor, "filter": {"visibility": "ALL"}, "limit": 1000})
         items = r.get("items") or []
         _fill_new_products(ctx, items, skus)
-        n += db.upsert("snap_price", parse_prices(ctx.code, items, ctx.slot, ctx.snapshot_at, ctx.date_msk, skus))
+        n += db.upsert("snap_price", rfbs.keep(ctx.code, parse_prices(ctx.code, items, ctx.slot, ctx.snapshot_at,
+                                                                     ctx.date_msk, skus), "product_id"))
         cursor = r.get("cursor") or ""
         if not items or not cursor:
             break
@@ -128,11 +130,10 @@ def run(ctx):
 @register(name="price_details", title="Цена покупателя и скидка Ozon (Premium Pro)", group="prices",
           kind="snapshot", schedule="prices", needs="premium_pro", order=21, tables=["snap_price_details"])
 def run_details(ctx):
-    skus = [r["sku"] for r in db.rows(
-        "SELECT sku FROM dim_product WHERE shop=? AND sku IS NOT NULL AND is_archived=0", (ctx.code,))]
+    from .. import rfbs
+    skus = rfbs.active_skus(ctx.code, "SELECT sku FROM dim_product WHERE shop=? AND sku IS NOT NULL AND is_archived=0")
     if not skus:
-        skus = [r["sku"] for r in db.rows(
-            "SELECT DISTINCT sku FROM snap_price WHERE shop=? AND sku IS NOT NULL", (ctx.code,))]
+        skus = rfbs.active_skus(ctx.code, "SELECT DISTINCT sku FROM snap_price WHERE shop=? AND sku IS NOT NULL")
     n = 0
     for part in chunks(skus, 1000):
         r = ctx.seller.post("/v1/product/prices/details", {"skus": [str(s) for s in part]})

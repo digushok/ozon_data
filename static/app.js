@@ -186,6 +186,7 @@ function renderOverview() {
         <div class="k"><b>${o.counts.snap_price ?? 0}</b><span>строк цен</span></div>
         <div class="k"><b>${o.counts.snap_price_details ?? 0}</b><span>цен покупателя</span></div>
       </div>
+      ${o.counts.rfbs_only ? `<div class="muted small">Ещё ${o.counts.rfbs_only} товаров продаются только по rFBS — программа их не учитывает</div>` : ""}
     </div>`;
   }).join("");
 }

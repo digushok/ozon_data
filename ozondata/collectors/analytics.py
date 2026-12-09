@@ -74,6 +74,8 @@ def run(ctx):
 
 
 def _load(ctx, metrics, d_from, d_to):
+    from .. import rfbs
+    ex = rfbs.skus(ctx.code)
     n, offset = 0, 0
     while True:
         r = ctx.seller.post("/v1/analytics/data", {
@@ -81,7 +83,7 @@ def _load(ctx, metrics, d_from, d_to):
             "metrics": metrics, "limit": PAGE, "offset": offset,
             "sort": [{"key": "revenue", "order": "DESC"}]})
         data = (r.get("result") or {}).get("data") or []
-        n += db.upsert("hist_analytics_sku_day", parse(ctx.code, data, metrics))
+        n += db.upsert("hist_analytics_sku_day", rfbs.keep(ctx.code, parse(ctx.code, data, metrics), excluded=ex))
         if len(data) < PAGE:
             break
         offset += PAGE

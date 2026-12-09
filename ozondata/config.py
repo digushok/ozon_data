@@ -78,7 +78,7 @@ DEFAULT_SETTINGS = {
     "daily_at": "06:30",          # всё остальное — раз в день в это время (по Москве)
     "history_days": 14,           # сколько последних дней истории перекачивать каждый день
     "group_by": "created",
-    "schemes": ["FBO"],           # какие схемы торговли анализировать: FBO, FBS, rFBS        # автогруппы SKU: created — по дате создания карточки, name — по названию
+    "schemes": ["FBO"],           # какие схемы торговли анализировать: FBO, FBS (rFBS программа не учитывает)        # автогруппы SKU: created — по дате создания карточки, name — по названию
     "keep_raw_days": 0,           # 0 — хранить сырые ответы всегда
     "paused": False,              # пауза расписания (ручной запуск работает)
     # журнал событий и скидка Озона
@@ -113,10 +113,16 @@ def read_json(path, default):
         return default
 
 
+def clean_schemes(v):
+    """Схемы, которые программа учитывает: FBO и FBS. rFBS (из старых настроек) отбрасывается."""
+    return [x for x in ("FBO", "FBS") if x in (v or [])] or ["FBO"]
+
+
 def settings():
     with _lock:
         s = dict(DEFAULT_SETTINGS)
         s.update(read_json(SETTINGS_PATH, {}))
+        s["schemes"] = clean_schemes(s.get("schemes"))
         return s
 
 
@@ -129,8 +135,7 @@ def save_settings(new):
                 s[k] = v
         s["price_every_hours"] = max(1, min(24, int(s["price_every_hours"])))
         s["history_days"] = max(1, min(90, int(s["history_days"])))
-        sch = [x for x in ("FBO", "FBS", "rFBS") if x in (s.get("schemes") or [])]
-        s["schemes"] = sch or ["FBO"]
+        s["schemes"] = clean_schemes(s.get("schemes"))
         if s.get("group_by") not in ("created", "name"):
             s["group_by"] = "created"
         hrs = s.get("event_windows_hours")

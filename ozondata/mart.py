@@ -330,8 +330,12 @@ def rebuild(shop, date_from=None, date_to=None):
     missed = {r["d"] for r in db.rows("""SELECT DISTINCT substr(slot,1,10) AS d FROM snapshot_slots
                                          WHERE shop=? AND status='missed' AND slot BETWEEN ? AND ?""",
                                       (shop, date_from, date_to + "T99"))}
+    from . import rfbs
+    ex = rfbs.skus(shop)          # товары «только rFBS» в витрину не попадают
     out = []
     for (sku, d), vals in rows.items():
+        if sku in ex:
+            continue
         n = names.get(sku, {})
         r = {"shop": shop, "sku": sku, "date_msk": d, "product_id": n.get("product_id"),
              "offer_id": n.get("offer_id"), "name": n.get("name"), "group_key": n.get("group_key"),

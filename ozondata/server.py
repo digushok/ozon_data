@@ -96,7 +96,10 @@ def overview():
                             AND slot >= ? GROUP BY kind""", (code, week))
         counts = {}
         for t in ("dim_product", "snap_price", "snap_price_details"):
-            counts[t] = db.rows("SELECT COUNT(*) AS n FROM %s WHERE shop=?" % t, (code,))[0]["n"]
+            counts[t] = db.rows("SELECT COUNT(*) AS n FROM %s WHERE shop=?%s"
+                                % (t, " AND COALESCE(rfbs_only, 0)=0" if t == "dim_product" else ""), (code,))[0]["n"]
+        counts["rfbs_only"] = db.rows("SELECT COUNT(*) AS n FROM dim_product WHERE shop=? AND rfbs_only=1",
+                                      (code,))[0]["n"]
         out[code] = {"last": last, "missed": {m["kind"]: m["n"] for m in missed}, "counts": counts}
     return out
 

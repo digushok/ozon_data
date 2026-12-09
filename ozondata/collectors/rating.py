@@ -116,7 +116,8 @@ def run_rating(ctx):
 @register(name="content_rating", title="Контент-рейтинг карточек", group="rating", kind="snapshot",
           schedule="daily", order=71, tables=["snap_content_rating"])
 def run_content(ctx):
-    skus = [r["sku"] for r in db.rows("SELECT DISTINCT sku FROM dim_sku WHERE shop=?", (ctx.code,))]
+    from .. import rfbs
+    skus = rfbs.active_skus(ctx.code)
     n = 0
     for part in chunks(skus, 100):
         r = ctx.seller.post("/v1/product/rating-by-sku", {"skus": [str(s) for s in part]})
