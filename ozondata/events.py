@@ -29,6 +29,7 @@ AUTO_TYPES = {
     "ad_campaign": "Реклама: кампания",
     "ad_bid": "Реклама: ставка",
     "competitor_price": "Цены конкурентов WB",
+    "competitor_stock": "Конкурент WB: наличие",
 }
 MANUAL_TYPES = {
     "card_fail": "Сбой карточки",
@@ -36,8 +37,11 @@ MANUAL_TYPES = {
     "cluster_refused": "Кластер не принимает поставку",
     "clearance": "Распродажа остатков",
     "price_reason": "Причина изменения цены",
+    "experiment": "Эксперимент",
     "other": "Другое",
 }
+# эксперимент: что менялось
+EXP_CHANGES = {"price": "цена", "action": "акция", "ads": "реклама", "supply": "поставка"}
 TYPES = dict(AUTO_TYPES, **MANUAL_TYPES)
 COLORS = {"GREEN": "зелёный", "YELLOW": "жёлтый", "RED": "красный", "WITHOUT_INDEX": "без индекса",
           "SUPER": "супер", "GOOD": "выгодный", "AVG": "умеренный", "BAD": "невыгодный"}
@@ -427,6 +431,28 @@ def detect_competitor_price(f, cfg):
                       a["count"], b["count"], a["min"], b["min"], d0))
 
 
+def detect_competitor_stock(f):
+    """Конкурент WB группы пропал из наличия или появился — по последнему снимку дня к предыдущему дню со снимком
+    этого конкурента (status=ok). Время — снимок дня, точность — день."""
+    from . import competitors
+    by = {}
+    for (g, d), arts in competitors.stock_by_day(f.shop).items():
+        for art, v in arts.items():
+            by.setdefault((g, art), []).append((d, v))
+    names = {(r["group_key"], r["article"]): r["note"] for r in db.rows(
+        "SELECT group_key, article, note FROM dim_competitor WHERE shop=? AND marketplace='wb'", (f.shop,))}
+    for (g, art), days in by.items():
+        days.sort()
+        for (d0, a), (d1, b) in zip(days, days[1:]):
+            if a == b:
+                continue
+            who = "WB %s" % art + (" (%s)" % names[(g, art)] if names.get((g, art)) else "")
+            f.add("competitor_stock", "%s:%s" % (g, art), msk_to_ts(d1),
+                  "Конкурент %s %s" % (who, "появился в наличии" if b else "пропал из наличия"),
+                  "в наличии" if a else "нет", "в наличии" if b else "нет", scope="group", group_key=g,
+                  precision="day", key_time=d1, detail="Сравнение со снимком %s" % d0)
+
+
 def _drr_note(shop, sku, d):
     """ДРР товара за 7 дней до и 7 дней после даты (по витрине)."""
     d0 = date.fromisoformat(d)
@@ -505,7 +531,7 @@ def rebuild(shop):
     o = Orders(shop)
     f = _Found(shop, o)
     for fn in (lambda: detect_prices(f, cfg), lambda: detect_actions(f), lambda: detect_stock(f, cfg),
-               lambda: detect_ads(f), lambda: detect_competitor_price(f, cfg)):
+               lambda: detect_ads(f), lambda: detect_competitor_price(f, cfg), lambda: detect_competitor_stock(f)):
         try:
             fn()
         except Exception:
@@ -551,15 +577,40 @@ def save_manual(b):
     off = db.rows("SELECT offer_id FROM dim_sku WHERE shop=? AND sku=?", (shop, sku)) if sku else []
     if not key:
         key = "m:%d" % int(config.now_utc().timestamp() * 1000)
+    exp = {}
+    if typ == "experiment":
+        exp = _experiment(shop, b)
     title = (b.get("title") or "").strip() or MANUAL_TYPES[typ] + (" — " + b["cluster"] if b.get("cluster") else "")
+    if typ == "experiment" and not (b.get("title") or "").strip():
+        title = "Эксперимент: " + ", ".join(EXP_CHANGES[x] for x in exp["exp_change"].split(","))
     db.upsert("events", [{
         "shop": shop, "event_key": key, "at": iso(t), "at_msk": msk(t), "date_msk": msk(t)[:10], "scope": scope,
         "sku": sku, "offer_id": off[0]["offer_id"] if off else None, "group_key": group,
         "cluster": b.get("cluster") or None, "type": typ, "title": title,
         "old_value": b.get("old_value") or None, "new_value": b.get("new_value") or None, "change_pct": None,
-        "source": "manual", "precision": "exact", "detail": None, "comment": b.get("comment") or None}])
+        "source": "manual", "precision": "exact", "detail": exp.get("detail"), "comment": b.get("comment") or None,
+        "exp_change": exp.get("exp_change"), "exp_goal": exp.get("exp_goal"), "control_sku": exp.get("control_sku")}])
     refresh_windows(shop, [key])
     return key
+
+
+def _experiment(shop, b):
+    """Поля эксперимента: что менялось (обязательно), зачем, контрольный SKU (необязательно)."""
+    ch = b.get("exp_change") or []
+    if isinstance(ch, str):
+        ch = ch.replace(";", ",").split(",")
+    ch = [x.strip() for x in ch if x and x.strip()]
+    bad = [x for x in ch if x not in EXP_CHANGES]
+    if bad or not ch:
+        raise ValueError("Эксперимент: что менялось — " + ", ".join("%s (%s)" % kv for kv in EXP_CHANGES.items()))
+    ctl = str(b.get("control_sku") or "").strip()
+    if ctl and not ctl.isdigit():
+        raise ValueError("Контрольный SKU — число")
+    ctl = int(ctl) if ctl else None
+    goal = (b.get("exp_goal") or "").strip() or None
+    detail = "; ".join(x for x in ("Зачем: " + goal if goal else "", "контроль: SKU %s" % ctl if ctl else "") if x)
+    return {"exp_change": ",".join(x for x in EXP_CHANGES if x in ch), "exp_goal": goal, "control_sku": ctl,
+            "detail": detail or None}
 
 
 def delete_manual(shop, key):
@@ -598,5 +649,5 @@ def listing(b):
                       FROM events e LEFT JOIN event_windows w
                         ON w.shop=e.shop AND w.event_key=e.event_key AND w.hours=?
                       WHERE %s ORDER BY e.at DESC LIMIT %d""" % (" AND ".join(where), limit), args)
-    return {"events": rows, "types": TYPES, "manual_types": MANUAL_TYPES,
+    return {"events": rows, "types": TYPES, "manual_types": MANUAL_TYPES, "exp_changes": EXP_CHANGES,
             "hours": config.settings()["event_windows_hours"], "hours_selected": hours}

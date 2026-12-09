@@ -6,6 +6,7 @@
   premium_pro       — открывается /v1/product/prices/details (цена покупателя);
   analytics_full    — /v1/analytics/data отдаёт показы и позицию (Premium Plus или Premium Pro);
   reviews           — открываются отзывы (подписка «Управление отзывами» или Premium Pro);
+  questions         — открываются вопросы покупателей (/v1/question/list, по документации — Premium Plus);
   ads, ads_cpc, ads_cpo, ads_banner — Performance API и какие типы кампаний есть;
   wb_public         — открывается карточка товара WB (цены конкурентов); если нет — skipped, не ошибка.
 Ничего не меняет в магазине — только читает.
@@ -40,6 +41,7 @@ def _seller_probes(ctx):
         ("Товары", "/v1/description-category/tree", "POST", {"language": "DEFAULT"}, None),
         ("Цены", "/v5/product/info/prices", "POST", {"cursor": "", "filter": {"visibility": "ALL"}, "limit": 1}, None),
         ("Цены", "/v1/product/prices/details", "POST", {"skus": skus}, "premium_pro"),
+        ("Цены", "/v1/pricing-strategy/list", "POST", {"page": 1, "limit": 1}, None),
         ("Акции", "/v1/actions", "GET", None, None),
         ("Акции", "/v1/seller-actions/list", "POST", {"limit": 1}, None),
         ("Заказы FBO", "/v3/posting/fbo/list", "POST",
@@ -77,6 +79,9 @@ def _seller_probes(ctx):
         ("Отзывы", "/v2/review/list", "POST",
          {"filters": {"status": "ALL", "published_from": since, "published_to": to}, "limit": 20,
           "sort_dir": "ASC", "last_id": ""}, "reviews"),
+        ("Вопросы", "/v1/question/list", "POST",
+         {"filter": {"status": "ALL", "date_from": since, "date_to": to}, "limit": 10, "sort_dir": "ASC",
+          "last_id": ""}, "questions"),
     ]
 
 
@@ -94,7 +99,7 @@ def run(shop, opener=None, save_raw=True):
     code = shop["code"]
     seller = SellerClient(shop, opener=opener, save_raw=save_raw)
     caps = {"seller": False, "premium": False, "premium_plus": False, "premium_pro": False,
-            "analytics_full": False, "reviews": False, "ads": False, "ads_cpc": False,
+            "analytics_full": False, "reviews": False, "questions": False, "ads": False, "ads_cpc": False,
             "ads_cpo": False, "ads_banner": False}
     results, ctx, extra = [], {}, {}
     stamp = config.iso(config.now_utc())

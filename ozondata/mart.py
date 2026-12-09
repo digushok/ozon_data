@@ -86,6 +86,23 @@ METRICS = [
     ("comp_wb_gap_median", "Наша цена к медиане конкурентов WB, %", "pct", "avg"),
     ("comp_wb_count", "Конкуренты WB: сколько с ценой", "num", "avg"),
     ("comp_wb_in_stock", "Конкуренты WB: сколько в наличии", "num", "avg"),
+    ("comp_wb_in_stock_change", "Конкуренты WB: изменение числа в наличии за сутки", "num", "sum"),
+    # ---- с 1.4.0 ----
+    ("action_days", "Дней подряд в акциях Озона", "num", "avg"),
+    ("boost_max", "Бустинг в акциях Озона (макс. за день), %", "pct", "avg"),
+    ("elastic_boost", "В эластичном бустинге (доля дней)", "num", "avg"),
+    ("action_units_share", "Доля штук, проданных с акцией Озона, %", "pct", "avg"),
+    ("paid_known_share", "Доля штук с известной ценой покупателя, %", "pct", "avg"),
+    ("multi_item_share", "Доля штук из заказов с несколькими штуками, %", "pct", "avg"),
+    ("top_cluster_share", "Доля штук в главный кластер доставки (за 28 дней), %", "pct", "avg"),
+    ("clusters_to_count", "Кластеров доставки за день", "num", "avg"),
+    ("fin_points", "Баллы за скидки по начислениям, ₽", "rub", "sum"),
+    ("fin_partner", "Партнёрские программы по начислениям, ₽", "rub", "sum"),
+    ("ads_expense_search", "Реклама: продвижение в поиске, ₽", "rub", "sum"),
+    ("ads_expense_banner", "Реклама: трафареты, ₽", "rub", "sum"),
+    ("card_age_days", "Возраст карточки, дней", "num", "avg"),
+    ("questions_total", "Вопросов о товаре всего", "int", "level"),
+    ("questions_new", "Новых вопросов за день", "int", "sum"),
 ]
 METRIC_BY_ID = {m[0]: m for m in METRICS}
 
@@ -170,6 +187,7 @@ def rebuild(shop, date_from=None, date_to=None):
         a["ads_clicks"] += r["c"] or 0
         a["ads_orders"] += r["o"] or 0
         a["ads_sales"] += r["s"] or 0
+    _cpc_search(shop, date_from, date_to, ads)
     for r in db.rows("""SELECT COALESCE(adv_sku, sku) AS sku, date_msk, SUM(expense) e,
                                SUM(COALESCE(quantity, 1)) q, SUM(COALESCE(price, sale_price)) s
                         FROM hist_ad_cpo_order WHERE shop=? AND date_msk BETWEEN ? AND ?
@@ -265,6 +283,7 @@ def rebuild(shop, date_from=None, date_to=None):
     for (sku, d), r in rows.items():          # акции собирались, а товара в них нет — 0, а не пусто
         if d in act_days and "ozon_actions" not in r:
             r["ozon_actions"] = 0
+    _actions(shop, date_from, date_to, rows)
     for r in db.rows("""SELECT sku, date_msk, rating FROM snap_content_rating
                         WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to)):
         rows[(r["sku"], r["date_msk"])]["content_rating"] = r["rating"]
@@ -294,6 +313,8 @@ def rebuild(shop, date_from=None, date_to=None):
         vals = {f: round(a.get(f, 0.0), 2) for f in ("ads_expense_cpc", "ads_expense_cpo", "ads_views",
                                                      "ads_clicks", "ads_orders", "ads_sales")}
         vals["ads_expense"] = round(vals["ads_expense_cpc"] + vals["ads_expense_cpo"], 2)
+        vals["ads_expense_search"] = round(vals["ads_expense_cpo"] + a.get("cpc_search", 0.0), 2)
+        vals["ads_expense_banner"] = round(vals["ads_expense_cpc"] - a.get("cpc_search", 0.0), 2)
         rev = r.get("revenue")
         vals["drr_total"] = round(vals["ads_expense"] / rev * 100, 2) if rev else None
         net = r.get("orders_net_sum")
@@ -317,6 +338,14 @@ def rebuild(shop, date_from=None, date_to=None):
                           "comp_wb_in_stock": st["in_stock"],
                           "comp_wb_gap_median": round((ours / st["median"] - 1) * 100, 2)
                           if ours and st["median"] else None})
+    stock_ch = competitors.in_stock_change(shop, date_from, date_to)
+    if stock_ch:
+        members = defaultdict(list)
+        for r in db.rows("SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,)):
+            members[r["group_key"]].append(r["sku"])
+        for (g, d), ch in stock_ch.items():
+            for sku in [s for s in members.get(g, []) if (s, d) in rows] or members.get(g, []):
+                rows[(sku, d)]["comp_wb_in_stock_change"] = ch
 
     # ---- финансы: начисления Озона, себестоимость, налог, чистая прибыль (на дату начисления) ----
     from . import finance
@@ -326,6 +355,11 @@ def rebuild(shop, date_from=None, date_to=None):
         rows[k].update(v)
 
     _reviews(shop, date_to, rows)
+    _questions(shop, date_to, rows)
+    _orders_extra(shop, date_from, date_to, rows, schemes)
+    _fin_points(shop, date_from, date_to, rows)
+    _card(shop, rows)
+    _strategy(shop, date_from, date_to, rows)
 
     missed = {r["d"] for r in db.rows("""SELECT DISTINCT substr(slot,1,10) AS d FROM snapshot_slots
                                          WHERE shop=? AND status='missed' AND slot BETWEEN ? AND ?""",
@@ -382,6 +416,234 @@ def _reviews(shop, date_to, rows):
         tot, s, k, n = cum[sku][i]
         r.update(product_reviews=tot, product_reviews_new=n if lst[i] == d else 0,
                  product_rating=round(s / k, 4) if k else None)
+
+
+# ---------------- с версии 1.4.0 ----------------
+# Все показатели ниже за день D считаются только по тому, что известно к концу D по Москве (кроме paid_known_share —
+# это полнота данных на момент пересчёта, см. словарь данных).
+
+ELASTIC_WORDS = ("эластичн", "elastic")
+
+
+def _is_elastic(title, action_type):
+    t = ("%s %s" % (title or "", action_type or "")).lower()
+    return any(w in t for w in ELASTIC_WORDS)
+
+
+def _actions(shop, date_from, date_to, rows):
+    """action_days, boost_max, elastic_boost — по снимкам товаров в акциях (snap_action_product).
+
+    Дни подряд считаются по календарю; день, в который акции не собирались вовсе (программа была выключена),
+    серию не обрывает, если товар был в акции до и после него. В дни без снимка акций колонки пустые.
+    """
+    collected = sorted({r["date_msk"] for r in db.rows(
+        "SELECT DISTINCT date_msk FROM snap_action WHERE shop=? AND date_msk<=?", (shop, date_to))})
+    if not collected:
+        return
+    part = defaultdict(set)              # sku → дни участия (вся история до date_to — для серии)
+    day_vals = {}
+    for r in db.rows("""SELECT p.sku, p.date_msk, MAX(p.current_boost) b,
+                               MAX(CASE WHEN COALESCE(p.price_min_elastic, 0) > 0 OR COALESCE(p.price_max_elastic, 0) > 0
+                                        THEN 1 ELSE 0 END) ef,
+                               GROUP_CONCAT(COALESCE(a.title, '') || ' ' || COALESCE(a.action_type, ''), '|') t
+                        FROM snap_action_product p
+                        LEFT JOIN snap_action a ON a.shop=p.shop AND a.date_msk=p.date_msk AND a.action_id=p.action_id
+                        WHERE p.shop=? AND p.date_msk<=? AND p.sku IS NOT NULL
+                        GROUP BY p.sku, p.date_msk""", (shop, date_to)):
+        part[r["sku"]].add(r["date_msk"])
+        if r["date_msk"] >= date_from:
+            el = 1 if r["ef"] or any(_is_elastic(x, None) for x in (r["t"] or "").split("|")) else 0
+            day_vals[(r["sku"], r["date_msk"])] = (r["b"], el)
+    coll = set(collected)
+    for (sku, d), r in rows.items():
+        if d not in coll:
+            continue
+        days = part.get(sku) or set()
+        if d not in days:
+            r.update(action_days=0, boost_max=None, elastic_boost=0)
+            continue
+        n, gap, cur = 0, 0, date.fromisoformat(d)
+        while True:
+            k = cur.isoformat()
+            if k in days:
+                n += 1 + gap        # пропуск между двумя днями в акции считается днями в акции
+                gap = 0
+            elif k in coll or k < collected[0]:
+                break
+            else:
+                gap += 1
+            cur -= timedelta(days=1)
+        b, el = day_vals.get((sku, d), (None, 0))
+        r.update(action_days=n, boost_max=b, elastic_boost=el)
+
+
+def _cpc_search(shop, date_from, date_to, ads):
+    """Расход «оплаты за клик» в кампаниях с размещением «поиск» (PLACEMENT_TOP_PROMOTION) → ads[...]['cpc_search'].
+
+    Размещение берётся из снимка кампаний (ad_campaigns) на этот день или раньше; если раньше снимков нет —
+    из самого раннего (размещение кампании обычно не меняется)."""
+    camps = defaultdict(list)
+    for r in db.rows("""SELECT campaign_id, date_msk, placement FROM ad_campaigns WHERE shop=? AND date_msk<=?
+                        ORDER BY date_msk""", (shop, date_to)):
+        camps[r["campaign_id"]].append((r["date_msk"], r["placement"] or ""))
+    if not camps:
+        return
+    import bisect
+    for r in db.rows("""SELECT sku, date_msk, campaign_id, SUM(expense) e FROM hist_ad_sku_day
+                        WHERE shop=? AND date_msk BETWEEN ? AND ? GROUP BY sku, date_msk, campaign_id""",
+                     (shop, date_from, date_to)):
+        lst = camps.get(r["campaign_id"])
+        if not lst or not r["e"]:
+            continue
+        i = bisect.bisect_right([x[0] for x in lst], r["date_msk"]) - 1
+        placement = lst[max(i, 0)][1]
+        if "TOP_PROMOTION" in placement.upper():
+            ads[(r["sku"], r["date_msk"])]["cpc_search"] += r["e"]
+
+
+def _questions(shop, date_to, rows):
+    """Вопросы покупателей на конец дня и новые за день — накопительно по дате публикации (как отзывы)."""
+    import bisect
+    collected = db.rows("""SELECT 1 FROM run_methods WHERE shop=? AND collector='questions' AND status='ok' LIMIT 1""",
+                        (shop,)) or db.rows("SELECT 1 FROM hist_question WHERE shop=? LIMIT 1", (shop,))
+    if not collected:
+        return
+    days, cum = defaultdict(list), defaultdict(list)
+    for r in db.rows("""SELECT sku, date_msk, COUNT(*) n FROM hist_question
+                        WHERE shop=? AND sku IS NOT NULL AND date_msk IS NOT NULL AND date_msk<=?
+                        GROUP BY sku, date_msk ORDER BY sku, date_msk""", (shop, date_to)):
+        prev = cum[r["sku"]][-1][0] if cum[r["sku"]] else 0
+        days[r["sku"]].append(r["date_msk"])
+        cum[r["sku"]].append((prev + r["n"], r["n"]))
+    for (sku, d), r in rows.items():
+        lst = days.get(sku) or []
+        i = bisect.bisect_right(lst, d) - 1
+        if i < 0:
+            r.update(questions_total=0, questions_new=0)
+        else:
+            r.update(questions_total=cum[sku][i][0], questions_new=cum[sku][i][1] if lst[i] == d else 0)
+
+
+def _orders_extra(shop, date_from, date_to, rows, schemes):
+    """По заказам выбранных схем: action_units_share, paid_known_share, multi_item_share, top_cluster_share,
+    clusters_to_count. Всё, кроме paid_known_share, — по всем заказам дня, включая отменённые: состав заказа,
+    акции и кластер известны в момент заказа, а отмена — позже."""
+    ph = ",".join("?" * len(schemes))
+    since = (date.fromisoformat(date_from) - timedelta(days=28)).isoformat()
+    items = db.rows("""SELECT i.sku, i.date_msk, i.posting_number, i.quantity q, i.actions, i.customer_price cp,
+                              COALESCE(i.status,'') LIKE 'cancelled%%' AS c,
+                              COALESCE(h.order_number, i.order_number, i.posting_number) AS ord, h.items, h.cluster_to
+                       FROM hist_posting_item i
+                       LEFT JOIN hist_posting h ON h.shop=i.shop AND h.posting_number=i.posting_number
+                       WHERE i.shop=? AND i.scheme IN (%s) AND i.date_msk BETWEEN ? AND ?""" % ph,
+                    [shop] + list(schemes) + [since, date_to])
+    if not items:
+        return
+    # заказ целиком: штук по строкам и по hist_posting.items (по всем его отправлениям)
+    by_rows, by_head, seen_post = defaultdict(float), defaultdict(float), set()
+    for it in items:
+        by_rows[it["ord"]] += float(it["q"] or 1)
+        if it["posting_number"] not in seen_post:
+            seen_post.add(it["posting_number"])
+            by_head[it["ord"]] += float(it["items"] or 0)
+    day = defaultdict(lambda: defaultdict(float))
+    clusters = defaultdict(lambda: defaultdict(float))       # (sku, день) → кластер → штук
+    for it in items:
+        q = float(it["q"] or 1)
+        k = (it["sku"], it["date_msk"])
+        if it["cluster_to"]:
+            clusters[k][it["cluster_to"]] += q
+        if it["date_msk"] < date_from:
+            continue
+        a = day[k]
+        a["all"] += q
+        if it["actions"] and it["actions"] not in ("[]", "null"):
+            a["act"] += q
+        if max(by_rows[it["ord"]], by_head[it["ord"]]) > 1:
+            a["multi"] += q
+        if not it["c"]:
+            a["live"] += q
+            if it["cp"] and it["cp"] > 0:
+                a["paid"] += q
+    hist = defaultdict(list)                                  # sku → дни с кластерами (для окна 28 дней)
+    for (sku, d) in clusters:
+        hist[sku].append(d)
+    for lst in hist.values():
+        lst.sort()
+    import bisect
+    for k, a in day.items():
+        sku, d = k
+        x = rows[k]
+        pct = lambda n, m: round(n / m * 100, 2) if m else None   # noqa: E731
+        x.update(action_units_share=pct(a["act"], a["all"]), multi_item_share=pct(a["multi"], a["all"]),
+                 paid_known_share=pct(a["paid"], a["live"]))
+        today = clusters.get(k) or {}
+        x["clusters_to_count"] = len(today)
+        lst = hist.get(sku) or []
+        d0 = (date.fromisoformat(d) - timedelta(days=28)).isoformat()
+        past = defaultdict(float)
+        for dd in lst[bisect.bisect_left(lst, d0):bisect.bisect_left(lst, d)]:
+            for cl, q in clusters[(sku, dd)].items():
+                past[cl] += q
+        if past and today:
+            top = max(past.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            x["top_cluster_share"] = pct(today.get(top, 0.0), sum(today.values()))
+
+
+def _fin_points(shop, date_from, date_to, rows):
+    """Баллы за скидки (bonus) и партнёрские программы (coinvestment) по начислениям — на дату начисления."""
+    for r in db.rows("""SELECT sku, date_msk, SUM(CASE WHEN kind='bonus' THEN amount ELSE 0 END) b,
+                               SUM(CASE WHEN kind='coinvestment' THEN amount ELSE 0 END) c
+                        FROM hist_accrual WHERE shop=? AND date_msk BETWEEN ? AND ? AND sku IS NOT NULL
+                          AND kind IN ('bonus', 'coinvestment') GROUP BY sku, date_msk""", (shop, date_from, date_to)):
+        try:
+            sku = int(r["sku"])
+        except (TypeError, ValueError):
+            continue
+        rows[(sku, r["date_msk"])].update(fin_points=round(r["b"] or 0, 2), fin_partner=round(r["c"] or 0, 2))
+
+
+def _card(shop, rows):
+    """card_age_days — от даты создания карточки; in_stock_since — первый остаток FBO или заказ FBO (не позже дня)."""
+    from .perfreport import ru_date
+    created = {}
+    for r in db.rows("""SELECT s.sku, p.created_at FROM dim_sku s JOIN dim_product p
+                          ON p.shop=s.shop AND p.product_id=s.product_id WHERE s.shop=? AND p.created_at IS NOT NULL
+                        UNION SELECT sku, created_at FROM dim_product WHERE shop=? AND sku IS NOT NULL
+                          AND created_at IS NOT NULL""", (shop, shop)):
+        d = ru_date(r["created_at"])
+        if d and (r["sku"] not in created or d < created[r["sku"]]):
+            created[r["sku"]] = d
+    first = {}
+    for r in db.rows("""SELECT sku, MIN(date_msk) d FROM snap_stock_cluster WHERE shop=? AND available>0 GROUP BY sku
+                        UNION ALL
+                        SELECT sku, MIN(date_msk) d FROM hist_posting_item WHERE shop=? AND scheme='FBO'
+                          AND date_msk IS NOT NULL GROUP BY sku""", (shop, shop)):
+        if r["d"] and (r["sku"] not in first or r["d"] < first[r["sku"]]):
+            first[r["sku"]] = r["d"]
+    for (sku, d), r in rows.items():
+        c = created.get(sku)
+        if c and c <= d:
+            r["card_age_days"] = (date.fromisoformat(d) - date.fromisoformat(c)).days
+        f = first.get(sku)
+        if f and f <= d:
+            r["in_stock_since"] = f
+
+
+def _strategy(shop, date_from, date_to, rows):
+    """pricing_strategy — в дни, когда сбор стратегий прошёл: none или «тип: название» включённой стратегии."""
+    from .perfreport import ru_date
+    days = {ru_date(r["started_at"]) for r in db.rows(
+        """SELECT started_at FROM run_methods WHERE shop=? AND collector='pricing_strategy' AND status='ok'""", (shop,))}
+    snap = {}
+    for r in db.rows("""SELECT sku, date_msk, strategy_type, strategy_name, enabled FROM snap_pricing_strategy
+                        WHERE shop=? AND date_msk BETWEEN ? AND ? AND sku IS NOT NULL""", (shop, date_from, date_to)):
+        days.add(r["date_msk"])
+        if r["enabled"]:
+            snap[(r["sku"], r["date_msk"])] = "%s: %s" % (r["strategy_type"] or "?", r["strategy_name"] or "")
+    for (sku, d), r in rows.items():
+        if d in days:
+            r["pricing_strategy"] = snap.get((sku, d), "none")
 
 
 def scheme_filter(schemes, alias="mart_daily_sku"):

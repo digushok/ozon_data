@@ -179,3 +179,41 @@ def daily_stats(shop, date_from=None, date_to=None, marketplace="wb"):
                   "in_stock": sum(1 for r in lst if (r["in_stock"] or 0) > 0),
                   "at": max(r["snapshot_at"] or "" for r in lst)}
     return out
+
+
+def stock_by_day(shop, date_from=None, date_to=None, marketplace="wb"):
+    """{(группа, дата): {артикул: 1 — в наличии, 0 — нет}} — по последнему снимку дня, только status='ok'."""
+    q = """SELECT group_key, article, date_msk, slot, in_stock, status, snapshot_at
+           FROM snap_competitor_price WHERE shop=? AND marketplace=?"""
+    args = [shop, marketplace]
+    if date_from:
+        q += " AND date_msk>=?"
+        args.append(date_from)
+    if date_to:
+        q += " AND date_msk<=?"
+        args.append(date_to)
+    last = {}
+    for r in db.rows(q + " ORDER BY slot", args):
+        last[(r["group_key"], r["date_msk"], r["article"])] = r
+    out = defaultdict(dict)
+    for (g, d, art), r in last.items():
+        if r["status"] == "ok":
+            out[(g, d)][art] = 1 if (r["in_stock"] or 0) > 0 else 0
+    return dict(out)
+
+
+def in_stock_change(shop, date_from, date_to):
+    """{(группа, дата): изменение числа конкурентов в наличии к предыдущему календарному дню} — только когда
+    снимок есть и вчера, и сегодня (сравниваются одни и те же артикулы — добавленный конкурент не считается)."""
+    d0 = (date.fromisoformat(date_from) - timedelta(days=1)).isoformat()
+    st = stock_by_day(shop, d0, date_to)
+    out = {}
+    for (g, d), arts in st.items():
+        if d < date_from:
+            continue
+        prev = st.get((g, (date.fromisoformat(d) - timedelta(days=1)).isoformat()))
+        if prev is None:
+            continue
+        common = set(arts) & set(prev)
+        out[(g, d)] = sum(arts[a] for a in common) - sum(prev[a] for a in common)
+    return out

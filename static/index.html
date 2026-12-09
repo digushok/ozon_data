@@ -209,7 +209,7 @@
   <!-- ======================= СОБЫТИЯ ======================= -->
   <section id="tab-events" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>События</h2><p class="sub">Что менялось у товаров и магазина и что было с заказами FBO до и после. Авто-события программа находит сама после каждого сбора (цены, акции, индекс цены, остатки по кластерам, реклама); остальное — «+ Событие». «До» — те же часы суток на сутки раньше.</p></div>
+      <div class="card-h"><div><h2>События</h2><p class="sub">Что менялось у товаров и магазина и что было с заказами FBO до и после. Авто-события программа находит сама после каждого сбора (цены, акции, индекс цены, остатки по кластерам, реклама, цены и наличие конкурентов WB); остальное — «+ Событие», в том числе эксперименты: что меняли, зачем и контрольный товар. «До» — те же часы суток на сутки раньше.</p></div>
         <div class="actions"><select id="evShop" class="pill-select hidden"></select><button class="btn soft" id="evAdd">+ Событие</button></div></div>
       <div class="opts">
         <input type="search" id="evQ" placeholder="SKU, артикул, группа, текст" autocomplete="off">
@@ -231,6 +231,17 @@
           <label class="fld">Стало<input id="efNew"></label>
           <label class="fld wide">Комментарий<input id="efComment"></label>
         </div>
+        <div class="form3 hidden" id="efExp">
+          <div class="fld wide">Что менялось
+            <div class="row tight" id="efExpCh">
+              <label class="inl"><input type="checkbox" value="price"> цена</label>
+              <label class="inl"><input type="checkbox" value="action"> акция</label>
+              <label class="inl"><input type="checkbox" value="ads"> реклама</label>
+              <label class="inl"><input type="checkbox" value="supply"> поставка</label>
+            </div></div>
+          <label class="fld wide">Зачем (что проверяем)<input id="efExpGoal" placeholder="Например: снизить цену на 5 % — вырастут ли заказы без потери скидки Озона"></label>
+          <label class="fld">Контрольный SKU (необязательно)<input id="efExpCtl" inputmode="numeric" list="efSkuList"></label>
+        </div>
         <div class="row"><button class="btn primary" id="efSave">Сохранить</button><button class="btn ghost" id="efCancel">Отмена</button></div>
       </div>
       <div class="scroll"><table class="grid ev" id="evTable"></table></div>
@@ -240,7 +251,7 @@
   <!-- ======================= СКИДКА ======================= -->
   <section id="tab-discount" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Скидка Озона по дням жизни партии</h2><p class="sub">Скидка Озона = 1 − «Оплачено покупателем» / цена продавца, по заказам FBO без отмен. День 0 — старт партии: первый день, когда цена стала на <span id="dsDrop">20</span>% ниже цены первой продажи (правило «Поставок»), или дата, заданная вручную. Линия — медиана по штукам, полоса — от 25-го до 75-го перцентиля.</p></div>
+      <div class="card-h"><div><h2>Скидка Озона по дням жизни партии</h2><p class="sub">Скидка Озона = 1 − «Оплачено покупателем» / цена продавца, по заказам FBO без отмен. День 0 — старт партии: дата, заданная вручную; иначе первый день, когда не меньше половины проданных штук прошли с акцией Озона; иначе первый день, когда цена стала на <span id="dsDrop">20</span>% ниже цены первой продажи (правило «Поставок»). SKU, добавленные в группу позже первой недели (новые цвета), день 0 не сдвигают. Линия — медиана по штукам, полоса — от 25-го до 75-го перцентиля.</p></div>
         <div class="actions"><select id="dsShop" class="pill-select hidden"></select><select id="dsGroup" class="pill-select"></select></div></div>
       <div class="opts" id="dsInfo"></div>
       <div class="chart" id="dsChart"></div>
@@ -325,6 +336,7 @@
           <label class="fld">Изменение цены продавца — событие от, %<input type="number" id="stEvP" min="0.5" max="90" step="0.5"></label>
           <label class="fld">Изменение цены для покупателя — событие от, %<input type="number" id="stEvB" min="0.5" max="90" step="0.5"></label>
           <label class="fld">«Мало остатка» — хватит меньше чем на, дней продаж<input type="number" id="stEvS" min="1" max="90"></label>
+          <label class="fld">Старт партии (день 0)<select id="stEvR"><option value="action">по акции Озона, иначе по снижению цены</option><option value="drop">по снижению цены (как раньше)</option><option value="first_sale">по первой продаже</option></select></label>
           <label class="fld">Старт партии: цена ниже первой продажи на, %<input type="number" id="stEvD" min="1" max="90"></label>
           <label class="fld">Цены конкурентов WB: медиана группы изменилась к прошлому дню на, %<input type="number" id="stEvC" min="0.5" max="90" step="0.5"></label>
         </div>

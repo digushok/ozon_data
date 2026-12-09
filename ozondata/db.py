@@ -283,6 +283,9 @@ TABLES = [
         ("payment_method", "TEXT", "Способ оплаты"),
         ("is_legal", "INTEGER", "1 — юрлицо"),
         COLLECTED,
+        ("first_seen_at", "TEXT", "Когда программа впервые увидела строку в отчёте, UTC"),
+        ("paid_first_seen_at", "TEXT", "Когда программа впервые увидела «Оплачено покупателем» больше нуля, UTC "
+                                       "(для отчёта о задержке оплаты: python -m ozondata paycheck)"),
     ], period="date_msk", note="Первый сбор — за год кусками по 30 дней, дальше — последние 30 дней. «Оплачено "
                                "покупателем» переносится в hist_posting_item.customer_price (API заказов его не отдаёт)."),
     T("hist_return", "Возвраты и отмены по отправлениям", "history", "/v1/returns/list", ["shop", "return_id"], [
@@ -370,7 +373,24 @@ TABLES = [
         ("current_boost", "REAL", "Бустинг, %"), ("add_mode", "TEXT", "Как добавлен: вручную или автоматически"),
         ("is_quarantined", "INTEGER", "1 — в карантине"), ("stock", "INTEGER", "Остаток для акции «Скидка на сток»"),
         COLLECTED,
-    ], period="date_msk"),
+        ("min_boost", "REAL", "Минимальный бустинг, % (акции «Эластичный бустинг» / «Максимальный бустинг»)"),
+        ("max_boost", "REAL", "Максимальный бустинг, %"),
+        ("price_min_elastic", "REAL", "Эластичный бустинг: нижняя граница цены, ₽ (заполнена только у этих акций)"),
+        ("price_max_elastic", "REAL", "Эластичный бустинг: верхняя граница цены, ₽"),
+    ], period="date_msk", note="Колонки min_boost … price_max_elastic — с версии 1.4.0; по ним и названию акции "
+                               "витрина определяет эластичный бустинг (elastic_boost)."),
+    T("snap_pricing_strategy", "Стратегии ценообразования Озона по товарам (снимок раз в день)", "snapshot",
+      "/v1/pricing-strategy/list + /v1/pricing-strategy/products/list", ["shop", "date_msk", "product_id"], [
+        SHOP, ("date_msk", "TEXT", "Дата снимка по Москве"),
+        ("product_id", "INTEGER", "ID товара"), ("sku", "INTEGER", "SKU (из справочника товаров)"),
+        ("strategy_id", "TEXT", "ID стратегии"), ("strategy_name", "TEXT", "Название стратегии"),
+        ("strategy_type", "TEXT", "MIN_EXT_PRICE — системная (по минимальной цене на других площадках), "
+                                  "COMP_PRICE — своя (по выбранным конкурентам)"),
+        ("enabled", "INTEGER", "1 — стратегия включена"),
+        ("strategy_updated_at", "TEXT", "Когда стратегию последний раз меняли"),
+        COLLECTED,
+    ], period="date_msk", note="Строка есть только у товаров, добавленных в стратегию; товар без строки в день, "
+                               "когда сбор прошёл, — без стратегии (mart_daily_sku.pricing_strategy = none)."),
     T("hist_seller_rating", "Рейтинги продавца по дням", "history", "/v1/rating/summary, /v1/rating/history",
       ["shop", "date_msk", "rating"], [
         SHOP, ("date_msk", "TEXT", "День"), ("rating", "TEXT", "Системное название (rating_on_time, "
@@ -407,6 +427,18 @@ TABLES = [
       note="Нужна подписка «Управление отзывами» или Premium Pro, без неё сбор пропускается (skipped). Первый сбор — "
            "все отзывы, дальше — опубликованные за последние 30 дней (или history_days, если больше): обновляется "
            "статус. Текст отзыва не хранится. Средняя оценка и число отзывов по дням — в mart_daily_sku (product_*)."),
+    T("hist_question", "Вопросы покупателей о своих товарах (без текста)", "history", "/v1/question/list",
+      ["shop", "question_id"], [
+        SHOP, ("question_id", "TEXT", "Идентификатор вопроса Озона"),
+        ("sku", "INTEGER", "SKU"),
+        ("published_at", "TEXT", "Когда вопрос опубликован, UTC"),
+        ("date_msk", "TEXT", "День публикации по Москве"),
+        ("status", "TEXT", "Статус у продавца: NEW, VIEWED, PROCESSED, UNPROCESSED"),
+        ("answers_count", "INTEGER", "Ответов на вопрос"),
+        COLLECTED,
+    ], period="date_msk", indexes=[("shop", "sku", "date_msk")],
+      note="Метод доступен с подпиской Premium Plus (по документации); без доступа сбор пропускается (skipped). "
+           "Первый сбор — все вопросы, дальше — за последние 30 дней. Текст и имя автора не хранятся."),
     # ---------------- аналитика продаж ----------------
     T("hist_analytics_sku_day", "Аналитика продаж по SKU и дням (как «Аналитика → Продажи» в ЛК)", "history",
       "/v1/analytics/data", ["shop", "date_msk", "sku"], [
@@ -641,6 +673,41 @@ TABLES = [
         ("comp_wb_in_stock", "INTEGER", "Сколько из этих конкурентов WB в наличии"),
         ("comp_wb_gap_median", "REAL", "Наша цена к медиане конкурентов WB, % = (customer_price_eod или "
                                        "seller_price_eod) / comp_wb_median − 1"),
+        # ---- с версии 1.4.0: акции, состав оплаты, корзины, доставка, карточка, рынок ----
+        ("action_days", "INTEGER", "Сколько дней подряд (включая этот) товар участвует в акциях Озона по снимкам "
+                                   "snap_action_product; 0 — акции собирались, товара в них нет"),
+        ("boost_max", "REAL", "Максимальный бустинг товара в акциях Озона за день (current_boost), %"),
+        ("elastic_boost", "INTEGER", "1 — товар в акции «Эластичный бустинг» (название или тип акции содержит "
+                                     "«эластичн»/ELASTIC или у товара есть границы цены price_min/max_elastic)"),
+        ("action_units_share", "REAL", "Доля заказанных за день штук, проданных с акцией Озона "
+                                       "(непустой hist_posting_item.actions), % — все заказы дня, включая отменённые"),
+        ("paid_known_share", "REAL", "Доля заказанных штук без отмен, у которых уже известна цена покупателя "
+                                     "(customer_price), % — растёт со временем, пока Озон выкладывает отчёт; "
+                                     "это показатель полноты данных, а не признак дня"),
+        ("multi_item_share", "REAL", "Доля заказанных за день штук из заказов, где больше одной штуки (по всем "
+                                     "отправлениям заказа: число строк hist_posting_item и hist_posting.items), %"),
+        ("top_cluster_share", "REAL", "Доля штук дня, ушедших в самый частый кластер доставки товара за прошлые "
+                                      "28 дней (без этого дня, по hist_posting.cluster_to), %"),
+        ("clusters_to_count", "INTEGER", "В сколько разных кластеров доставки заказан товар за день"),
+        ("fin_points", "REAL", "Финансы: баллы за скидки по начислениям (bonus) за день, ₽ — на дату начисления"),
+        ("fin_partner", "REAL", "Финансы: партнёрские программы по начислениям (coinvestment) за день, ₽"),
+        ("pricing_strategy", "TEXT", "Стратегия ценообразования Озона на день: none — товар не в стратегии "
+                                     "(или стратегия выключена), иначе «тип: название» (MIN_EXT_PRICE / COMP_PRICE); "
+                                     "пусто — стратегии в этот день не собирались"),
+        ("card_age_days", "INTEGER", "Дней с создания карточки (dim_product.created_at, по Москве)"),
+        ("in_stock_since", "TEXT", "Дата, когда у товара впервые был остаток FBO (снимки остатков) или заказ FBO — "
+                                   "что раньше, не позже этого дня"),
+        ("questions_total", "INTEGER", "Вопросов покупателей о товаре всего на конец дня (hist_question; "
+                                       "пусто — вопросы не собираются)"),
+        ("questions_new", "INTEGER", "Новых вопросов за день"),
+        ("ads_expense_search", "REAL", "Реклама: продвижение в поиске, ₽ — «оплата за заказ» (SEARCH_PROMO) и "
+                                       "«оплата за клик» с размещением «поиск» (PLACEMENT_TOP_PROMOTION)"),
+        ("ads_expense_banner", "REAL", "Реклама: трафареты, ₽ — «оплата за клик» с остальными размещениями "
+                                       "(поиск и рекомендации, карточка, главная). Баннеры по товарам Озон не "
+                                       "раскладывает — они только в hist_ad_campaign_day"),
+        ("comp_wb_in_stock_change", "INTEGER", "Конкуренты WB группы: изменение числа конкурентов в наличии к "
+                                               "предыдущему дню по одним и тем же конкурентам (добавленный или убранный из "
+                                               "списка не считается); пусто — вчера снимка не было"),
         ("snapshots", "INTEGER", "Сколько снимков цен было за день"),
         ("snapshot_missed", "INTEGER", "1 — в этот день были пропущенные слоты снимков"),
         COLLECTED,
@@ -743,7 +810,8 @@ TABLES = [
         ("type", "TEXT", "Тип: seller_price, buyer_price, action_in, action_out, auto_action, price_index, "
                          "cluster_in, cluster_out, stock_low, ad_campaign, ad_bid, competitor_price (медиана цен "
                          "конкурентов группы на WB изменилась к прошлому дню); ручные: card_fail, "
-                         "returns_unchecked, cluster_refused, clearance, price_reason, other"),
+                         "returns_unchecked, cluster_refused, clearance, price_reason, experiment (эксперимент), "
+                         "other; с 1.4.0 авто: competitor_stock (конкурент WB пропал из наличия или появился)"),
         ("title", "TEXT", "Описание по-русски"),
         ("old_value", "TEXT", "Было"),
         ("new_value", "TEXT", "Стало"),
@@ -753,6 +821,10 @@ TABLES = [
         ("detail", "TEXT", "Подробности"),
         ("comment", "TEXT", "Комментарий (ручной; у авто-событий его тоже можно дописать)"),
         COLLECTED,
+        ("exp_change", "TEXT", "Эксперимент: что менялось — price (цена), action (акция), ads (реклама), "
+                               "supply (поставка); можно несколько через запятую"),
+        ("exp_goal", "TEXT", "Эксперимент: зачем, что проверяем"),
+        ("control_sku", "INTEGER", "Эксперимент: контрольный SKU (необязательно)"),
     ], period="date_msk", indexes=[("shop", "type"), ("shop", "sku")],
       note="Авто-события пересчитываются после каждого сбора; ручные хранятся, пока их не удалят. "
            "«Поставки» читают эту таблицу как календарь исключений."),
@@ -795,11 +867,18 @@ TABLES = [
         ("first_price", "REAL", "Цена продавца в первой продаже, ₽"),
         ("start_date", "TEXT", "День 0 — старт партии по Москве"),
         ("start_price", "REAL", "Цена продавца в день старта, ₽"),
-        ("start_rule", "TEXT", "drop — первый день, когда цена стала на promo_drop_pct% ниже первой продажи; "
-                               "manual — задано вручную; first_sale — снижения не было, взята первая продажа"),
+        ("start_rule", "TEXT", "manual — задано вручную; action — первый день, когда не меньше половины "
+                               "проданных штук группы прошли с акцией Озона (или, если по заказам не видно, — первый "
+                               "день участия SKU группы в акции по снимкам); drop — первый день, когда цена стала на "
+                               "promo_drop_pct% ниже первой продажи; first_sale — ничего из этого, взята первая продажа"),
         ("last_date", "TEXT", "Последний день с заказами"),
         COLLECTED,
-    ]),
+        ("action_start_date", "TEXT", "Старт по акции Озона (правило action), даже если день 0 задан иначе; "
+                                      "пусто — по акции не определился"),
+        ("presale_days", "INTEGER", "Дней с продажами до старта по акции (обычно продажи по завышенной цене); "
+                                    "пусто — старт по акции не определился"),
+    ], note="Старт ищется только по «основным» SKU группы — тем, что начали продаваться в первые 7 дней партии: "
+            "SKU, добавленные позже (новые цвета), день 0 не сдвигают."),
     T("discount_curve", "Скидка Озона по дням жизни партии", "derived", "программа (по заказам FBO)",
       ["shop", "level", "item", "day_n"], [
         SHOP,
@@ -915,6 +994,7 @@ def init(c):
 
 
 KEEP_ON_UPDATE = ("first_seen_at",)
+KEEP_FIRST_SET = ("paid_first_seen_at",)      # запоминается первое непустое значение
 
 
 def upsert(table, rows, c=None):
@@ -933,7 +1013,8 @@ def upsert(table, rows, c=None):
     upd = [n for n in cols if n not in t["key"] and n not in KEEP_ON_UPDATE]
     sql = "INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO %s" % (
         table, ", ".join(cols), ", ".join("?" * len(cols)), ", ".join(t["key"]),
-        ("UPDATE SET " + ", ".join("%s=excluded.%s" % (n, n) for n in upd)) if upd else "NOTHING")
+        ("UPDATE SET " + ", ".join(("%s=COALESCE(%s.%s, excluded.%s)" % (n, table, n, n)) if n in KEEP_FIRST_SET
+                                   else "%s=excluded.%s" % (n, n) for n in upd)) if upd else "NOTHING")
     c.execute("BEGIN IMMEDIATE")      # сразу берём запись: магазины пишут параллельно
     try:
         c.executemany(sql, [tuple(r.get(n) for n in cols) for r in rows])

@@ -40,11 +40,11 @@ const STATUS = {
 const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; return `<span class="chip ${c}">${esc(t)}</span>`; };
 const CAPS = [
   ["seller", "Seller API"], ["premium", "Premium"], ["premium_plus", "Premium Plus"], ["premium_pro", "Premium Pro"],
-  ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
+  ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["questions", "Вопросы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
   ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"], ["wb_public", "Карточки WB"],
 ];
-const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_wb: "Цены конкурентов WB", reviews: "Отзывы на товары" };
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB", reviews: "Отзывы на товары (подписка «Управление отзывами» или Premium Pro)" };
+const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_wb: "Цены конкурентов WB", reviews: "Отзывы на товары", questions: "Вопросы покупателей", pricing_strategy: "Стратегии цен Озона" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB", reviews: "Отзывы и вопросы покупателей (подписка «Управление отзывами» / Premium Pro / Premium Plus)" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
@@ -610,6 +610,7 @@ function renderSettings() {
   $("#stEvB").value = st.event_buyer_pct;
   $("#stEvS").value = st.stock_low_days;
   $("#stEvD").value = st.promo_drop_pct;
+  $("#stEvR").value = st.start_rule || "action";
   $("#stEvC").value = st.event_competitor_pct;
   if (!document.activeElement?.closest(".schemes")) $$("input[name=scheme]").forEach((c) => { c.checked = (st.schemes || ["FBO"]).includes(c.value); });
   $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
@@ -627,7 +628,7 @@ $("#stSave").addEventListener("click", async () => {
 $("#stEvSave").addEventListener("click", async () => {
   try {
     await api("/api/settings", { event_windows_hours: $("#stEvH").value, event_price_pct: +$("#stEvP").value,
-      event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value,
+      event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value, start_rule: $("#stEvR").value,
       event_competitor_pct: +$("#stEvC").value });
     toast("Сохранено — журнал событий и скидка пересчитываются");
     refresh();

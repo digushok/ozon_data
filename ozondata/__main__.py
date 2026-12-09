@@ -7,6 +7,7 @@
   python -m ozondata shops                        — список магазинов
   python -m ozondata shop-add --name Discon --client-id … --api-key … [--perf-id … --perf-secret …] [--code M1]
   python -m ozondata dictionary                   — обновить docs/03_data_dictionary.md
+  python -m ozondata paycheck [--shop M1]         — состав и задержка «оплаты покупателя» (по собранному)
   python -m ozondata serve                        — веб-интерфейс и расписание
 
 На сервере в Docker: docker exec ozon_data python -m ozondata collect --what prices
@@ -53,6 +54,8 @@ def main(argv=None):
     sa.add_argument("--perf-id")
     sa.add_argument("--perf-secret")
     sub.add_parser("dictionary", help="обновить словарь данных")
+    pc = sub.add_parser("paycheck", help="состав и задержка оплаты покупателя по собранному")
+    pc.add_argument("--shop", default="all")
     sub.add_parser("serve", help="веб-интерфейс и расписание")
 
     a = p.parse_args(argv)
@@ -104,6 +107,11 @@ def main(argv=None):
         with open(path, "w", encoding="utf-8") as f:
             f.write(dictionary.markdown())
         print("Записан", path)
+        return 0
+    if a.cmd == "paycheck":
+        from . import paycheck
+        for s in shops.resolve(a.shop):
+            print(paycheck.markdown(s["code"]))
         return 0
     if a.cmd == "serve" or a.cmd is None:
         from . import server

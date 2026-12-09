@@ -62,7 +62,7 @@ function renderEvents() {
     return `<tr data-k="${esc(e.event_key)}">
       <td class="nowrap" title="${esc(PREC[e.precision] || "")}">${esc(e.at_msk)}${e.precision === "day" ? " <span class=\"muted small\">≈</span>" : ""}</td>
       <td>${who}</td>
-      <td><span class="chip ${e.source === "manual" ? "run" : "plain"}">${esc(d.types[e.type] || e.type)}</span><div class="small">${esc(e.title || "")}${e.cluster && !String(e.title || "").includes(e.cluster) ? " · " + esc(e.cluster) : ""}</div>${e.detail ? `<div class="muted small">${esc(e.detail)}</div>` : ""}<div class="evcr"><input class="evc" value="${esc(e.comment || "")}" placeholder="комментарий">${e.source === "manual" ? `<button class="x" title="Удалить событие">×</button>` : ""}</div></td>
+      <td><span class="chip ${e.source === "manual" ? "run" : "plain"}">${esc(d.types[e.type] || e.type)}</span><div class="small">${esc(e.title || "")}${e.cluster && !String(e.title || "").includes(e.cluster) ? " · " + esc(e.cluster) : ""}</div>${e.detail ? `<div class="muted small">${esc(e.detail)}</div>` : ""}${e.exp_change ? `<div class="small">Менялось: <b>${esc(e.exp_change.split(",").map((x) => (d.exp_changes || {})[x] || x).join(", "))}</b></div>` : ""}<div class="evcr"><input class="evc" value="${esc(e.comment || "")}" placeholder="комментарий">${e.source === "manual" ? `<button class="x" title="Удалить событие">×</button>` : ""}</div></td>
       <td class="r">${delta(e.orders_before, e.orders_after, "")}${part}</td>
       <td class="r">${delta(e.seller_price_before, e.seller_price_after, "")}</td>
       <td class="r">${delta(e.buyer_price_before, e.buyer_price_after, "")}</td>
@@ -93,7 +93,9 @@ async function openEvForm(open) {
   if (!open) return;
   const now = new Date(Date.now() + 3 * 3600e3);
   $("#efAt").value = now.toISOString().slice(0, 16);
-  ["#efSku", "#efCluster", "#efOld", "#efNew", "#efComment"].forEach((s) => { $(s).value = ""; });
+  ["#efSku", "#efCluster", "#efOld", "#efNew", "#efComment", "#efExpGoal", "#efExpCtl"].forEach((s) => { $(s).value = ""; });
+  $$("#efExpCh input").forEach((c) => { c.checked = false; });
+  efType();
   try {
     const g = await api("/api/groups", { shop: EV.shop });
     EV.groups = g.groups;
@@ -108,6 +110,8 @@ function efScope() {
   $("#efGroupL").classList.toggle("hidden", s !== "group");
 }
 $("#efScope").addEventListener("change", efScope);
+function efType() { $("#efExp").classList.toggle("hidden", $("#efType").value !== "experiment"); }
+$("#efType").addEventListener("change", efType);
 $("#evAdd").addEventListener("click", () => openEvForm($("#evForm").classList.contains("hidden")));
 $("#efCancel").addEventListener("click", () => openEvForm(false));
 $("#efSave").addEventListener("click", async () => {
@@ -116,7 +120,9 @@ $("#efSave").addEventListener("click", async () => {
     await api("/api/event/save", { shop: EV.shop, at_msk: $("#efAt").value, type: $("#efType").value, scope,
       sku: scope === "sku" ? $("#efSku").value.trim() : undefined, group_key: scope === "group" ? $("#efGroup").value : undefined,
       cluster: $("#efCluster").value.trim(), old_value: $("#efOld").value.trim(), new_value: $("#efNew").value.trim(),
-      comment: $("#efComment").value.trim() });
+      comment: $("#efComment").value.trim(),
+      ...($("#efType").value === "experiment" ? { exp_change: $$("#efExpCh input:checked").map((c) => c.value),
+        exp_goal: $("#efExpGoal").value.trim(), control_sku: $("#efExpCtl").value.trim() } : {}) });
     toast("Событие сохранено");
     openEvForm(false);
     loadEvents();
@@ -139,7 +145,7 @@ async function loadDiscount() {
   renderDiscount();
 }
 
-const RULE = { drop: "цена ниже первой продажи", manual: "задан вручную", first_sale: "снижения не было — по первой продаже" };
+const RULE = { action: "половина штук с акцией Озона", drop: "цена ниже первой продажи", manual: "задан вручную", first_sale: "ни акции, ни снижения — по первой продаже" };
 
 function renderDiscount() {
   const d = DS.data;
@@ -154,6 +160,7 @@ function renderDiscount() {
     $("#dsInfo").innerHTML = `<span>Тип: <b>${esc(b.category || "—")}</b></span><span>SKU: <b>${b.skus}</b></span>
       <span>Первая продажа: <b>${fmtDate(b.first_sale_date)}</b>${b.first_price ? ` по ${fmtN(b.first_price)} ₽` : ""}</span>
       <span>День 0: <b>${fmtDate(b.start_date)}</b> <span class="muted">(${esc(RULE[b.start_rule] || b.start_rule)}${b.start_price ? `, ${fmtN(b.start_price)} ₽` : ""})</span></span>
+      ${b.action_start_date ? `<span>Старт по акции: <b>${fmtDate(b.action_start_date)}</b>${b.presale_days != null ? ` <span class="muted">(до него ${b.presale_days} дн. продаж)</span>` : ""}</span>` : ""}
       <span class="inl">задать <input type="date" id="dsStart" value="${esc(b.start_rule === "manual" ? b.start_date : "")}"> ${b.start_rule === "manual" ? `<span class="link small" id="dsStartClr">по правилу</span>` : ""}</span>
       ${lastDisc != null ? `<span>Последние 7 дней: <b>${fmtN(lastDisc, 1)}%</b></span>` : ""}`;
     drawDiscount();
