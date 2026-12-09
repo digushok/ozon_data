@@ -13,6 +13,7 @@ import time
 import traceback
 import sys
 import urllib.request
+import datetime
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -40,9 +41,14 @@ _upd = {"at": 0, "latest": None}
 
 
 def latest_version():
-    if time.time() - _upd["at"] < 6 * 3600:
-        return _upd["latest"]
-    _upd["at"] = time.time()
+    """Последняя версия на GitHub. Запрос идёт в фоне: страница не ждёт GitHub (до 8 с, если он недоступен)."""
+    if time.time() - _upd["at"] >= 6 * 3600:
+        _upd["at"] = time.time()
+        threading.Thread(target=_fetch_latest, daemon=True, name="latest-version").start()
+    return _upd["latest"]
+
+
+def _fetch_latest():
     try:
         url = "https://raw.githubusercontent.com/%s/main/version.py" % version.REPO
         with urllib.request.urlopen(url, timeout=8) as r:
@@ -50,7 +56,6 @@ def latest_version():
             _upd["latest"] = m.group(1) if m else None
     except Exception:
         pass
-    return _upd["latest"]
 
 
 # ---------------- API ----------------
@@ -81,6 +86,25 @@ def api_state(_):
     return st
 
 
+_counts_cache = {}
+
+
+def _counts(code):
+    """Сколько строк в основных таблицах — не чаще раза в минуту (страница спрашивает каждые 10 с,
+    а COUNT(*) по снимкам цен за год читает сотни тысяч строк)."""
+    hit = _counts_cache.get(code)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    counts = {}
+    for t in ("dim_product", "snap_price", "snap_price_details"):
+        counts[t] = db.rows("SELECT COUNT(*) AS n FROM %s WHERE shop=?%s"
+                            % (t, " AND COALESCE(rfbs_only, 0)=0" if t == "dim_product" else ""), (code,))[0]["n"]
+    counts["rfbs_only"] = db.rows("SELECT COUNT(*) AS n FROM dim_product WHERE shop=? AND rfbs_only=1",
+                                  (code,))[0]["n"]
+    _counts_cache[code] = (time.time(), counts)
+    return counts
+
+
 def overview():
     """По магазину: последние слоты, пропуски за 7 дней, сколько строк в основных таблицах."""
     out = {}
@@ -94,12 +118,7 @@ def overview():
             last[kind] = r[0] if r else None
         missed = db.rows("""SELECT kind, COUNT(*) AS n FROM snapshot_slots WHERE shop=? AND status='missed'
                             AND slot >= ? GROUP BY kind""", (code, week))
-        counts = {}
-        for t in ("dim_product", "snap_price", "snap_price_details"):
-            counts[t] = db.rows("SELECT COUNT(*) AS n FROM %s WHERE shop=?%s"
-                                % (t, " AND COALESCE(rfbs_only, 0)=0" if t == "dim_product" else ""), (code,))[0]["n"]
-        counts["rfbs_only"] = db.rows("SELECT COUNT(*) AS n FROM dim_product WHERE shop=? AND rfbs_only=1",
-                                      (code,))[0]["n"]
+        counts = _counts(code)
         out[code] = {"last": last, "missed": {m["kind"]: m["n"] for m in missed}, "counts": counts}
     return out
 
@@ -307,30 +326,63 @@ def _rebuild_if_new_metrics():
 
 
 def _guarded_rebuild():
+    t0 = time.monotonic()
     try:
         _rebuild_if_new_metrics()
     except Exception:
         log.exception("Пересчёт витрины после обновления не удался")
-    # журнал событий и скидка Озона появились в новой версии — посчитать по уже собранному, не дожидаясь сбора
+    # журнал событий и скидка Озона появились в новой версии — посчитать по уже собранному, не дожидаясь сбора.
+    # Один раз на версию: если партий скидки нет (не заданы группы), не пересчитывать на каждом запуске.
     from . import runner
-    for s in shops.all_shops():
+    mark = os.path.join(config.DATA_DIR, "derived_version.txt")
+    try:
+        with open(mark, encoding="utf-8") as f:
+            done = f.read().strip() == version.VERSION
+    except OSError:
+        done = False
+    if not done:
+        for s in shops.all_shops():
+            try:
+                if not db.rows("SELECT 1 FROM discount_batch WHERE shop=? LIMIT 1", (s["code"],)) and \
+                        db.rows("SELECT 1 FROM hist_posting_item WHERE shop=? LIMIT 1", (s["code"],)):
+                    runner.derived(s["code"])
+            except Exception:
+                log.exception("Журнал событий %s не посчитался", s["code"])
         try:
-            if not db.rows("SELECT 1 FROM discount_batch WHERE shop=? LIMIT 1", (s["code"],)) and \
-                    db.rows("SELECT 1 FROM hist_posting_item WHERE shop=? LIMIT 1", (s["code"],)):
-                runner.derived(s["code"])
-        except Exception:
-            log.exception("Журнал событий %s не посчитался", s["code"])
+            with open(mark, "w", encoding="utf-8") as f:
+                f.write(version.VERSION)
+        except OSError:
+            pass
+    if time.monotonic() - t0 > 1:
+        log.info("Пересчёт после обновления занял %.0f с", time.monotonic() - t0)
 
 
 def _rebuild_all_marts():
-    """Схемы поменялись или в витрине новые показатели — пересчитать за всё, что собрано."""
+    """Схемы поменялись или в витрине новые показатели — пересчитать за всё, что собрано.
+
+    По месяцам, начиная с последнего: свежие дни в «Аналитике» готовы через секунды, а между месяцами
+    база свободна для сбора и страницы (пересчёт года одним куском держал память и запись минутами).
+    """
     from . import mart
+    today = config.now_msk().date()
     for s in shops.all_shops():
+        t0 = time.monotonic()
         try:
             first = db.rows("""SELECT MIN(d) d FROM (SELECT MIN(date_msk) d FROM hist_posting_item WHERE shop=?
                                UNION ALL SELECT MIN(date_msk) FROM mart_daily_sku WHERE shop=?)""",
                             (s["code"], s["code"]))
-            mart.rebuild(s["code"], (first and first[0]["d"]) or None)
+            first = (first and first[0]["d"]) or None
+            if not first:
+                mart.rebuild(s["code"])
+                continue
+            start = datetime.date.fromisoformat(first)
+            end = today
+            while end >= start:
+                frm = max(start, end.replace(day=1))
+                mart.rebuild(s["code"], frm.isoformat(), end.isoformat())
+                end = frm - timedelta(days=1)
+                time.sleep(0.2)
+            log.info("%s: витрина пересчитана с %s за %.0f с", s["code"], first, time.monotonic() - t0)
         except Exception:
             log.exception("Витрина %s не пересчиталась", s["code"])
 
@@ -523,17 +575,22 @@ def _stop(signum, _frame):
     Прерванный сбор безопасен: следующий доберёт то, что не успел (заказы за год, витрину).
     """
     log.info("Получен сигнал остановки (%s) — завершаю работу", signum)
+    t0 = time.monotonic()
     try:
-        c = sqlite3.connect(config.DB_PATH, timeout=20, isolation_level=None)
+        # не дольше нескольких секунд: долгую запись (пересчёт витрины) ждать незачем — она откатится,
+        # а следующий запуск её повторит; Docker же ждёт выхода до stop_grace_period
+        c = sqlite3.connect(config.DB_PATH, timeout=5, isolation_level=None)
         c.execute("BEGIN IMMEDIATE")
         c.execute("""UPDATE runs SET status='interrupted', finished_at=?,
                      summary=COALESCE(summary, 'Прерван: программу остановили или обновили')
                      WHERE status='running'""", (config.iso(config.now_utc()),))
         c.execute("COMMIT")
-        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        # PASSIVE не ждёт читателей (TRUNCATE ждал их до 20 с); что не перенеслось — перенесётся при запуске
+        c.execute("PRAGMA wal_checkpoint(PASSIVE)")
         c.close()
-    except Exception:
-        log.exception("Не удалось аккуратно закрыть базу")
+    except Exception as e:
+        log.warning("База закрыта без отметки прерванного сбора: %s", e)
+    log.info("Остановка за %.1f с", time.monotonic() - t0)
     logging.shutdown()
     os._exit(0)
 
