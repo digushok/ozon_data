@@ -172,6 +172,12 @@ details.card[open] > summary { margin-bottom: 12px; }
 .modal-box p { margin: 8px 0; color: var(--ink2); }
 .modal-box input { width: 100%; }
 .modal-box .row { margin-top: 18px; }
+.bk-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.bk-list .chk { align-items: flex-start; }
+.bk-list input { flex: none; width: 16px; height: 16px; margin-top: 3px; }
+#bkModal .modal-box { max-height: 92vh; overflow: auto; }
+.bk-list .bk-sz { color: var(--ink2); font-size: 12.5px; margin-left: 4px; }
+.bk-list .bk-warn { display: block; margin-top: 2px; }
 .paste { margin-bottom: 14px; background: var(--field); padding: 12px; border-radius: var(--r-md); }
 .paste textarea { width: 100%; font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; background: #fff; }
 
