@@ -89,6 +89,7 @@ DEFAULT_SETTINGS = {
     "promo_drop_pct": 20,         # старт партии: первый день, когда цена на столько % ниже первой продажи
     "event_competitor_pct": 5,    # медиана цен конкурентов группы на WB изменилась к прошлому дню, %
     "launch_dates": {},           # старт партии вручную: {"M1|группа": "ГГГГ-ММ-ДД"}
+    "start_rule": "action",       # день 0 партии: action — по акции Озона, потом по снижению цены; drop; first_sale
 }
 
 _lock = threading.Lock()
@@ -147,6 +148,8 @@ def save_settings(new):
                           ("stock_low_days", 1, 90), ("promo_drop_pct", 1, 90), ("event_competitor_pct", 0.5, 90)):
             s[k] = max(lo, min(hi, float(s.get(k) or DEFAULT_SETTINGS[k])))
         s["launch_dates"] = {str(k): str(v)[:10] for k, v in (s.get("launch_dates") or {}).items() if v}
+        if s.get("start_rule") not in ("action", "drop", "first_sale"):
+            s["start_rule"] = "action"
         hh, mm = str(s["daily_at"]).split(":")
         s["daily_at"] = "%02d:%02d" % (int(hh) % 24, int(mm) % 60)
         write_json(SETTINGS_PATH, s)

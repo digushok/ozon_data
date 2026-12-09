@@ -11,6 +11,7 @@ hist_posting_item — товары отправления: цена, зачёр�
 По этой таблице «Аналитика» показывает только товары, которые хоть раз продавались по выбранным схемам.
 """
 import logging
+import re
 from datetime import date, timedelta
 
 from .. import config, db
@@ -41,6 +42,14 @@ def fbs_scheme(posting):
     """rFBS — доставка силами продавца или сторонней службой, FBS — службой Озона."""
     t = (posting.get("tpl_integration_type") or "ozon").lower()
     return "FBS" if t == "ozon" else "rFBS"
+
+
+def order_day(created):
+    """Дата заказа по Москве от времени создания (UTC). Озон отдаёт время с «Z»; если зоны нет — это тоже UTC."""
+    s = str(created or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$", s):
+        s += "Z"
+    return ru_date(s)
 
 
 def _fin_for(products, fin):
@@ -100,7 +109,7 @@ def parse(shop, postings, scheme_of):
                 payout += num(f.get("payout")) or 0
             out.append({"shop": shop, "scheme": scheme, "posting_number": p.get("posting_number"),
                         "order_number": p.get("order_number"), "sku": sku, "offer_id": it.get("offer_id"),
-                        "name": it.get("name"), "created_at": created, "date_msk": ru_date(created),
+                        "name": it.get("name"), "created_at": created, "date_msk": order_day(created),
                         "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
                         "old_price": num(f.get("old_price")),
                         "customer_price": cp,
@@ -115,7 +124,7 @@ def parse(shop, postings, scheme_of):
         heads.append({
             "shop": shop, "posting_number": p.get("posting_number"), "scheme": scheme,
             "order_id": intv(p.get("order_id")), "order_number": p.get("order_number"),
-            "created_at": created, "in_process_at": p.get("in_process_at"), "date_msk": ru_date(created),
+            "created_at": created, "in_process_at": p.get("in_process_at"), "date_msk": order_day(created),
             "status": p.get("status"), "substatus": p.get("substatus"),
             "payment_type": pay, "is_ozon_bank": is_ozon_bank(pay) if pay else None,
             "is_premium": flag(an.get("is_premium")), "is_legal": flag(an.get("is_legal")),

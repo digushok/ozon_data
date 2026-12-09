@@ -54,6 +54,21 @@ def default_reviews():
             review("r6", 9001, 5, at(2), "NEW"), review("r7", 9003, 5, at(9)), review("r8", 9003, 2, at(4))]
 
 
+def question(qid, sku, published_at, status="NEW", answers=0):
+    return {"id": qid, "sku": sku, "published_at": published_at, "status": status, "answers_count": answers}
+
+
+def default_questions():
+    """Вопросы за последние две недели: 9001 — три, 9003 — один."""
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc).date()
+
+    def at(days_ago, hhmm="11:00"):
+        return "%sT%s:00Z" % ((today - timedelta(days=days_ago)).isoformat(), hhmm)
+    return [question("q1", 9001, at(10), "PROCESSED", 1), question("q2", 9001, at(4), "VIEWED"),
+            question("q3", 9001, at(4, "16:00")), question("q4", 9003, at(2))]
+
+
 def _days(a, b):
     d, end = date.fromisoformat(a[:10]), date.fromisoformat(b[:10])
     while d <= end:
@@ -84,7 +99,7 @@ def _err(req, code, msg):
 
 
 class MockOzon:
-    def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1):
+    def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1, questions=True):
         self.premium_pro = premium_pro
         self.ads_max_age_days = None  # реклама: старше — 400 (сколько хранит Озон, неизвестно)
         self.report_max_days = 31   # отчёт заказов: предел периода выдуман — проверяем, что сборщик дробит
@@ -99,6 +114,8 @@ class MockOzon:
         self.wb = {k: list(v) for k, v in WB_PRODUCTS.items()}   # тест может поменять цену или убрать карточку
         self.wb_format = "v4"               # v4 — {"products": [...]}, v2 — {"data": {"products": [...]}}
         self.review_items = default_reviews()
+        self.questions = questions
+        self.question_items = default_questions()
         self.rfbs_products = set()           # product_id, у которых остаток только на складе rFBS  # отзывы на свои товары (тест может заменить список)
 
     def __call__(self, req, timeout):
@@ -377,16 +394,63 @@ class MockOzon:
              "potential_products_count": 4, "discount_type": "PERCENT", "discount_value": 15},
             {"id": 502, "title": "Новогодний буст", "action_type": "STOCK_DISCOUNT", "date_start": "2026-12-10T00:00:00Z",
              "date_end": "2026-12-25T23:59:59Z", "is_participating": False, "participating_products_count": 0,
-             "potential_products_count": 3}]}
+             "potential_products_count": 3},
+            # тип эластичного бустинга в документации не перечислен — в демо он назван условно
+            {"id": 503, "title": "Эластичный бустинг", "action_type": "ELASTIC_BOOST", "date_start": "2026-12-01T00:00:00Z",
+             "date_end": "2027-01-31T23:59:59Z", "is_participating": True, "participating_products_count": 1,
+             "potential_products_count": 4}]}
 
     def _v2_actions_products(self, b, q, r):
         if not 0 < int(b.get("limit") or 0) <= 100:
             return _err(r, 400, "Request validation error: invalid ActionsProductsRequest.Limit: value must be inside range (0, 100]")
+        if b.get("action_id") == 503:
+            return {"products": [{"id": 103, "action_price": {"amount": "780.00"}, "price": {"amount": "1000.00"},
+                                  "max_action_price": {"amount": "900.00"}, "current_boost": 12, "min_boost": 5,
+                                  "max_boost": 15, "price_min_elastic": {"amount": "700", "currency": "RUB"},
+                                  "price_max_elastic": {"amount": "900", "currency": "RUB"}, "add_mode": "SELLER"}],
+                    "total": 1, "last_id": ""}
         if b.get("action_id") != 501:
             return {"products": [], "total": 0}
         return {"products": [{"id": p, "action_price": {"amount": "799.00"}, "price": {"amount": "1000.00"},
                               "max_action_price": {"amount": "820.00"}, "current_boost": 5, "add_mode": "MANUAL"}
                              for p in (101, 103)], "total": 2, "last_id": ""}
+
+    # ---- стратегии ценообразования: 101 — в своей стратегии, 103 — в выключенной системной ----
+    STRATEGIES = [{"id": "st-1", "name": "Ниже конкурентов", "type": "COMP_PRICE", "enabled": True,
+                   "products_count": 1, "competitors_count": 2, "updated_at": "2026-11-25T10:00:00Z"},
+                  {"id": "st-2", "name": "Системная", "type": "MIN_EXT_PRICE", "enabled": False,
+                   "products_count": 1, "competitors_count": 0, "updated_at": "2026-11-20T10:00:00Z"}]
+    STRATEGY_PRODUCTS = {"st-1": ["101"], "st-2": ["103"]}
+
+    def _v1_pricing_strategy_list(self, b, q, r):
+        if not 1 <= int(b.get("limit") or 0) <= 50:
+            return _err(r, 400, "limit must be between 1 and 50")
+        page, lim = int(b.get("page") or 1), int(b["limit"])
+        return {"strategies": self.STRATEGIES[(page - 1) * lim:page * lim], "total": len(self.STRATEGIES)}
+
+    def _v1_pricing_strategy_products_list(self, b, q, r):
+        return {"result": {"product_id": self.STRATEGY_PRODUCTS.get(b.get("strategy_id"), [])}}
+
+    # ---- вопросы покупателей (Premium Plus) ----
+    def _v1_question_list(self, b, q, r):
+        if not self.questions:
+            return _err(r, 403, "Доступно для продавцов с подпиской Premium Plus")
+        lim = int(b.get("limit") or 0)
+        if not 1 <= lim <= 100:
+            return _err(r, 400, "limit must be between 1 and 100")
+        f = b.get("filter") or {}
+        items = sorted(self.question_items, key=lambda x: (x["published_at"], x["id"]))
+        if f.get("date_from"):
+            items = [x for x in items if x["published_at"] >= f["date_from"]]
+        if f.get("date_to"):
+            items = [x for x in items if x["published_at"] < f["date_to"]]
+        if b.get("last_id"):
+            ids = [x["id"] for x in items]
+            items = items[ids.index(b["last_id"]) + 1:] if b["last_id"] in ids else []
+        page = items[:lim]
+        return {"questions": [dict(x, text="Текст вопроса", author_name="Покупатель", answers_count=x.get("answers_count", 0))
+                              for x in page],
+                "has_next": len(items) > lim, "last_id": page[-1]["id"] if page else ""}
 
     def _v2_review_count(self, b, q, r):
         if not self.reviews:

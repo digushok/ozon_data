@@ -80,3 +80,11 @@
 | stock_available_eod, stock_transit_eod | snap_stock_cluster (сумма по кластерам) |
 | content_rating, product_rating, product_reviews, product_reviews_new | snap_content_rating, hist_review (накопительно по дате публикации) |
 | snapshot_missed_flag | если в этот день есть пропущенные слоты снимков |
+| action_days, boost_max, elastic_boost (1.6.0) | snap_action_product + snap_action: серия дней в акциях, MAX(current_boost), эластичный бустинг по названию/типу акции или price_min/max_elastic |
+| action_units_share, multi_item_share, top_cluster_share, clusters_to_count (1.6.0) | hist_posting_item + hist_posting по всем заказам дня (с отменами): actions, состав заказа, cluster_to; главный кластер — за 28 дней до дня |
+| paid_known_share (1.6.0) | доля штук без отмен с customer_price > 0 — полнота данных на момент пересчёта |
+| fin_points, fin_partner (1.6.0) | hist_accrual kind=bonus / coinvestment на дату начисления |
+| pricing_strategy, card_age_days, in_stock_since (1.6.0) | snap_pricing_strategy; dim_product.created_at; первый остаток FBO (snap_stock_cluster) или заказ FBO |
+| questions_total, questions_new (1.6.0) | hist_question накопительно по дате публикации |
+| ads_expense_search, ads_expense_banner (1.6.0) | «оплата за заказ» + «оплата за клик» с размещением «поиск» / остальная «оплата за клик» (размещение — ad_campaigns.placement) |
+| comp_wb_in_stock_change (1.6.0) | snap_competitor_price: в наличии сегодня − вчера по одним и тем же конкурентам |

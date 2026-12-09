@@ -2,11 +2,16 @@
 
 /v1/actions — все доступные акции Озона: тип, даты, скидка, участвуете ли и сколько товаров;
 /v2/actions/products — товары в акциях, где вы участвуете: цена по акции, максимальная цена для акции,
-                       бустинг. Скидка покупателю во многом зависит от того, в каких акциях товар.
+                       бустинг (текущий, минимальный и максимальный) и границы цены эластичного бустинга. Скидка покупателю во многом зависит от того, в каких акциях товар.
 """
 from .. import db
 from . import register
 from .util import flag, intv, money, num
+
+
+def _price(v):
+    """Цена из /v2/actions/products: {"amount": "62", "currency": "RUB"} или число (старый формат) → ₽."""
+    return money(v) if isinstance(v, dict) else num(v)
 
 
 def parse_actions(shop, items, date_msk):
@@ -32,7 +37,10 @@ def parse_action_products(shop, action_id, items, date_msk, sku_by_product):
                     "marketplace_seller_price": money(p.get("marketplace_seller_price")),
                     "min_seller_price": money(p.get("min_seller_price")),
                     "current_boost": num(p.get("current_boost")), "add_mode": p.get("add_mode"),
-                    "is_quarantined": flag(p.get("is_quarantined")), "stock": intv(p.get("stock"))})
+                    "is_quarantined": flag(p.get("is_quarantined")), "stock": intv(p.get("stock")),
+                    "min_boost": num(p.get("min_boost")), "max_boost": num(p.get("max_boost")),
+                    "price_min_elastic": _price(p.get("price_min_elastic")),
+                    "price_max_elastic": _price(p.get("price_max_elastic"))})
     return out
 
 

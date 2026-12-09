@@ -3,10 +3,17 @@
 Доля оплаты = «Оплачено покупателем» / цена продавца (по каждой штуке заказа FBO без отмен);
 скидка Озона = 100 − доля. Медиана и 25–75-й перцентили — по штукам.
 
-День 0 — старт партии по правилу «Поставок»: первый день, когда цена продавца стала на promo_drop_pct %
-(по умолчанию 20 %) ниже цены первой продажи — то есть вышли на рабочую цену (ниже зачёркнутой).
-Старт можно задать вручную (настройка launch_dates, ключ «магазин|группа»). Если снижения не было —
-старт по первой продаже (start_rule = first_sale).
+День 0 — старт партии. Правила по порядку (настройка start_rule: action — все, drop — без правила по акции):
+  manual     — задан вручную (настройка launch_dates, ключ «магазин|группа»);
+  action     — первый день, когда не меньше половины проданных штук группы прошли с акцией Озона
+               (непустой hist_posting_item.actions); если по заказам акций не видно (поле пустое у всех заказов
+               группы), — первый день участия SKU группы в акции по снимкам snap_action_product, но только если
+               снимки акций уже собирались до первой продажи (иначе неизвестно, когда товар вошёл в акцию);
+  drop       — правило «Поставок»: первый день, когда цена продавца стала на promo_drop_pct % (по умолчанию 20 %)
+               ниже цены первой продажи — вышли на рабочую цену;
+  first_sale — ничего из этого: старт по первой продаже.
+Старт ищется только по «основным» SKU группы — начавшим продаваться в первые CORE_DAYS дней партии. SKU, которые
+добавили в группу позже (новые цвета), в кривую попадают, но день 0 не сдвигают.
 """
 import logging
 from datetime import date, timedelta
@@ -17,6 +24,9 @@ from .events import median
 log = logging.getLogger("ozondata.discount")
 
 MAX_DAY = 180
+CORE_DAYS = 7          # SKU, начавшие продаваться позже первой продажи группы на столько дней, старт не двигают
+ACTION_SHARE = 0.5     # доля штук с акцией Озона за день для правила action
+RULES = ("action", "drop", "first_sale")
 
 
 def wquant(pairs, p):
@@ -60,32 +70,94 @@ def _category(shop):
     return out
 
 
-def start_of(orders, drop_pct, manual=None):
-    """orders: [(created_at, date, sku, price)] по времени → (дата старта, правило, цена первой, цена старта)."""
+def core_skus(orders, days=CORE_DAYS):
+    """SKU, начавшие продаваться не позже чем через days дней после первой продажи группы."""
+    first = {}
+    for o in orders:
+        first.setdefault(o[2], o[1])
+    if not first:
+        return set()
+    d0 = date.fromisoformat(min(first.values()))
+    return {s for s, d in first.items() if (date.fromisoformat(d) - d0).days <= days}
+
+
+def drop_start(orders, drop_pct):
+    """Правило «Поставок»: первый день, когда цена SKU стала на drop_pct % ниже его первой продажи → (день, цена)."""
     first, start, sp = {}, None, None
-    for _, d, sku, price in orders:
+    for o in orders:
+        d, sku, price = o[1], o[2], o[3]
         if not price:
             continue
         if sku not in first:
             first[sku] = price
         elif price <= first[sku] * (1 - drop_pct / 100) + 1e-6 and (start is None or d < start):
             start, sp = d, price
-    fp = next((p for _, _, _, p in orders if p), None)
+    return start, sp
+
+
+def action_start(orders, snap_days=None, snap_first=None):
+    """Правило action → (день, источник: orders | snapshot) или (None, None).
+
+    orders: [(created_at, date, sku, price, q, actions)] — actions: True (с акцией Озона), False (без), None (неизвестно).
+    По заказам: первый день, когда штук с акцией ≥ половины проданных за день. Если ни у одного заказа акции не
+    известны — по снимкам: snap_days — дни, когда SKU группы были в акциях; snap_first — первый день, когда
+    снимки акций магазина вообще собирались (старт по снимкам — только если он позже начала снимков).
+    """
+    known = [o for o in orders if o[5] is not None]
+    if known:
+        day = {}
+        for o in known:
+            a = day.setdefault(o[1], [0.0, 0.0])
+            a[0] += o[4]
+            if o[5]:
+                a[1] += o[4]
+        for d in sorted(day):
+            tot, act = day[d]
+            if tot and act >= tot * ACTION_SHARE - 1e-9:
+                return d, "orders"
+    if not any(o[5] for o in known) and snap_days and snap_first:
+        first_sale = orders[0][1] if orders else None
+        d = min(snap_days)
+        if d > snap_first or (first_sale and first_sale >= snap_first):
+            return max(d, first_sale) if first_sale else d, "snapshot"
+    return None, None
+
+
+def start_of(orders, drop_pct, manual=None, rule="action", snap_days=None, snap_first=None):
+    """orders: [(created_at, date, sku, price[, q, actions])] по времени (заказы основных SKU группы)
+    → (дата старта, правило, цена первой, цена старта, старт по акции)."""
+    orders = [tuple(o) + (1.0, None)[len(o) - 4:] if len(o) < 6 else tuple(o) for o in orders]
+    fp = next((o[3] for o in orders if o[3]), None)
+    act = None
+    if rule == "action":
+        act, _ = action_start(orders, snap_days, snap_first)
     if manual:
-        return manual, "manual", fp, None
-    if start:
-        return start, "drop", fp, sp
+        return manual, "manual", fp, None, act
+    if act:
+        sp = next((o[3] for o in orders if o[1] == act and o[3]), None)
+        return act, "action", fp, sp, act
+    if rule in ("action", "drop"):
+        start, sp = drop_start(orders, drop_pct)
+        if start:
+            return start, "drop", fp, sp, act
     d0 = orders[0][1] if orders else None
-    return d0, "first_sale", fp, None
+    return d0, "first_sale", fp, None, act
 
 
 def rebuild(shop):
     cfg = config.settings()
     drop = float(cfg["promo_drop_pct"])
     manual = cfg.get("launch_dates") or {}
+    rule = cfg.get("start_rule") or "action"
+    snap = {}                     # SKU → дни участия в акциях Озона по снимкам
+    for r in db.rows("""SELECT DISTINCT sku, date_msk FROM snap_action_product WHERE shop=? AND sku IS NOT NULL""",
+                     (shop,)):
+        snap.setdefault(r["sku"], set()).add(r["date_msk"])
+    snap_first = db.rows("SELECT MIN(date_msk) d FROM snap_action WHERE shop=?", (shop,))[0]["d"]
     groups = {r["sku"]: r["group_key"] for r in db.rows(
         "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-    rows = db.rows("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
+    rows = db.rows("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp, actions
+                      FROM hist_posting_item
                       WHERE shop=? AND scheme='FBO' AND COALESCE(status,'') NOT LIKE 'cancelled%'
                       AND date_msk IS NOT NULL ORDER BY created_at""", (shop,))
     cats = _category(shop)
@@ -98,16 +170,22 @@ def rebuild(shop):
     shop_days = {}
     stamp = config.iso(config.now_utc())
     for g, lst in by_group.items():
-        orders = [(r["created_at"], r["date_msk"], r["sku"], r["price"]) for r in lst]
-        start, rule, fp, sp = start_of(orders, drop, manual.get("%s|%s" % (shop, g)))
+        orders = [(r["created_at"], r["date_msk"], r["sku"], r["price"], float(r["q"] or 1), _has_action(r["actions"]))
+                  for r in lst]
+        core = core_skus(orders)
+        orders_core = [o for o in orders if o[2] in core]
+        snap_days = set().union(*[snap.get(s, set()) for s in core]) if core else set()
+        start, how, fp, sp, act = start_of(orders_core, drop, manual.get("%s|%s" % (shop, g)), rule,
+                                           snap_days, snap_first)
         if not start:
             continue
+        presale = len({r["date_msk"] for r in lst if r["date_msk"] < act}) if act else None
         skus = sorted({r["sku"] for r in lst})
         cat = next((cats.get(s) for s in skus if cats.get(s)), None)
         batches.append({"shop": shop, "group_key": g, "category": cat, "skus": len(skus),
                         "first_sale_date": lst[0]["date_msk"], "first_price": fp, "start_date": start,
-                        "start_price": sp, "start_rule": rule, "last_date": max(r["date_msk"] for r in lst),
-                        "collected_at": stamp})
+                        "start_price": sp, "start_rule": how, "last_date": max(r["date_msk"] for r in lst),
+                        "action_start_date": act, "presale_days": presale, "collected_at": stamp})
         d0 = date.fromisoformat(start)
         per_day, per_sku = {}, {}
         for r in lst:
@@ -177,6 +255,14 @@ def rebuild(shop):
     return len(batches)
 
 
+def _has_action(v):
+    """hist_posting_item.actions → True (есть акции), False (пусто). Поле заполняется сборщиком всегда:
+    пустой список хранится как NULL, поэтому «неизвестно» отличить нельзя — пусто значит «без акций»."""
+    if v in (None, "", "[]", "null"):
+        return False
+    return True
+
+
 def view(b):
     """Для вкладки «Скидка»: партии, кривая выбранной группы, прошлые партии того же типа, среднее по магазину."""
     shop = b["shop"]
@@ -188,7 +274,7 @@ def view(b):
            "shop_curve": db.rows("""SELECT day_n, units, paid_share_median, paid_share_p25, paid_share_p75,
                                            ozon_disc_median, ozon_disc_mean, batches FROM discount_curve
                                     WHERE shop=? AND level='shop' ORDER BY day_n""", (shop,)),
-           "settings": {k: config.settings()[k] for k in ("promo_drop_pct", "launch_dates")}}
+           "settings": {k: config.settings()[k] for k in ("promo_drop_pct", "launch_dates", "start_rule")}}
     if g is None:
         return out
     cur = next((x for x in batches if x["group_key"] == g), None)

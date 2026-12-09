@@ -50,8 +50,10 @@ def _num(v):
         return None
 
 
-def parse_csv(shop, data):
-    """Байты CSV отчёта → строки hist_fbo_report."""
+def parse_csv(shop, data, seen_at=None):
+    """Байты CSV отчёта → строки hist_fbo_report. seen_at — момент загрузки: у строк с оплатой он попадает
+    в paid_first_seen_at (в базе остаётся первое значение — по нему считается задержка оплаты)."""
+    seen_at = seen_at or config.iso(config.now_utc())
     text = data.decode("utf-8-sig", "replace") if isinstance(data, bytes) else data
     sample = text[:4096]
     delim = ";" if sample.count(";") >= sample.count(",") else ","
@@ -67,7 +69,7 @@ def parse_csv(shop, data):
         r["is_legal"] = None if r["is_legal"] is None else (1 if r["is_legal"].lower() in ("да", "yes", "true") else 0)
         q = r["quantity"] or 1
         r["customer_price"] = round(r["paid_total"] / q, 2) if r["paid_total"] else None
-        r["date_msk"] = (r["processed_at"] or "")[:10] or None     # в отчёте время уже московское
+        r["date_msk"] = _msk_day(r["processed_at"])     # в отчёте время уже московское
         key = (r["posting_number"], r["sku"])
         if key in out and out[key]["paid_total"] and r["paid_total"]:   # одна позиция двумя строками — сложить
             out[key]["paid_total"] += r["paid_total"]
@@ -76,7 +78,17 @@ def parse_csv(shop, data):
             out[key]["customer_price"] = round(out[key]["paid_total"] / q, 2)
         else:
             out[key] = r
+    for r in out.values():
+        r["paid_first_seen_at"] = seen_at if r["paid_total"] else None
     return list(out.values())
+
+
+def _msk_day(v):
+    """«Принят в обработку» в отчёте — время по Москве: «2026-12-01 23:30:00» или «01.12.2026 23:30» → 2026-12-01."""
+    s = (v or "").strip()
+    if len(s) >= 10 and s[2] == "." and s[5] == ".":
+        return "%s-%s-%s" % (s[6:10], s[3:5], s[:2])
+    return s[:10] or None
 
 
 def _pct(base, paid):

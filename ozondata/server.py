@@ -303,7 +303,7 @@ def api_settings(b):
     old = config.settings().get("schemes")
     s = config.save_settings(b)
     if any(k in b for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
-                            "promo_drop_pct", "event_competitor_pct")):
+                            "promo_drop_pct", "event_competitor_pct", "start_rule")):
         from . import runner
         threading.Thread(target=lambda: [runner.derived(x["code"]) for x in shops.all_shops()], daemon=True).start()
     if s.get("schemes") != old:
