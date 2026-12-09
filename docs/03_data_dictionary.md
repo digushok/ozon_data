@@ -493,7 +493,7 @@
 - Источник: `/v2/actions/products`
 - Ключ (повтор не создаёт дублей): `shop + date_msk + action_id + product_id`
 - Период при выгрузке: по колонке `date_msk`
-- Колонки min_boost … price_max_elastic — с версии 1.4.0; по ним и названию акции витрина определяет эластичный бустинг (elastic_boost).
+- Колонки min_boost … price_max_elastic — с версии 1.5.0; по ним и названию акции витрина определяет эластичный бустинг (elastic_boost).
 
 | Колонка | Тип | Что значит |
 |---|---|---|
@@ -1051,7 +1051,7 @@
 | `offer_id` | TEXT | Артикул |
 | `group_key` | TEXT | Группа SKU |
 | `cluster` | TEXT | Кластер (для событий по остаткам и ручных «кластер не принимает») |
-| `type` | TEXT | Тип: seller_price, buyer_price, action_in, action_out, auto_action, price_index, cluster_in, cluster_out, stock_low, ad_campaign, ad_bid, competitor_price (медиана цен конкурентов группы на WB изменилась к прошлому дню); ручные: card_fail, returns_unchecked, cluster_refused, clearance, price_reason, experiment (эксперимент), other; с 1.4.0 авто: competitor_stock (конкурент WB пропал из наличия или появился) |
+| `type` | TEXT | Тип: seller_price, buyer_price, action_in, action_out, auto_action, price_index, cluster_in, cluster_out, stock_low, ad_campaign, ad_bid, competitor_price (медиана цен конкурентов группы на WB изменилась к прошлому дню); ручные: card_fail, returns_unchecked, cluster_refused, clearance, price_reason, experiment (эксперимент), other; с 1.5.0 авто: competitor_stock (конкурент WB пропал из наличия или появился) |
 | `title` | TEXT | Описание по-русски |
 | `old_value` | TEXT | Было |
 | `new_value` | TEXT | Стало |

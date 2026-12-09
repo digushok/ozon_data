@@ -245,6 +245,40 @@ async function loadExports() {
   const d = await api("/api/exports");
   $("#exList").innerHTML = d.exports.length ? d.exports.map((x) => `<div><a class="link" href="/exports/${encodeURIComponent(x.name)}">${esc(x.name)}</a> <span class="muted">${(x.size / 1024).toFixed(0)} КБ</span></div>`).join("") : "Выгрузок пока нет.";
 }
+// «Скачать всю базу»: выбор, что взять в резервную копию
+const fmtSize = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1).replace(".", ",") + " ГБ" : b >= 1048576 ? (b / 1048576).toFixed(b >= 104857600 ? 0 : 1).replace(".", ",") + " МБ" : Math.max(1, Math.round(b / 1024)) + " КБ";
+const BK_NOTE = {
+  db: "согласованная копия, даже во время сбора",
+  settings: "settings.json: расписание, пороги, ручные даты старта партий",
+  shops: "код, название, включён — без Client-Id и ключей",
+  keys: "полный shops.json",
+  raw: "папка raw/ — можно пересчитать таблицы без запросов к Озону",
+  logs: "папка logs/",
+};
+function bkShow(on) { $("#bkModal").classList.toggle("hidden", !on); }
+$("#bkOpen").addEventListener("click", async () => {
+  bkShow(true);
+  $("#bkList").innerHTML = `<span class="muted small">Считаю размеры…</span>`;
+  try {
+    const d = await api("/api/backup/info");
+    $("#bkList").innerHTML = d.parts.map((p) => {
+      const sz = p.key === "shops" ? `${d.shops} шт.` : (p.size ? "≈ " + fmtSize(p.size) + (p.files ? `, файлов: ${p.files.toLocaleString("ru-RU")}` : "") : "нет");
+      const warn = p.key === "keys" ? `<span class="warn-text bk-warn">⚠ Файл даёт доступ к кабинетам Озона. Храните архив в закрытом месте и никому не пересылайте.</span>` : "";
+      return `<label class="chk"><input type="checkbox" value="${esc(p.key)}"${p.default ? " checked" : ""}><span><b>${esc(p.title)}</b><span class="bk-sz">${esc(sz)}</span><br><span class="muted small">${esc(BK_NOTE[p.key] || "")}</span>${warn}</span></label>`;
+    }).join("");
+  } catch (e) { $("#bkList").innerHTML = ""; toast(e.message, true); }
+});
+$("#bkCancel").addEventListener("click", () => bkShow(false));
+$("#bkModal").addEventListener("click", (e) => { if (e.target.id === "bkModal") bkShow(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") bkShow(false); });
+$("#bkDb").addEventListener("click", () => { bkShow(false); toast("Готовлю копию базы — скачивание начнётся само"); });
+$("#bkGo").addEventListener("click", () => {
+  const parts = $$("#bkList input:checked").map((i) => i.value);
+  if (!parts.length) return toast("Отметьте, что скачать", true);
+  bkShow(false);
+  toast(parts.length > 1 ? "Собираю архив — скачивание начнётся само, большая база — до нескольких минут" : "Готовлю копию — скачивание начнётся само");
+  location.href = "/download/backup?parts=" + encodeURIComponent(parts.join(","));
+});
 $("#pvTable").addEventListener("change", loadPreview);
 async function loadPreview() {
   const name = $("#pvTable").value;

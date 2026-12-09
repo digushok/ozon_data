@@ -7,17 +7,17 @@ import re
 import shutil
 import signal
 import sqlite3
-import tempfile
 import threading
 import time
 import traceback
 import sys
+import urllib.parse
 import urllib.request
 import datetime
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import collectors, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
+from . import backup, collectors, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
 
 sys.path.insert(0, config.ROOT)
 import version  # noqa: E402
@@ -213,6 +213,10 @@ def api_export(b):
                         b.get("to") or None, b.get("shops") or None, b.get("decimal") or ",")
     res["download"] = "/exports/" + os.path.basename(res["zip"])
     return res
+
+
+def api_backup_info(_):
+    return backup.info()
 
 
 def api_exports(_):
@@ -482,17 +486,12 @@ ROUTES = {
     "/api/derived/rebuild": api_derived_rebuild,
     "/api/finance": api_finance, "/api/finance/costs": api_finance_costs,
     "/api/finance/costs/save": api_finance_costs_save, "/api/shop/tax": api_shop_tax,
+    "/api/backup/info": api_backup_info,
 }
 
 
-def _db_snapshot():
-    """Копия базы для скачивания (через backup — согласованная даже во время сбора)."""
-    fd, path = tempfile.mkstemp(suffix=".db", dir=config.EXPORT_DIR)
-    os.close(fd)
-    dst = sqlite3.connect(path)
-    db.connect().backup(dst)
-    dst.close()
-    return path
+def api_backup_info(_):
+    return backup.info()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -540,16 +539,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(path, name, "application/zip")
             return self._send(404, {"error": "нет файла"})
         if p == "/download/ozon.db":
-            path = _db_snapshot()
-            try:
-                return self._file(path, "ozon_%s.db" % config.now_msk().strftime("%Y-%m-%d"),
-                                  "application/octet-stream")
-            finally:
-                os.remove(path)
+            return self._backup(["db"])
+        if p == "/download/backup":
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            return self._backup((q.get("parts") or [""])[0])
         f = os.path.normpath(os.path.join(STATIC, p.lstrip("/")))
         if f.startswith(STATIC + os.sep) and os.path.isfile(f):
             return self._file(f)
         return self._send(404, {"error": "not found"})
+
+    def _backup(self, parts):
+        """Резервная копия: только база → .db, иначе zip. Временный файл удаляется после отдачи."""
+        try:
+            path, name, ctype = backup.make(parts)
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
+        except Exception as e:
+            log.error("Ошибка резервной копии:\n%s", traceback.format_exc())
+            return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
+        try:
+            return self._file(path, name, ctype)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
     def do_POST(self):
         p = self.path.split("?")[0]
@@ -607,6 +621,7 @@ def main():
     # страница открывается сразу; запросы к данным подождут, пока база откроется (при первом запуске
     # новой версии она может достраивать индексы)
     threading.Thread(target=srv.serve_forever, daemon=True, name="http").start()
+    backup.cleanup()   # временные файлы копий от прерванных скачиваний
     db.connect()
     stale = db.rows("SELECT run_id FROM runs WHERE status='running'")
     if stale:   # сбор шёл, когда программу остановили без предупреждения
