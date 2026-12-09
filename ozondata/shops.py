@@ -104,6 +104,31 @@ def set_caps(code, caps):
         config.write_json(config.SHOPS_PATH, d)
 
 
+def set_tax(code, tax):
+    """Налог магазина: mode none/income/profit, rate %, min_rate % (минимальный налог с выручки), vat % (НДС)."""
+    mode = (tax or {}).get("mode") or "none"
+    if mode not in ("none", "income", "profit"):
+        raise ValueError("Налог: none, income или profit")
+
+    def num(k, default, hi):
+        v = (tax or {}).get(k)
+        v = default if v in (None, "") else float(str(v).replace(",", "."))
+        if not 0 <= v <= hi:
+            raise ValueError("Ставка вне диапазона 0–%s %%" % hi)
+        return v
+    t = {"mode": mode, "rate": num("rate", 6, 100), "min_rate": num("min_rate", 1, 100), "vat": num("vat", 0, 50)}
+    with _lock:
+        d = _load()
+        for s in d["shops"]:
+            if s["code"] == code:
+                s["tax"] = t
+                break
+        else:
+            raise ValueError("Нет магазина %s" % code)
+        config.write_json(config.SHOPS_PATH, d)
+    return t
+
+
 def delete(code):
     with _lock:
         d = _load()
@@ -118,4 +143,5 @@ def public(s):
     out["has_perf_secret"] = bool(s.get("perf_client_secret"))
     out["api_key_tail"] = (s.get("api_key") or "")[-4:]
     out["caps"] = s.get("caps") or {}
+    out["tax"] = s.get("tax") or {"mode": "none", "rate": 6, "min_rate": 1, "vat": 0}
     return out

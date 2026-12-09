@@ -1,0 +1,177 @@
+"use strict";
+// Вкладка «Финансы» (прибыль, по группам и товарам, себестоимость) и «Настройки → Налоги».
+
+const FN = { shop: null, data: null, costs: null, edited: new Map() };
+const rub = (v) => (v == null ? "—" : Math.round(v).toLocaleString("ru-RU") + " ₽");
+const sgn = (v) => (v == null ? "" : v < 0 ? "neg" : "");
+
+function fnRange(p) {
+  const now = new Date(Date.now() + 3 * 3600e3);            // по Москве
+  const y = new Date(now - 864e5), d = (x) => x.toISOString().slice(0, 10);
+  if (p === "month") return [d(now).slice(0, 8) + "01", d(y)];
+  if (p === "prev") {
+    const a = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    const b = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
+    return [d(a), d(b)];
+  }
+  const n = p === "year" ? 365 : +p;
+  return [d(new Date(y - (n - 1) * 864e5)), d(y)];
+}
+
+async function loadFinance() {
+  const code = shopPicker("#fnShop");
+  if (!code) { $("#fnPL").innerHTML = `<div class="muted small">Нет магазинов</div>`; return; }
+  if (!$("#fnFrom").value) { const [a, b] = fnRange(localStorage.getItem("fnP") || "30"); $("#fnFrom").value = a; $("#fnTo").value = b; }
+  if (FN.shop !== code) { FN.edited.clear(); FN.costs = null; }
+  FN.shop = code;
+  const [d] = await Promise.all([
+    api("/api/finance", { shop: code, from: $("#fnFrom").value, to: $("#fnTo").value, level: $("#fnLevel").value }),
+    FN.costs ? null : loadCosts(),
+  ]);
+  FN.data = d;
+  renderFinance();
+}
+
+function renderFinance() {
+  const s = FN.data.summary, t = s.tax_settings;
+  $$("#fnPeriod [data-p]").forEach((b) => { const [a, z] = fnRange(b.dataset.p); b.classList.toggle("on", a === $("#fnFrom").value && z === $("#fnTo").value); });
+  $("#fnLoaded").textContent = s.loaded_from ? `начисления загружены с ${fmtDate(s.loaded_from)} по ${fmtDate(s.loaded_to)}` : "";
+  if (!s.loaded_from) {
+    $("#fnKpi").innerHTML = "";
+    $("#fnPL").innerHTML = `<div class="empty-note">Начислений ещё нет. «Обзор → Собрать сейчас → Финансы (начисления)»: первый раз загружается год, по одному запросу на день.</div>`;
+    $("#fnItems").innerHTML = "";
+    return;
+  }
+  const rev = (s.lines.find((l) => l.key === "revenue") || {}).amount || 0;
+  $("#fnKpi").innerHTML = [
+    ["Продажи минус возвраты", rub(rev), `${fmtN(s.qty)} шт`],
+    ["Перечислил Озон", rub(s.payout), rev ? `${fmtN(s.payout / rev * 100, 1)}% от продаж` : ""],
+    ["Чистая прибыль", rub(s.net), s.margin == null ? "" : `рентабельность ${fmtN(s.margin, 1)}%`],
+  ].map(([a, b, c]) => `<div class="kpi"><span>${a}</span><b class="${sgn(b === rub(s.net) ? s.net : 0)}">${b}</b><small>${c}</small></div>`).join("");
+  const taxName = t.mode === "income" ? `Налог ${fmtN(t.rate, 1)}% от выручки` : t.mode === "profit" ? `Налог ${fmtN(t.rate, 1)}% от прибыли (не меньше ${fmtN(t.min_rate, 1)}% от выручки)` : "Налог — не задан (Настройки → Налоги)";
+  const row = (title, v, cls = "", note = "") => `<tr class="${cls}"><td>${title}${note ? `<div class="muted small">${note}</div>` : ""}</td><td class="r ${sgn(v)}">${rub(v)}</td><td class="r muted small">${rev && v != null ? fmtN(v / rev * 100, 1) + "%" : ""}</td></tr>`;
+  let h = s.lines.map((l) => row(l.title, l.amount, l.key === "revenue" ? "b" : "")).join("");
+  h += row("Перечислил Озон итого", s.payout, "sum");
+  if (!s.ads_in_accruals) h += row("Реклама из рекламного кабинета", -s.perf_ads, "", "Озон не списывал рекламу с баланса продавца — берём расход из рекламного кабинета");
+  h += row("Себестоимость", -s.cogs, "", s.cogs_missing_qty ? `<span class="warn-t">не задана у ${fmtN(s.cogs_missing_qty)} шт — заполните таблицу ниже</span>` : "");
+  if (s.vat) h += row(`НДС ${fmtN(t.vat, 0)}%`, -s.vat);
+  h += row(taxName, -s.tax);
+  h += row("Чистая прибыль", s.net, "sum big");
+  $("#fnPL").innerHTML = `<table class="grid pl-t"><tbody>${h}</tbody></table>` +
+    (Math.abs(s.no_sku) >= 1 ? `<p class="muted small">Из них без привязки к товару (подписки, реклама и услуги по магазину): ${rub(s.no_sku)}.</p>` : "");
+  renderFnItems();
+}
+
+function renderFnItems() {
+  const items = FN.data.items, lvl = $("#fnLevel").value;
+  if (!items.length) { $("#fnItems").innerHTML = `<tbody><tr class="empty"><td>Нет начислений по товарам за период</td></tr></tbody>`; return; }
+  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС и налог</th><th class="r">Прибыль</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
+    items.map((r) => `<tr><td>${lvl === "group" ? esc(r.item) + ` <span class="muted small">${r.skus} SKU</span>` : `<b>${esc(r.offer_id || r.item)}</b><div class="muted small">${esc(r.item)} · ${esc(r.name || "")}</div>`}</td>
+      <td class="r">${fmtN(r.qty)}</td><td class="r">${rub(r.revenue)}</td><td class="r">${rub(r.commission)}</td><td class="r">${rub(r.logistics)}</td><td class="r">${rub(r.services)}</td>
+      <td class="r">${rub(-(r.ads || 0))}</td><td class="r">${r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)}</td>
+      <td class="r">${rub(-(r.vat + r.tax))}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + `</tbody>`;
+}
+
+// ---------------- себестоимость ----------------
+async function loadCosts() {
+  const d = await api("/api/finance/costs", { shop: FN.shop });
+  FN.costs = d.items;
+  renderCosts();
+}
+function renderCosts() {
+  if (!FN.costs) return;
+  const q = $("#fnCostQ").value.trim().toLowerCase();
+  const list = FN.costs.filter((c) => !q || [c.offer_id, c.name, String(c.sku), c.group_key].some((v) => (v || "").toLowerCase().includes(q)));
+  const by = new Map();
+  list.forEach((c) => { const g = c.group_key || "без группы"; if (!by.has(g)) by.set(g, []); by.get(g).push(c); });
+  const val = (c) => (FN.edited.has(c.sku) ? FN.edited.get(c.sku) : c.cost ?? "");
+  $("#fnCosts").innerHTML = `<thead><tr><th>Товар</th><th class="r">Продано всего, шт</th><th class="r">Себестоимость, ₽ за шт</th></tr></thead><tbody>` +
+    [...by.entries()].map(([g, cs]) => `<tr class="gh"><td colspan="2"><b>${esc(g)}</b> <span class="muted small">${cs.length} SKU</span></td><td class="r"><input class="cg" data-g="${esc(g)}" inputmode="decimal" placeholder="всем в группе"></td></tr>` +
+      cs.map((c) => `<tr><td><b>${esc(c.offer_id || c.sku)}</b> <span class="muted small">${esc(c.sku)} · ${esc(c.name || "")}</span></td><td class="r">${c.sold ? fmtN(c.sold) : "—"}</td>
+        <td class="r"><input class="cc${FN.edited.has(c.sku) ? " ed" : ""}${!c.cost && c.sold > 0 && !FN.edited.has(c.sku) ? " miss" : ""}" data-sku="${c.sku}" inputmode="decimal" value="${esc(val(c))}"></td></tr>`).join("")).join("") + `</tbody>`;
+  $("#fnCostSave").disabled = !FN.edited.size;
+  $("#fnCostSave").textContent = FN.edited.size ? `Сохранить (${FN.edited.size})` : "Сохранить";
+}
+$("#fnCosts").addEventListener("input", (e) => {
+  if (e.target.classList.contains("cc")) {
+    FN.edited.set(+e.target.dataset.sku, e.target.value.trim());
+    e.target.classList.add("ed");
+    $("#fnCostSave").disabled = false;
+    $("#fnCostSave").textContent = `Сохранить (${FN.edited.size})`;
+  }
+});
+$("#fnCosts").addEventListener("change", (e) => {
+  if (!e.target.classList.contains("cg") || !e.target.value.trim()) return;
+  const g = e.target.dataset.g;
+  FN.costs.filter((c) => (c.group_key || "без группы") === g).forEach((c) => FN.edited.set(c.sku, e.target.value.trim()));
+  renderCosts();
+});
+$("#fnCostQ").addEventListener("input", renderCosts);
+$("#fnCostSave").addEventListener("click", async () => {
+  try {
+    const items = [...FN.edited.entries()].map(([sku, cost]) => ({ sku, cost }));
+    await api("/api/finance/costs/save", { shop: FN.shop, items });
+    FN.edited.clear(); FN.costs = null;
+    toast("Себестоимость сохранена — прибыль пересчитывается");
+    await loadFinance();
+    setTimeout(() => { if (!$("#tab-finance").classList.contains("hidden")) loadFinance(); }, 4000);
+  } catch (e) { toast(e.message, true); }
+});
+$("#fnPasteBtn").addEventListener("click", () => $("#fnPaste").classList.toggle("hidden"));
+$("#fnPasteApply").addEventListener("click", () => {
+  const by = new Map();
+  FN.costs.forEach((c) => { by.set(String(c.offer_id || "").toLowerCase(), c); by.set(String(c.sku), c); });
+  let ok = 0; const bad = [];
+  $("#fnPasteText").value.split(/\r?\n/).forEach((line) => {
+    if (!line.trim()) return;
+    const m = line.split(/[;\t]/);
+    const c = by.get(String(m[0] || "").trim().toLowerCase());
+    const v = String(m[1] || "").trim().replace(/\s/g, "").replace(",", ".");
+    if (c && v && !isNaN(+v)) { FN.edited.set(c.sku, v); ok++; } else bad.push(m[0]);
+  });
+  $("#fnPasteNote").textContent = `подставлено ${ok}` + (bad.length ? `; не найдено: ${bad.slice(0, 5).join(", ")}${bad.length > 5 ? "…" : ""}` : "") + " — проверьте и нажмите «Сохранить»";
+  renderCosts();
+});
+
+// ---------------- период, уровень ----------------
+$("#fnPeriod").addEventListener("click", (e) => {
+  const p = e.target.dataset.p;
+  if (!p) return;
+  const [a, b] = fnRange(p);
+  $("#fnFrom").value = a; $("#fnTo").value = b;
+  localStorage.setItem("fnP", p);
+  loadFinance().catch((err) => toast(err.message, true));
+});
+["#fnFrom", "#fnTo", "#fnLevel"].forEach((s) => $(s).addEventListener("change", () => loadFinance().catch((err) => toast(err.message, true))));
+$("#fnShop").addEventListener("change", () => loadFinance().catch((err) => toast(err.message, true)));
+
+// ---------------- настройки: налоги ----------------
+const TAX_MODES = { none: "Не считать", income: "УСН «доходы» — % от выручки", profit: "УСН «доходы минус расходы» — % от прибыли" };
+function renderTaxes() {
+  if (!S || document.activeElement?.closest("#taxTable")) return;
+  if (!S.shops.length) { $("#taxTable").innerHTML = `<tbody><tr class="empty"><td>Нет магазинов</td></tr></tbody>`; return; }
+  $("#taxTable").innerHTML = `<thead><tr><th>Магазин</th><th>Налог</th><th class="r">Ставка, %</th><th class="r">Мин. налог, % выручки</th><th class="r">НДС, %</th><th></th></tr></thead><tbody>` +
+    S.shops.map((s) => {
+      const t = s.tax || {};
+      return `<tr data-code="${esc(s.code)}"><td><b>${esc(s.name)}</b></td>
+        <td><select class="tm">${Object.entries(TAX_MODES).map(([k, v]) => `<option value="${k}"${t.mode === k ? " selected" : ""}>${v}</option>`).join("")}</select></td>
+        <td><input class="tr" inputmode="decimal" value="${esc(t.rate ?? 6)}"></td>
+        <td><input class="tn" inputmode="decimal" value="${esc(t.min_rate ?? 1)}" ${t.mode === "profit" ? "" : "disabled"}></td>
+        <td><input class="tv" inputmode="decimal" value="${esc(t.vat ?? 0)}" placeholder="0"></td>
+        <td><button class="btn primary sm ts">Сохранить</button></td></tr>`;
+    }).join("") + `</tbody>`;
+}
+$("#taxTable").addEventListener("change", (e) => {
+  if (e.target.classList.contains("tm")) e.target.closest("tr").querySelector(".tn").disabled = e.target.value !== "profit";
+});
+$("#taxTable").addEventListener("click", async (e) => {
+  if (!e.target.classList.contains("ts")) return;
+  const tr = e.target.closest("tr");
+  const num = (c) => tr.querySelector(c).value.replace(",", ".").trim();
+  try {
+    await api("/api/shop/tax", { code: tr.dataset.code, tax: { mode: tr.querySelector(".tm").value, rate: num(".tr"), min_rate: num(".tn"), vat: num(".tv") } });
+    e.target.blur();
+    toast("Налог сохранён — прибыль пересчитывается");
+    refresh();
+  } catch (err) { toast(err.message, true); }
+});

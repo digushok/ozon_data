@@ -98,6 +98,55 @@ class MockOzon:
         return _Resp(200, json.dumps(res, ensure_ascii=False).encode())
 
     # ---- Seller API ----
+    ACCRUAL_TYPES = [(1, "Комиссия за продажу"), (2, "Логистика"), (3, "Последняя миля"),
+                     (10, "Хранение товара на складе"), (20, "Оплата рекламы: продвижение в поиске"),
+                     (30, "Подписка Premium Pro")]
+
+    def _v1_finance_accrual_types(self, b, q, r):
+        return {"accrual_types": [{"id": i, "name": n, "description": n} for i, n in self.ACCRUAL_TYPES]}
+
+    def accruals_of(self, day):
+        """Начисления за день: продажи (иногда возврат), хранение по товару, реклама и подписка по магазину."""
+        rub = lambda v: {"amount": "%.2f" % v, "currency": "RUB"}  # noqa: E731
+        out, n = [], 0
+        for _, sku, _, _ in PRODUCTS[:3]:
+            rnd = random.Random("acc%s%s" % (sku, day))
+            for k in range(rnd.randint(0, 2)):
+                sign = -1 if rnd.random() < .1 else 1             # возврат — всё с обратным знаком
+                price = round(rnd.uniform(700, 900), 2)
+                com, last, logi, bonus = -price * .19, -35.0, -60.0, -price * .02
+                total = price + com + last + logi + bonus
+                n += 1
+                out.append({"accrual_id": int(day.replace("-", "")) * 100 + n, "accrued_category": "POSTING",
+                            "date": day, "unit_number": "%s-%s-%d" % (sku, day, k),
+                            "posting": {"delivery_schema": "FBO", "products": [{
+                                "sku": sku, "quantity": 1,
+                                "commission": {"seller_price": rub(sign * price), "sale_price": rub(sign * price * .85),
+                                               "commission": rub(sign * com), "sale_commission": rub(sign * com),
+                                               "bonus": rub(sign * bonus), "coinvestment": rub(0), "commission_ratio": "0.19"},
+                                "delivery": {"total_accrued": rub(sign * (last + logi)), "services": [
+                                    {"type_id": 2, "accrued": rub(sign * logi)}, {"type_id": 3, "accrued": rub(sign * last)}]}}]},
+                            "total_amount": rub(sign * total)})
+            n += 1
+            out.append({"accrual_id": int(day.replace("-", "")) * 100 + n, "accrued_category": "ITEM", "date": day,
+                        "item_fees": {"fees": [{"sku": sku, "quantity": 5, "fees": [{"type_id": 10, "accrued": rub(-4.5)}]}]},
+                        "total_amount": rub(-4.5)})
+        for tid, amt in ((20, -150.0), (30, -33.0)):
+            n += 1
+            out.append({"accrual_id": int(day.replace("-", "")) * 100 + n, "accrued_category": "NON_ITEM", "date": day,
+                        "unit_number": "ads-1", "non_item_fee": {"type_id": tid, "accrued": rub(amt)},
+                        "total_amount": rub(amt)})
+        return out
+
+    def _v1_finance_accrual_by_day(self, b, q, r):
+        day = b["date"]
+        if day < "2022-01-01":
+            return _err(r, 400, "date is too early")
+        acc = self.accruals_of(day)
+        start = int(b.get("last_id") or 0)
+        page = acc[start:start + 5]
+        return {"accruals": page, "last_id": str(start + 5) if start + 5 < len(acc) else ""}
+
     def _v1_roles(self, b, q, r):
         return {"expires_at": "2027-03-01T00:00:00Z", "roles": [{"name": "Admin read only", "methods": []}]}
 

@@ -1,0 +1,251 @@
+"""Финансы: разбивка начислений Озона по статьям, себестоимость, НДС и налог, чистая прибыль.
+
+Деньги считаются от итога каждого начисления (hist_accrual, line=total) — это то, что Озон зачислил или списал.
+Разбивка на статьи (продажи, комиссия, логистика, баллы, хранение, реклама, прочее) — по строкам начисления;
+что не разложилось по строкам, попадает в «прочее», так что статьи всегда складываются в итог.
+
+Дата — дата начисления (продажа засчитывается, когда Озон её начислил, обычно после доставки), а не дата заказа.
+
+Налог — по настройке магазина (shops.json, «Настройки → Налоги»):
+  mode: none — не считать; income — % от выручки (УСН «доходы»); profit — % от прибыли (УСН «доходы минус
+  расходы», с минимальным налогом min_rate % от выручки); vat — ставка НДС, % (выделяется из выручки).
+"""
+import logging
+from collections import defaultdict
+
+from . import config, db, shops
+
+log = logging.getLogger("ozondata.finance")
+
+BUCKET_TITLES = [
+    ("revenue", "Продажи минус возвраты (цена продавца)"),
+    ("commission", "Комиссия Озона"),
+    ("logistics", "Логистика и доставка"),
+    ("bonus", "Баллы, соинвестирование, партнёрские программы"),
+    ("storage", "Хранение и размещение"),
+    ("ads", "Реклама и продвижение (списано Озоном)"),
+    ("services", "Прочие услуги Озона"),
+]
+TAX_DEFAULT = {"mode": "none", "rate": 6.0, "min_rate": 1.0, "vat": 0.0}
+TAX_MODES = {"none": "не считать", "income": "% от выручки (УСН «доходы»)",
+             "profit": "% от прибыли (УСН «доходы минус расходы»)"}
+
+
+def tax_of(shop_code):
+    s = shops.get(shop_code) or {}
+    t = dict(TAX_DEFAULT)
+    t.update(s.get("tax") or {})
+    return t
+
+
+def types():
+    return {r["type_id"]: r for r in db.rows("SELECT * FROM dim_accrual_type")}
+
+
+def _bucket(tp, type_id, fallback):
+    from .collectors.finance import bucket_of
+    t = tp.get(type_id)
+    if t:
+        return t.get("bucket") or bucket_of(t.get("name"))
+    return fallback
+
+
+def decompose(lines, tp):
+    """Строки одного начисления → [(sku|None, статья, сумма)], штуки по SKU (со знаком: возврат — минус)."""
+    total = next((l["amount"] for l in lines if l["kind"] == "total"), 0.0) or 0.0
+    parts, qty = [], {}
+    prod = defaultdict(dict)
+    svc = defaultdict(float)
+    for l in lines:
+        k = l["kind"]
+        if k in ("seller_price", "sale_price", "sale_amount", "sale_commission", "commission", "bonus",
+                 "coinvestment", "delivery_total"):
+            prod[l["sku"]][k] = (prod[l["sku"]].get(k) or 0) + (l["amount"] or 0)
+            prod[l["sku"]].setdefault("_q", l["quantity"] or 0)
+        elif k == "delivery_service":
+            svc[l["sku"]] += l["amount"] or 0
+            prod[l["sku"]].setdefault("_q", l["quantity"] or 0)
+        elif k == "item_fee":
+            parts.append((l["sku"], _bucket(tp, l["type_id"], "services"), l["amount"] or 0))
+        elif k in ("non_item_fee", "container_fee"):
+            parts.append((None, _bucket(tp, l["type_id"], "logistics" if k == "container_fee" else "services"),
+                          l["amount"] or 0))
+    weights = {}
+    for sku, p in prod.items():
+        rev = p.get("seller_price")
+        if rev is None:
+            rev = p.get("sale_amount") or 0
+        com = p["commission"] if "commission" in p else (p.get("sale_commission") or 0)
+        log_ = p["delivery_total"] if "delivery_total" in p else svc.get(sku, 0)
+        parts += [(sku, "revenue", rev), (sku, "commission", com), (sku, "logistics", log_),
+                  (sku, "bonus", (p.get("bonus") or 0) + (p.get("coinvestment") or 0))]
+        sign = 1 if (rev or total) >= 0 else -1
+        qty[sku] = (p.get("_q") or 0) * sign
+        weights[sku] = abs(rev)
+    rest = round(total - sum(a for _, _, a in parts), 2)
+    if abs(rest) >= 0.01:
+        skus = [s for s in weights] or sorted({s for s, _, _ in parts if s is not None}, key=str)
+        if skus:
+            w = sum(weights.get(s, 0) for s in skus)
+            for s in skus:
+                share = weights.get(s, 0) / w if w else 1 / len(skus)
+                parts.append((s, "services", rest * share))
+        else:
+            parts.append((None, "services", rest))
+    return parts, qty
+
+
+def _accruals(shop, date_from, date_to):
+    by = defaultdict(list)
+    for l in db.rows("""SELECT accrual_id, date_msk, sku, quantity, kind, type_id, amount FROM hist_accrual
+                        WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to)):
+        by[l["accrual_id"]].append(l)
+    return by
+
+
+def sku_days(shop, date_from, date_to):
+    """(sku, дата) → суммы по статьям для витрины (без начислений без товара)."""
+    tp = types()
+    out = defaultdict(lambda: defaultdict(float))
+    for lines in _accruals(shop, date_from, date_to).values():
+        d = lines[0]["date_msk"]
+        parts, qty = decompose(lines, tp)
+        for sku, b, a in parts:
+            if sku is not None:
+                out[(sku, d)][b] += a
+        for sku, q in qty.items():
+            if sku is not None:
+                out[(sku, d)]["qty"] += q
+    return out
+
+
+def costs(shop):
+    return {r["sku"]: r["cost"] for r in db.rows("SELECT sku, cost FROM dim_cost WHERE shop=? AND cost IS NOT NULL",
+                                                  (shop,))}
+
+
+def mart_values(shop, date_from, date_to, ads_by_key):
+    """Колонки финансов для mart_daily_sku. ads_by_key: (sku, дата) → расход на рекламу (рекламный кабинет)."""
+    days = sku_days(shop, date_from, date_to)
+    if not days:
+        return {}
+    cost = costs(shop)
+    t = tax_of(shop)
+    vat_k = t["vat"] / (100 + t["vat"]) if t["vat"] else 0
+    out = {}
+    for (sku, d), b in days.items():
+        rev = b["revenue"]
+        payout = sum(v for k, v in b.items() if k not in ("qty", "ads"))   # реклама — из рекламного кабинета
+        q = b["qty"]
+        c = cost.get(sku)
+        cogs = q * c if c is not None else 0.0
+        ads = ads_by_key.get((sku, d)) or 0.0
+        vat = rev * vat_k
+        if t["mode"] == "income":
+            tax = (rev - vat) * t["rate"] / 100
+        elif t["mode"] == "profit":
+            tax = (payout - cogs - ads - vat) * t["rate"] / 100
+        else:
+            tax = 0.0
+        out[(sku, d)] = {
+            "fin_revenue": round(rev, 2), "fin_qty": round(q, 2), "fin_commission": round(b["commission"], 2),
+            "fin_logistics": round(b["logistics"], 2),
+            "fin_services": round(b["bonus"] + b["storage"] + b["services"], 2), "fin_payout": round(payout, 2),
+            "cogs": round(cogs, 2), "cogs_missing_qty": round(q, 2) if c is None and q else 0,
+            "vat": round(vat, 2), "tax": round(tax, 2), "profit": round(payout - cogs - ads - vat - tax, 2)}
+        out[(sku, d)]["profit_margin"] = round(out[(sku, d)]["profit"] / rev * 100, 2) if rev else None
+    return out
+
+
+def summary(shop, date_from, date_to):
+    """Отчёт о прибыли магазина за период (по датам начислений)."""
+    tp = types()
+    b = defaultdict(float)
+    total = 0.0
+    no_sku = 0.0
+    for lines in _accruals(shop, date_from, date_to).values():
+        parts, _ = decompose(lines, tp)
+        total += next((l["amount"] for l in lines if l["kind"] == "total"), 0.0) or 0.0
+        for sku, k, a in parts:
+            b[k] += a
+            if sku is None:
+                no_sku += a
+    m = db.rows("""SELECT SUM(cogs) cogs, SUM(cogs_missing_qty) miss, SUM(ads_expense) ads, SUM(fin_qty) q
+                   FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to))[0]
+    ads_in_acc = abs(b["ads"]) >= 0.01
+    perf_ads = 0.0 if ads_in_acc else (m["ads"] or 0.0)
+    cogs = m["cogs"] or 0.0
+    t = tax_of(shop)
+    rev = b["revenue"]
+    vat = rev * t["vat"] / (100 + t["vat"]) if t["vat"] else 0.0
+    pbt = total - perf_ads - cogs - vat
+    if t["mode"] == "income":
+        tax = (rev - vat) * t["rate"] / 100
+    elif t["mode"] == "profit":
+        tax = max(max(pbt, 0) * t["rate"] / 100, (rev - vat) * t["min_rate"] / 100)
+    else:
+        tax = 0.0
+    net = pbt - tax
+    rows = [{"key": k, "title": title, "amount": round(b[k], 2)} for k, title in BUCKET_TITLES]
+    return {"shop": shop, "from": date_from, "to": date_to, "lines": rows, "payout": round(total, 2),
+            "no_sku": round(no_sku, 2), "ads_in_accruals": ads_in_acc, "perf_ads": round(perf_ads, 2),
+            "qty": round(m["q"] or 0, 2), "cogs": round(cogs, 2), "cogs_missing_qty": round(m["miss"] or 0, 2),
+            "vat": round(vat, 2), "tax": round(tax, 2), "profit_before_tax": round(pbt, 2), "net": round(net, 2),
+            "margin": round(net / rev * 100, 2) if rev else None, "tax_settings": t,
+            "loaded_from": (db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=?", (shop,))[0]["d"]),
+            "loaded_to": (db.rows("SELECT MAX(date_msk) d FROM fin_days WHERE shop=?", (shop,))[0]["d"])}
+
+
+def by_items(shop, date_from, date_to, level="group"):
+    col = "COALESCE(group_key, 'без группы')" if level == "group" else "sku"
+    rows = db.rows("""SELECT %s AS item, MAX(offer_id) offer_id, MAX(name) name, COUNT(DISTINCT sku) skus,
+                             SUM(fin_qty) qty, SUM(fin_revenue) revenue, SUM(fin_commission) commission,
+                             SUM(fin_logistics) logistics, SUM(fin_services) services, SUM(fin_payout) payout,
+                             SUM(ads_expense) ads, SUM(cogs) cogs, SUM(cogs_missing_qty) miss, SUM(vat) vat,
+                             SUM(tax) tax, SUM(profit) profit
+                      FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ? AND fin_payout IS NOT NULL
+                      GROUP BY 1 ORDER BY SUM(profit) DESC""" % col, (shop, date_from, date_to))
+    for r in rows:
+        for k in list(r):
+            if isinstance(r[k], float):
+                r[k] = round(r[k], 2)
+        r["margin"] = round(r["profit"] / r["revenue"] * 100, 1) if r["revenue"] else None
+    return rows
+
+
+def cost_list(shop):
+    return db.rows("""SELECT s.sku, s.offer_id, p.name, g.group_key, c.cost,
+                             (SELECT SUM(fin_qty) FROM mart_daily_sku m WHERE m.shop=s.shop AND m.sku=s.sku) sold
+                      FROM dim_sku s LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
+                      LEFT JOIN sku_groups g ON g.shop=s.shop AND g.sku=s.sku
+                      LEFT JOIN dim_cost c ON c.shop=s.shop AND c.sku=s.sku
+                      WHERE s.shop=? ORDER BY g.group_key, s.offer_id""", (shop,))
+
+
+def set_costs(shop, items):
+    """items: [{sku, cost}] (cost пусто — удалить). → сколько записано; пересчитывает прибыль в витрине."""
+    offers = {r["sku"]: r["offer_id"] for r in db.rows("SELECT sku, offer_id FROM dim_sku WHERE shop=?", (shop,))}
+    up, rm = [], []
+    for it in items:
+        sku = int(it["sku"])
+        v = it.get("cost")
+        if v in (None, ""):
+            rm.append(sku)
+            continue
+        v = float(str(v).replace(",", ".").replace(" ", ""))
+        if v < 0:
+            raise ValueError("Себестоимость не может быть меньше нуля")
+        up.append({"shop": shop, "sku": sku, "offer_id": offers.get(sku), "cost": round(v, 2)})
+    db.upsert("dim_cost", up)
+    c = db.connect()
+    for sku in rm:
+        c.execute("DELETE FROM dim_cost WHERE shop=? AND sku=?", (shop, sku))
+    return len(up) + len(rm)
+
+
+def rebuild_mart(shop):
+    """Себестоимость или налог поменялись — пересчитать витрину за все дни с начислениями."""
+    from . import mart
+    r = db.rows("SELECT MIN(date_msk) d FROM hist_accrual WHERE shop=?", (shop,))
+    if r and r[0]["d"]:
+        mart.rebuild(shop, r[0]["d"])

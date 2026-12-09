@@ -13,6 +13,16 @@ from . import config, db
 # (или × множитель: для средней цены — × 1); level — уровень (остаток): за день — сумма по товарам,
 # за период — в среднем за день.
 METRICS = [
+    ("profit", "Чистая прибыль, ₽ (на дату начисления Озона)", "rub", "sum"),
+    ("profit_margin", "Рентабельность: прибыль / продажи, %", "pct", ("ratio", "profit", "fin_revenue")),
+    ("fin_revenue", "Продажи минус возвраты по начислениям, ₽", "rub", "sum"),
+    ("fin_qty", "Продано минус возвращено по начислениям, шт", "int", "sum"),
+    ("fin_payout", "Начислено Озоном по товару (без рекламы), ₽", "rub", "sum"),
+    ("fin_commission", "Комиссия Озона по начислениям, ₽", "rub", "sum"),
+    ("fin_logistics", "Логистика по начислениям, ₽", "rub", "sum"),
+    ("fin_services", "Прочие услуги Озона по товару, ₽", "rub", "sum"),
+    ("cogs", "Себестоимость проданного, ₽", "rub", "sum"),
+    ("tax", "Налог, ₽", "rub", "sum"),
     ("drr_total", "ДРР общий: реклама / все заказы, %", "pct", ("ratio", "ads_expense", "revenue")),
     ("drr_net", "ДРР после отмен и возвратов (на дату заказа), %", "pct", ("ratio", "ads_expense", "orders_net_sum")),
     ("drr_ads", "ДРР по рекламным заказам, %", "pct", ("ratio", "ads_expense", "ads_sales")),
@@ -283,6 +293,13 @@ def rebuild(shop, date_from=None, date_to=None):
         vals["drr_ads"] = round(vals["ads_expense"] / vals["ads_sales"] * 100, 2) if vals["ads_sales"] else None
         vals["ads_share"] = round(vals["ads_sales"] / rev * 100, 2) if rev else None
         r.update(vals)
+
+    # ---- финансы: начисления Озона, себестоимость, налог, чистая прибыль (на дату начисления) ----
+    from . import finance
+    fin = finance.mart_values(shop, date_from, date_to,
+                              {k: (rows[k].get("ads_expense") if k in rows else None) for k in set(rows) | set(ads)})
+    for k, v in fin.items():
+        rows[k].update(v)
 
     missed = {r["d"] for r in db.rows("""SELECT DISTINCT substr(slot,1,10) AS d FROM snapshot_slots
                                          WHERE shop=? AND status='missed' AND slot BETWEEN ? AND ?""",

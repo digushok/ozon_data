@@ -1,0 +1,160 @@
+"""Финансы: все начисления Озона по дням (/v1/finance/accrual/by-day) — продажи, возвраты, комиссия,
+логистика, хранение, реклама, баллы и прочие услуги. Отсюда — выручка и чистая прибыль.
+
+Запрос — один день (Озон отдаёт с 01.01.2022). Каждый раз перекачиваются последние дни (свежие начисления
+дописываются), первый раз — год назад; прерванная догрузка продолжается с того дня, где остановилась
+(какие дни загружены — в fin_days). Справочник типов начислений — /v1/finance/accrual/types.
+"""
+import logging
+import re
+from datetime import date, timedelta
+
+from .. import config, db
+from ..http import ApiError
+from . import register
+
+log = logging.getLogger("ozondata.finance")
+
+FIRST_DAYS = 365          # первая загрузка — год
+REFETCH_DAYS = 14         # свежие начисления ещё меняются
+MAX_DAYS_PER_RUN = 400
+
+BUCKETS = [  # статья отчёта о прибыли по названию типа начисления (первое совпадение)
+    ("ads", r"реклам|продвиж|трафарет|вывод в топ|оплата за клик|оплата за заказ|бренд-?полк"),
+    ("storage", r"хранен|размещен"),
+    ("bonus", r"балл|бонус|соинвест|партн[её]рск"),
+    ("commission", r"комисси|вознагражден"),
+    ("logistics", r"логист|доставк|магистрал|последн|обратн|возврат|сборк|обработк|кросс|достав|отгрузк|приемк|приёмк|перевоз"),
+]
+
+
+def bucket_of(name):
+    n = (name or "").lower()
+    for b, rx in BUCKETS:
+        if re.search(rx, n):
+            return b
+    return "services" if n else "other"
+
+
+def _amt(x):
+    if not isinstance(x, dict):
+        return None
+    try:
+        return float(str(x.get("amount")).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_day(shop, day, accruals):
+    """Ответ by-day → строки hist_accrual (одинаковые строки внутри начисления складываются)."""
+    out = {}
+
+    def put(acc, line, kind, amount, sku=None, qty=None, type_id=None):
+        if amount is None:
+            return
+        k = (acc["accrual_id"], line)
+        if k in out:
+            out[k]["amount"] = round(out[k]["amount"] + amount, 2)
+            return
+        out[k] = {"shop": shop, "date_msk": (acc.get("date") or day)[:10], "accrual_id": acc["accrual_id"],
+                  "unit_number": acc.get("unit_number"), "category": acc.get("accrued_category"),
+                  "delivery_schema": (acc.get("posting") or {}).get("delivery_schema"), "sku": sku,
+                  "quantity": qty, "line": line, "kind": kind, "type_id": type_id, "amount": round(amount, 2)}
+
+    for a in accruals or []:
+        if a.get("accrual_id") is None:
+            continue
+        put(a, "total", "total", _amt(a.get("total_amount")) or 0.0)
+        for p in (a.get("posting") or {}).get("products") or []:
+            sku, q = p.get("sku"), p.get("quantity")
+            c = p.get("commission") or {}
+            for f in ("seller_price", "sale_price", "sale_amount", "sale_commission", "commission", "bonus",
+                      "coinvestment"):
+                put(a, "p:%s:%s" % (sku, f), f, _amt(c.get(f)), sku, q)
+            dl = p.get("delivery") or {}
+            put(a, "p:%s:delivery_total" % sku, "delivery_total", _amt(dl.get("total_accrued")), sku, q)
+            for sv in dl.get("services") or []:
+                put(a, "p:%s:svc:%s" % (sku, sv.get("type_id")), "delivery_service", _amt(sv.get("accrued")), sku, q,
+                    sv.get("type_id"))
+        for it in (a.get("item_fees") or {}).get("fees") or []:
+            sku, q = it.get("sku"), it.get("quantity")
+            for f in it.get("fees") or []:
+                put(a, "i:%s:%s" % (sku, f.get("type_id")), "item_fee", _amt(f.get("accrued")), sku, q, f.get("type_id"))
+        nf = a.get("non_item_fee") or {}
+        if nf:
+            put(a, "n:%s" % nf.get("type_id"), "non_item_fee", _amt(nf.get("accrued")), type_id=nf.get("type_id"))
+        for f in (a.get("container_fees") or {}).get("fees") or []:
+            put(a, "c:%s" % f.get("type_id"), "container_fee", _amt(f.get("accrued")), type_id=f.get("type_id"))
+    return list(out.values())
+
+
+def load_types(ctx):
+    r = ctx.seller.post("/v1/finance/accrual/types", {})
+    rows = [{"type_id": t.get("id"), "name": t.get("name"), "description": t.get("description"),
+             "bucket": bucket_of(t.get("name"))} for t in r.get("accrual_types") or [] if t.get("id") is not None]
+    return db.upsert("dim_accrual_type", rows)
+
+
+def _fetch_day(ctx, day):
+    rows, last, n = [], "", 0
+    for _ in range(1000):
+        body = {"date": day}
+        if last:
+            body["last_id"] = last
+        r = ctx.seller.post("/v1/finance/accrual/by-day", body)
+        acc = r.get("accruals") or []
+        n += len(acc)
+        rows.extend(parse_day(ctx.code, day, acc))
+        last = r.get("last_id") or ""
+        if not last or not acc:
+            break
+    return rows, n
+
+
+def days_to_load(shop, today, settings, date_from=None):
+    """Дни для загрузки, от свежих к старым: последние REFETCH_DAYS — всегда, остальное за год — если не загружено."""
+    first = date_from and date.fromisoformat(date_from[:10])
+    start = first or (today - timedelta(days=FIRST_DAYS))
+    start = max(start, date(2022, 1, 1))
+    have = {r["date_msk"] for r in db.rows("SELECT date_msk FROM fin_days WHERE shop=?", (shop,))}
+    refetch = max(REFETCH_DAYS, int(settings.get("history_days") or 0))
+    out, d = [], today - timedelta(days=1)
+    while d >= start:
+        s = d.isoformat()
+        if first or (today - d).days <= refetch or s not in have:
+            out.append(s)
+        d -= timedelta(days=1)
+    return out[:MAX_DAYS_PER_RUN]
+
+
+@register(name="finance", title="Финансы: начисления Озона по дням", group="finance", kind="history",
+          schedule="daily", order=70, tables=["hist_accrual", "dim_accrual_type", "fin_days"])
+def run(ctx):
+    try:
+        load_types(ctx)
+    except ApiError as e:
+        log.warning("%s: справочник начислений: %s", ctx.code, e)
+    today = config.now_msk().date()
+    days = days_to_load(ctx.code, today, ctx.settings, ctx.extra.get("date_from"))
+    n, earliest, errors = 0, None, []
+    for day in days:
+        try:
+            rows, cnt = _fetch_day(ctx, day)
+        except ApiError as e:
+            if e.no_access:
+                raise
+            errors.append("%s: %s" % (day, e))
+            log.warning("%s: начисления за %s: %s", ctx.code, day, e)
+            if len(errors) >= 5 and not n:
+                break
+            continue
+        c = db.connect()
+        c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))   # начисление могли пересчитать
+        n += db.upsert("hist_accrual", rows)
+        db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": cnt}])
+        earliest = day
+    if earliest:
+        ctx.extra["mart_from"] = min(earliest, ctx.extra.get("mart_from") or earliest)
+    if errors and not n:
+        raise ApiError(0, "; ".join(errors)[:900], "/v1/finance/accrual/by-day")
+    return n

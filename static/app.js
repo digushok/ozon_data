@@ -44,7 +44,7 @@ const CAPS = [
   ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"],
 ];
 const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг" };
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
@@ -70,7 +70,7 @@ function showTab(name) {
 // перезагружается сама при следующем опросе (раньше оставалась пустой, пока не переключишь вкладку).
 const LOADERS = { analytics: () => loadAnalytics(), data: () => loadData(), groups: () => loadGroups(),
                   journal: () => loadJournal(), settings: () => loadProbe(),
-                  events: () => loadEvents(), discount: () => loadDiscount() };
+                  events: () => loadEvents(), discount: () => loadDiscount(), finance: () => loadFinance() };
 const TAB = { name: null, failed: false, busy: false };
 async function loadTab(name) {
   TAB.name = name; TAB.failed = false;
@@ -519,6 +519,7 @@ function renderSettings() {
   $("#stDaily").value = st.daily_at;
   $("#stHist").value = st.history_days;
   $("#stPaused").checked = !!st.paused;
+  renderTaxes();
   $("#stEvH").value = (st.event_windows_hours || [12, 24]).join(", ");
   $("#stEvP").value = st.event_price_pct;
   $("#stEvB").value = st.event_buyer_pct;

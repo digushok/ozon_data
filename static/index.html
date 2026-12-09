@@ -19,6 +19,7 @@
     <nav class="tabs">
       <button data-tab="overview" class="on">Обзор</button>
       <button data-tab="analytics">Аналитика</button>
+      <button data-tab="finance">Финансы</button>
       <button data-tab="data">Данные</button>
       <button data-tab="groups">Группы SKU</button>
       <button data-tab="events">События</button>
@@ -32,6 +33,7 @@
   <nav class="mnav hidden" id="mnav">
     <button data-tab="overview">Обзор</button>
     <button data-tab="analytics">Аналитика</button>
+    <button data-tab="finance">Финансы</button>
     <button data-tab="data">Данные</button>
     <button data-tab="groups">Группы SKU</button>
     <button data-tab="events">События</button>
@@ -175,6 +177,34 @@
     </div>
   </section>
 
+  <!-- ======================= ФИНАНСЫ ======================= -->
+  <section id="tab-finance" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Прибыль</h2><p class="sub">По начислениям Озона (раздел «Финансы → Начисления» в ЛК) на дату начисления — продажа засчитывается, когда Озон её начислил, обычно после доставки. Себестоимость — из таблицы ниже, налог — «Настройки → Налоги».</p></div>
+        <div class="actions"><select id="fnShop" class="pill-select hidden"></select></div></div>
+      <div class="opts" id="fnPeriod">
+        <button class="btn sm ghost" data-p="month">Этот месяц</button><button class="btn sm ghost" data-p="prev">Прошлый месяц</button>
+        <button class="btn sm ghost" data-p="30">30 дней</button><button class="btn sm ghost" data-p="90">90 дней</button><button class="btn sm ghost" data-p="year">Год</button>
+        <label class="inl small">с <input type="date" id="fnFrom"></label><label class="inl small">по <input type="date" id="fnTo"></label>
+        <span class="muted small" id="fnLoaded"></span>
+      </div>
+      <div class="kpis" id="fnKpi"></div>
+      <div class="pl" id="fnPL"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>По группам и товарам</h2><p class="sub">Прибыль товара = начислено Озоном по товару − себестоимость − реклама (из рекламного кабинета, на дату расхода) − НДС − налог. Расходы магазина без привязки к товару (подписки, реклама, списанная Озоном без товара) сюда не входят — они в итоге выше.</p></div>
+        <div class="actions"><select id="fnLevel" class="pill-select"><option value="group">По группам</option><option value="sku">По товарам</option></select></div></div>
+      <div class="scroll"><table class="grid" id="fnItems"></table></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Себестоимость</h2><p class="sub">Сколько стоит вам одна штука: закупка, доставка до склада Озона, упаковка, маркировка. Озон её не знает — без неё прибыль считается без себестоимости. Можно вставить списком «артикул;цена» из таблицы.</p></div>
+        <div class="actions"><span class="link small" id="fnPasteBtn">Вставить списком</span><button class="btn primary" id="fnCostSave">Сохранить</button></div></div>
+      <div class="paste hidden" id="fnPaste"><textarea id="fnPasteText" rows="6" placeholder="SD64-B1;310&#10;SD64-B2;305,50"></textarea><div class="row"><button class="btn soft sm" id="fnPasteApply">Подставить</button><span class="muted small" id="fnPasteNote"></span></div></div>
+      <input type="search" id="fnCostQ" placeholder="Найти товар или группу" autocomplete="off">
+      <div class="scroll"><table class="grid" id="fnCosts"></table></div>
+    </div>
+  </section>
+
   <!-- ======================= СОБЫТИЯ ======================= -->
   <section id="tab-events" class="tab hidden">
     <div class="card">
@@ -285,6 +315,10 @@
         <div class="row"><button class="btn primary" id="stSave">Сохранить</button></div>
       </div>
       <div class="card">
+        <div class="card-h"><div><h2>Налоги</h2><p class="sub">Для чистой прибыли во вкладке «Финансы» — у каждого магазина свой. УСН «доходы» — % от выручки; «доходы минус расходы» — % от прибыли за период, но не меньше минимального налога с выручки. НДС (если платите) выделяется из выручки по ставке.</p></div></div>
+        <div class="scroll"><table class="grid" id="taxTable"></table></div>
+      </div>
+      <div class="card">
         <div class="card-h"><div><h2>События и скидка Озона</h2><p class="sub">Пороги, по которым программа отмечает события, и правило старта партии. После сохранения журнал и скидка пересчитываются по уже собранному.</p></div></div>
         <div class="form2">
           <label class="fld">Окна «до/после», часов (через запятую)<input id="stEvH" placeholder="12, 24"></label>
@@ -306,5 +340,6 @@
 <script src="app.js"></script>
 <script src="analytics.js"></script>
 <script src="events.js"></script>
+<script src="finance.js"></script>
 </body>
 </html>

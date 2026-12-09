@@ -343,6 +343,44 @@ def api_derived_rebuild(b):
     return {"ok": True}
 
 
+def api_finance(b):
+    from . import finance
+    shop = b["shop"]
+    return {"summary": finance.summary(shop, b["from"], b["to"]),
+            "items": finance.by_items(shop, b["from"], b["to"], b.get("level") or "group"),
+            "tax_modes": finance.TAX_MODES}
+
+
+def api_finance_costs(b):
+    from . import finance
+    return {"items": finance.cost_list(b["shop"])}
+
+
+def _fin_rebuild(code):
+    from . import finance
+    threading.Thread(target=lambda: _safe(finance.rebuild_mart, code), daemon=True, name="fin-" + code).start()
+
+
+def _safe(fn, *a):
+    try:
+        fn(*a)
+    except Exception:
+        log.exception("Пересчёт не удался")
+
+
+def api_finance_costs_save(b):
+    from . import finance
+    n = finance.set_costs(b["shop"], b.get("items") or [])
+    _fin_rebuild(b["shop"])
+    return {"ok": True, "n": n}
+
+
+def api_shop_tax(b):
+    t = shops.set_tax(b["code"], b.get("tax") or {})
+    _fin_rebuild(b["code"])
+    return {"ok": True, "tax": t}
+
+
 def api_log(b):
     return {"lines": logs.tail(int(b.get("lines") or 400))}
 
@@ -360,6 +398,8 @@ ROUTES = {
     "/api/events": api_events, "/api/event/save": api_event_save, "/api/event/delete": api_event_delete,
     "/api/discount": api_discount, "/api/discount/launch": api_discount_launch,
     "/api/derived/rebuild": api_derived_rebuild,
+    "/api/finance": api_finance, "/api/finance/costs": api_finance_costs,
+    "/api/finance/costs/save": api_finance_costs_save, "/api/shop/tax": api_shop_tax,
 }
 
 
