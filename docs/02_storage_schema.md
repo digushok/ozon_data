@@ -75,7 +75,7 @@
 | visits, impressions, position, conv_tocart… | hist_analytics_daily (P+) |
 | cancellations, returns | hist_posting (cancelled) и hist_return по дате события |
 | ad_spend, ad_orders, ad_revenue, drr | hist_ad_daily_sku + hist_ad_cpo_order; drr = ad_spend / orders_revenue |
-| price_eod, old_price_eod, min_price_eod, price_index_color_eod, idx_ozon_value_eod | последний снимок дня из snap_price |
+| price_eod, old_price_eod, min_price_eod, color_index_eod, color_index_score_eod (SUPER 4 … RED 1), idx_ozon_value_eod | последний снимок дня из snap_price |
 | in_actions_count, action_ids, max_action_discount | snap_action_product за день |
 | stock_available_eod, stock_transit_eod | snap_stock_cluster (сумма по кластерам) |
 | content_rating, product_rating, product_reviews, product_reviews_new | snap_content_rating, hist_review (накопительно по дате публикации) |

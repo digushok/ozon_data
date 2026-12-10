@@ -592,6 +592,8 @@ TABLES = [
         ("buyer_share_avg", "REAL", "Та же доля, среднее по снимкам дня"),
         ("ozon_discount_pct_eod", "REAL", "Скидка за счёт Ozon, %, конец дня"),
         ("color_index_eod", "TEXT", "Индекс цены (цвет) на конец дня"),
+        ("color_index_score_eod", "INTEGER", "Индекс цены на конец дня числом: 4 — супервыгодная (SUPER), 3 — выгодная "
+            "(GREEN), 2 — умеренная (YELLOW), 1 — невыгодная (RED); без индекса — пусто"),
         ("idx_ozon_value_eod", "REAL", "Индекс цены относительно конкурентов на Ozon, конец дня"),
         ("idx_external_value_eod", "REAL", "Индекс относительно других площадок, конец дня"),
         ("auto_action_enabled_eod", "INTEGER", "Автоприменение акций включено, конец дня"),

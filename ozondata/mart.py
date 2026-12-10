@@ -8,6 +8,9 @@ from datetime import date, timedelta
 
 from . import competitors, config, db
 
+# Цвет индекса цены Озона числом — чтобы строить график (подписи — текстом, unit "color" в analytics.js)
+COLOR_SCORE = {"SUPER": 4, "GREEN": 3, "YELLOW": 2, "RED": 1}
+
 # Показатели для вкладки «Аналитика»: колонка витрины, подпись, единица, как считать итог.
 # agg: avg — среднее по дням, sum — сумма, ("ratio", числитель, знаменатель[, множитель]) — сумма / сумма × 100
 # (или × множитель: для средней цены — × 1); level — уровень (остаток): за день — сумма по товарам,
@@ -59,6 +62,7 @@ METRICS = [
     ("price_eod", "Цена продавца без акций", "rub", "avg"),
     ("old_price_eod", "Зачёркнутая цена", "rub", "avg"),
     ("min_price_eod", "Минимальная цена", "rub", "avg"),
+    ("color_index_score_eod", "Индекс цены Озона: невыгодная … супервыгодная", "color", "avg"),
     ("idx_ozon_value_eod", "Индекс цены к конкурентам на Ozon", "num", "avg"),
     ("idx_external_value_eod", "Индекс цены к другим площадкам", "num", "avg"),
     ("stock_available", "Остаток FBO в наличии, шт", "int", "level"),
@@ -137,7 +141,8 @@ def rebuild(shop, date_from=None, date_to=None):
             "price_eod": last["price"], "old_price_eod": last["old_price"], "min_price_eod": last["min_price"],
             "seller_price_eod": last["marketing_seller_price"],
             "seller_price_avg": round(sum(sp) / len(sp), 2) if sp else None,
-            "color_index_eod": last["color_index"], "idx_ozon_value_eod": last["idx_ozon_value"],
+            "color_index_eod": last["color_index"], "color_index_score_eod": COLOR_SCORE.get(last["color_index"]),
+            "idx_ozon_value_eod": last["idx_ozon_value"],
             "idx_external_value_eod": last["idx_external_value"],
             "auto_action_enabled_eod": last["auto_action_enabled"],
             "seller_actions_count_eod": last["seller_actions_count"],

@@ -11,7 +11,7 @@ const METRIC_CATS = [
   ["Реклама и ДРР", /^(drr|ads)/], ["Продажи и воронка", /^(revenue|ordered|hits|session|conv|position)/],
   ["Заказы и покупатели", /^(orders|order_|ozon_bank|premium_share|cancel)/],
   ["Акции, контент, рейтинг", /^(ozon_actions|action_|content|shop_)/],
-  ["Цены и скидка", /(price|buyer|discount|idx)/], ["Остатки и логистика", /^(stock|local)/],
+  ["Цены и скидка", /(price|buyer|discount|idx|color_index)/], ["Остатки и логистика", /^(stock|local)/],
 ];
 const metaOf = (id) => AN.meta.metrics.find((m) => m.id === id);
 const catOf = (id) => (METRIC_CATS.find(([, re]) => re.test(id)) || ["Другое"])[0];
@@ -27,7 +27,13 @@ const UNITS = {
   ratio: (v) => (v * 100).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " %",
   num: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 2 }),
   int: (v) => v.toLocaleString("ru-RU", { maximumFractionDigits: 0 }),
+  // индекс цены Озона: 1–4 → текст; среднее по товарам или дням — ближайший цвет и число в скобках
+  color: (v) => {
+    const t = COLOR_NAMES[Math.min(4, Math.max(1, Math.round(v)))];
+    return Number.isInteger(v) ? t : `${t} (${v.toLocaleString("ru-RU", { maximumFractionDigits: 1 })})`;
+  },
 };
+const COLOR_NAMES = { 1: "невыгодная", 2: "умеренная", 3: "выгодная", 4: "супервыгодная" };
 const fmtV = (v, unit) => (v == null ? "" : (UNITS[unit] || UNITS.num)(v));
 const isoDay = (d) => d.toISOString().slice(0, 10);
 const shortDay = (iso) => iso.slice(8, 10) + "." + iso.slice(5, 7);
@@ -272,7 +278,8 @@ function renderChart() {
   const n = AN.metrics.length;
   const W = Math.max(box.clientWidth, 300), narrow = W < 560;
   const H = n === 1 ? (narrow ? 260 : 340) : n === 2 ? (narrow ? 210 : 250) : (narrow ? 180 : 210);
-  const L = narrow ? 52 : 68, R = 14, T = 10, B = 26;
+  const wide = AN.metrics.some((k) => metaOf(k).unit === "color");   // подписи «супервыгодная» длиннее чисел
+  const L = narrow ? (wide ? 84 : 52) : (wide ? 100 : 68), R = 14, T = 10, B = 26;
   const x = (i) => L + (dates.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (dates.length - 1));
   const every = Math.ceil(dates.length / Math.max(2, Math.floor((W - L - R) / 56)));
   const dots = (W - L - R) / Math.max(1, dates.length - 1) >= 24;
@@ -292,7 +299,7 @@ function renderChart() {
     }
     let lo = Math.min(...vals), hi = Math.max(...vals);
     if (["int", "rub"].includes(m.unit) && lo > 0) lo = 0;     // штуки и рубли — от нуля, чтобы не преувеличивать колебания
-    const ticks = niceTicks(lo, hi, n > 2 ? 3 : 4, m.unit === "int" ? 1 : 0);
+    const ticks = m.unit === "color" ? [1, 2, 3, 4] : niceTicks(lo, hi, n > 2 ? 3 : 4, m.unit === "int" ? 1 : 0);
     lo = ticks[0]; hi = ticks[ticks.length - 1];
     const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1));
     let g = ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="gl"/><text x="${L - 8}" y="${y(t) + 4}" class="ax" text-anchor="end">${esc(fmtV(t, m.unit))}</text>`).join("");
