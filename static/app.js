@@ -327,32 +327,32 @@ function renderGroups() {
   if (!GR.data) return;
   const q = $("#grpQ").value.trim().toLowerCase();
   const items = grItems();
-  const hit = (g) => [g.name, g.offer_id, String(g.sku), g.group_key].some((v) => (v || "").toLowerCase().includes(q));
+  const hit = (g) => [g.name, g.offer_id, String(g.sku), g.group_key, g.group_name].some((v) => (v || "").toLowerCase().includes(q));
   // группы
   const by = new Map();
   for (const g of items) {
-    if (!by.has(g.group_key)) by.set(g.group_key, { key: g.group_key, n: 0, manual: 0, hits: 0, first: "" });
+    if (!by.has(g.group_key)) by.set(g.group_key, { key: g.group_key, name: g.group_name || g.group_key, n: 0, manual: 0, hits: 0, first: "" });
     const x = by.get(g.group_key); x.n++; if (g.source === "manual") x.manual++; if (q && hit(g)) x.hits++;
     if (g.created_date && (!x.first || g.created_date < x.first)) x.first = g.created_date;
   }
   // сверху — группы, заданные вручную (по названию), под ними автоматические — по дате создания карточек
   let groups = [...by.values()].sort((a, b) => (!!b.manual - !!a.manual) ||
     (a.manual ? a.key.localeCompare(b.key, "ru") : (a.first || "9").localeCompare(b.first || "9") || a.key.localeCompare(b.key, "ru")));
-  if (q) groups = groups.filter((x) => x.hits || x.key.toLowerCase().includes(q));
+  if (q) groups = groups.filter((x) => x.hits || x.key.toLowerCase().includes(q) || x.name.toLowerCase().includes(q));
   if (GR.cur && !by.has(GR.cur)) GR.cur = "";
   const gRow = (key, title, n, extra) => `<div class="gb-g${GR.cur === key ? " on" : ""}" data-g="${esc(key)}"><span class="t">${esc(title)}</span>${extra || ""}<span class="n">${n}</span></div>`;
   $("#grpList").innerHTML = gRow("", "Все товары", items.length) +
     (groups.length ? groups.map((x, i) => {
       const head = groups.some((y) => y.manual) && (i === 0 || !x.manual !== !groups[i - 1].manual)
         ? `<div class="gb-h">${x.manual ? "Заданы вручную" : "Автоматические"}</div>` : "";
-      return head + gRow(x.key, x.key, q && x.hits ? x.hits + " из " + x.n : x.n,
+      return head + gRow(x.key, x.name, q && x.hits ? x.hits + " из " + x.n : x.n,
         x.manual ? `<span class="m" title="${x.manual} тов. задано вручную">вручную</span>` : "");
     }).join("") : `<div class="muted small pad">Групп не найдено</div>`);
   // товары
   let list = items.filter((g) => !GR.cur || g.group_key === GR.cur);
   if (q) list = list.filter(hit);
   GR.visible = list.map((g) => g.sku);
-  $("#grpTitle").textContent = GR.cur ? "Группа " + GR.cur : q ? "Найдено" : "Все товары";
+  $("#grpTitle").textContent = GR.cur ? "Группа " + (by.get(GR.cur)?.name || GR.cur) : q ? "Найдено" : "Все товары";
   $("#grpSub").textContent = `${list.length} тов.` + (GR.cur && q ? " по запросу" : "");
   $("#grpRename").classList.toggle("hidden", !GR.cur);
   const sch = (GR.data.schemes || ["FBO"]).join(" + ");
@@ -360,7 +360,7 @@ function renderGroups() {
       <input type="checkbox" ${GR.sel.has(g.sku) ? "checked" : ""} tabindex="-1">
       <div class="pk"><b>${esc(g.offer_id || g.sku)}</b><span class="nm" title="${esc(g.name)}">${esc(g.name || "")}</span>
         <span class="meta">SKU ${g.sku}${g.created_date ? " · создана " + fmtDate(g.created_date) : ""}${g.sold === 0 ? " · не продавался по " + esc(sch) : ""}</span></div>
-      ${!GR.cur || q ? `<span class="gtag" title="Группа">${esc(g.group_key)}</span>` : ""}
+      ${!GR.cur || q ? `<span class="gtag" title="Группа${g.group_name && g.group_name !== g.group_key ? " (ключ " + esc(g.group_key) + ")" : ""}">${esc(g.group_name || g.group_key)}</span>` : ""}
       <span class="src ${g.source === "manual" ? "src-manual" : ""}">${g.source === "manual" ? "вручную" : "авто"}</span>
     </div>`).join("") : `<div class="muted small pad">${GR.data.groups.length ? "Ничего не найдено" : "Товаров пока нет — они появятся после первого сбора"}</div>`;
   renderGrpBar();
@@ -561,12 +561,16 @@ async function loadJournal() {
   $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
     (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(shopNames(r.shops))}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
   $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));
+  const cov = await api("/api/coverage", {});
+  const n = (v) => (v ? v.toLocaleString("ru-RU") : "");
+  $("#covTable").innerHTML = `<thead><tr><th>Магазин</th><th>Источник</th><th>С даты</th><th class="r">Дней</th><th class="r">Есть</th><th class="r">Успешно, пусто</th><th class="r">Пропуск</th><th class="r">Нет доступа</th><th>Последний день</th></tr></thead><tbody>` +
+    (cov.items.length ? cov.items.map((c) => `<tr><td>${esc(shopName(c.shop))}</td><td>${esc(c.collector)}</td><td>${esc(c.first_date)}</td><td class="r">${c.days}</td><td class="r">${n(c.days_data)}</td><td class="r">${n(c.days_empty)}</td><td class="r">${n(c.days_missing)}</td><td class="r">${n(c.days_no_access)}</td><td class="status">${(([k, t]) => `<span class="chip ${k}">${t}</span>`)({ data: ["ok", "есть"], empty: ["plain", "успешно, пусто"], missing: ["err", "пропуск"], no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"] }[c.last_status] || ["plain", esc(c.last_status)])}</td></tr>`).join("") : `<tr class="empty"><td colspan="9">Наблюдения записываются с версии 1.8.0 — появятся после первого сбора</td></tr>`) + "</tbody>";
   const l = await api("/api/log", { lines: 300 });
   $("#logBox").innerHTML = l.lines.map((x) => `<div class="${/ ERROR /.test(x) ? "error" : / WARNING /.test(x) ? "warn" : ""}">${esc(x)}</div>`).join("");
 }
 async function showRun(id) {
   const d = await api("/api/run", { run_id: id });
-  $("#runDetail").innerHTML = `<h3 style="margin:18px 0 8px">Запуск ${id}</h3><table class="grid"><thead><tr><th>Магазин</th><th>Сборщик</th><th>Статус</th><th class="r">Строк</th><th class="r">Запросов</th><th class="r">Секунд</th><th>Ошибка</th></tr></thead><tbody>${d.items.map((x) => `<tr><td>${esc(shopName(x.shop))}</td><td>${esc(x.collector)}</td><td class="status">${chip(x.status)}</td><td class="r">${x.rows ?? ""}</td><td class="r">${x.requests ?? ""}</td><td class="r">${x.seconds ?? ""}</td><td class="err-text">${esc(x.error || "")}</td></tr>`).join("")}</tbody></table><pre class="summary-pre">${esc(d.run?.summary || "")}</pre>`;
+  $("#runDetail").innerHTML = `<h3 style="margin:18px 0 8px">Запуск ${id}</h3><table class="grid"><thead><tr><th>Магазин</th><th>Сборщик</th><th>Статус</th><th class="r">Строк</th><th class="r">Запросов</th><th class="r">Секунд</th><th>Ошибка</th></tr></thead><tbody>${d.items.map((x) => `<tr><td>${esc(shopName(x.shop))}</td><td>${esc(x.collector)}</td><td class="status">${chip(x.outcome === "no_access" ? "no_access" : x.status)}</td><td class="r">${x.rows == null ? "—" : x.rows === 0 && x.status === "ok" ? "0 (пусто)" : x.rows}</td><td class="r">${x.requests ?? ""}</td><td class="r">${x.seconds ?? ""}</td><td class="err-text">${esc(x.error || "")}</td></tr>`).join("")}</tbody></table><pre class="summary-pre">${esc(d.run?.summary || "")}</pre>`;
 }
 
 // ---------------- настройки ----------------

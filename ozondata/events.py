@@ -176,7 +176,7 @@ class _Found:
             "SELECT sku, offer_id FROM dim_sku WHERE shop=?", (shop,))}
 
     def add(self, typ, key_extra, t, title, old=None, new=None, sku=None, scope="sku", cluster=None,
-            change=None, precision="snapshot", detail=None, key_time=None, group_key=None):
+            change=None, precision="snapshot", detail=None, key_time=None, group_key=None, value_source=None):
         key = "%s:%s:%s:%s" % (typ, sku if sku is not None else "", key_extra or "", key_time or iso(t))
         if group_key is None and sku is not None:
             group_key = self.o.groups.get(sku)
@@ -185,7 +185,7 @@ class _Found:
             "scope": scope, "sku": sku, "offer_id": self.offers.get(sku) if sku is not None else None,
             "group_key": group_key, "cluster": cluster,
             "type": typ, "title": title, "old_value": _txt(old), "new_value": _txt(new), "change_pct": rnd(change, 1), "source": "auto",
-            "precision": precision, "detail": detail}
+            "precision": precision, "detail": detail, "value_source": value_source}
 
 
 def _txt(v):
@@ -229,10 +229,16 @@ def detect_prices(f, cfg):
     shop, o = f.shop, f.o
     pct, bpct = float(cfg["event_price_pct"]), float(cfg["event_buyer_pct"])
     snaps = {}
-    for r in db.rows("""SELECT sku, snapshot_at, COALESCE(marketing_seller_price, price) v, auto_action_enabled a,
+    for r in db.rows("""SELECT sku, snapshot_at, marketing_seller_price m, price p, auto_action_enabled a,
                                color_index c FROM snap_price WHERE shop=? AND sku IS NOT NULL ORDER BY snapshot_at""",
                      (shop,)):
         snaps.setdefault(r["sku"], []).append(r)
+    # настройка в кабинете — одно поле на товар: цена с акциями продавца, а если её нет ни в одном снимке — цена
+    # без акций. Раньше пропуск marketing_seller_price в одном снимке подменялся price и давал ложное изменение.
+    field = {sku: ("m" if any(r["m"] is not None for r in lst) else "p") for sku, lst in snaps.items()}
+    for sku, lst in snaps.items():
+        for r in lst:
+            r["v"] = r[field[sku]]
     skus = {it[1] for it in o.items} | set(snaps)
     seller_days = set()
     for sku in skus:
@@ -246,10 +252,11 @@ def detect_prices(f, cfg):
             t = o.first_near(sku, t0 - 1, t0 + 86400, b, pct / 200) or t0
             f.add("seller_price", "orders", t, "Цена продавца %.0f → %.0f ₽ (по заказам)" % (a, b),
                   rnd(a), rnd(b), sku, change=_pct(a, b), precision="order" if t != t0 else "day",
-                  key_time=d)
+                  key_time=d, value_source="order_item_price")
             seller_days.add((sku, d))
         # цена продавца, автоприменение, индекс цены — по снимкам
         cur = prev = None
+        src = "cabinet_marketing_seller_price" if field.get(sku) == "m" else "cabinet_price"
         for r in sn:
             t1 = ts(r["snapshot_at"])
             if prev is not None:
@@ -259,7 +266,7 @@ def detect_prices(f, cfg):
                     t = o.first_near(sku, tp, t1, v, pct / 200)
                     f.add("seller_price", "snap", t or t1, "Цена продавца %.0f → %.0f ₽" % (cur, v),
                           rnd(cur), rnd(v), sku, change=_pct(cur, v), precision="order" if t else "snapshot",
-                          key_time=r["snapshot_at"])
+                          key_time=r["snapshot_at"], value_source=src)
                     seller_days.add((sku, msk(t or t1)[:10]))
                     cur = v
                 if r["a"] is not None and prev["a"] is not None and r["a"] != prev["a"]:
@@ -278,7 +285,8 @@ def detect_prices(f, cfg):
             t0 = msk_to_ts(d)
             t = o.first_near(sku, t0 - 1, t0 + 86400, b, bpct / 200, field=4) or t0
             f.add("buyer_price", "", t, "Цена для покупателя %.0f → %.0f ₽" % (a, b),
-                  rnd(a), rnd(b), sku, change=_pct(a, b), precision="order" if t != t0 else "day", key_time=d)
+                  rnd(a), rnd(b), sku, change=_pct(a, b), precision="order" if t != t0 else "day", key_time=d,
+                  value_source="order_customer_price")
 
 
 def _consecutive(rows, date_key="date_msk"):

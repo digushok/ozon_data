@@ -129,20 +129,26 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
             if not client.configured:
                 row.update(status="skipped", error="ключи не заданы")
             elif c.needs and caps and not caps.get(c.needs):
-                row.update(status="skipped", error="нет доступа (%s) — по итогам проверки доступа" % c.needs)
+                row.update(status="skipped", error="нет доступа (%s) — по итогам проверки доступа" % c.needs,
+                           no_access=True)
             else:
                 try:
                     row["rows"] = int(c.run(ctx) or 0)
                     row["status"] = "ok"
                 except ApiError as e:
-                    row.update(status="skipped" if e.no_access else "error", error=str(e)[:1000])
+                    row.update(status="skipped" if e.no_access else "error", error=str(e)[:1000],
+                               no_access=e.no_access)
                     log.warning("%s/%s: %s", shop["code"], c.name, e)
                 except Exception as e:  # сборщик упал — остальные продолжают
                     row.update(status="error", error=("%s: %s" % (type(e).__name__, e))[:1000])
                     log.error("%s/%s упал:\n%s", shop["code"], c.name, traceback.format_exc())
             row["requests"] = client.counter.n - before
             row["seconds"] = round(time.monotonic() - t0, 2)
+            row["outcome"] = outcome_of(row)
+            if row["status"] != "ok":
+                row["rows"] = None          # сборщик не отработал — это не «0 строк» (например, 0 отзывов)
             db.upsert("run_methods", [row])
+            observe(ctx, c, row)
             report[shop["code"]].append(row)
         with _cur_lock:
             CURRENT["active"].pop(shop["code"], None)
@@ -212,6 +218,34 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     return {"run_id": run_id, "status": status, "slot": slot, "items": report, "summary": summary}
 
 
+def outcome_of(row):
+    """Итог сборщика: data / empty / no_access / not_configured / error (см. run_methods.outcome)."""
+    if row["status"] == "ok":
+        return "data" if row.get("rows") else "empty"
+    if row["status"] == "skipped":
+        return "no_access" if row.get("no_access") else "not_configured"
+    return "error"
+
+
+OBS = {"data": "data", "empty": "empty", "no_access": "no_access", "not_configured": "not_configured",
+       "error": "missing"}
+
+
+def observe(ctx, c, row):
+    """Наблюдение источника в слоте (source_observation). Повтор слота обновляет строку; успешное наблюдение
+    ошибкой повтора не затирается — данные этого слота уже записаны."""
+    st = OBS[row["outcome"]]
+    have = db.rows("SELECT status FROM source_observation WHERE shop=? AND collector=? AND slot=?",
+                   (ctx.code, c.name, ctx.slot))
+    if have and have[0]["status"] in ("data", "empty") and st not in ("data", "empty"):
+        return
+    db.upsert("source_observation", [{
+        "shop": ctx.code, "collector": c.name, "slot": ctx.slot, "date_msk": ctx.slot[:10], "status": st,
+        "rows": row["rows"] if st in ("data", "empty") else None, "run_id": ctx.run_id,
+        "error": row.get("error") if st not in ("data", "empty") else None,
+        "observed_at": config.iso(config.now_utc())}])
+
+
 def derived(code):
     """Журнал событий и скидка Озона — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
     from . import discount, events
@@ -227,8 +261,11 @@ def summarize(report):
     for r in report:
         r = dict(r, shop=shops.label(r["shop"]))
         if r["status"] == "ok":
-            lines.append("✓ %s %s: %d строк, %d запросов, %.0f с" % (r["shop"], r["collector"], r["rows"],
-                                                                    r["requests"], r["seconds"]))
+            lines.append("✓ %s %s: %d строк%s, %d запросов, %.0f с" % (
+                r["shop"], r["collector"], r["rows"], " (успешно, пусто)" if not r["rows"] else "",
+                r["requests"], r["seconds"]))
+        elif r.get("outcome") == "no_access":
+            lines.append("– %s %s: нет доступа — %s" % (r["shop"], r["collector"], r["error"]))
         elif r["status"] == "skipped":
             lines.append("– %s %s: пропущено — %s" % (r["shop"], r["collector"], r["error"]))
         else:

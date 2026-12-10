@@ -109,12 +109,56 @@ def sync_mart(shop):
 
 
 def _cards(shop):
-    return db.rows("""SELECT s.sku, s.offer_id, p.name, p.created_at, p.type_id, c.type_name, c.category_name
+    """Карточки магазина + SKU, которые есть только в заказах (карточку Озон больше не отдаёт): у них группа
+    определяется по названию и артикулу из заказа — иначе проданный товар остаётся без группы вовсе."""
+    rows = db.rows("""SELECT s.sku, s.offer_id, p.name, p.created_at, p.type_id, c.type_name, c.category_name
                       FROM dim_sku s
                       LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
                       LEFT JOIN dim_category c ON c.description_category_id=p.description_category_id
                                               AND c.type_id=p.type_id
                       WHERE s.shop=? AND COALESCE(p.rfbs_only, 0)=0""", (shop,))
+    rows += db.rows("""SELECT i.sku, MAX(i.offer_id) offer_id, MAX(i.name) name, NULL created_at, NULL type_id,
+                              NULL type_name, NULL category_name
+                       FROM hist_posting_item i WHERE i.shop=? AND i.sku IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM dim_sku s WHERE s.shop=i.shop AND s.sku=i.sku)
+                       GROUP BY i.sku""", (shop,))
+    return rows
+
+
+_DATE_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def display_name(shop, key, types=None):
+    """Отображаемое имя группы. Ключ-дата («2026-10-26» — так автогруппы назывались в ранних версиях) → «Тип 26.10.2026»
+    по типу товаров группы (разные типы — «Партия 26.10.2026»); остальные ключи — как есть. Ключ не меняется."""
+    if not key or not _DATE_KEY.match(key):
+        return key
+    if types is None:
+        types = {_label(r) for r in db.rows(
+            """SELECT p.type_id, c.type_name, c.category_name FROM sku_groups g
+               JOIN dim_sku s ON s.shop=g.shop AND s.sku=g.sku
+               JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
+               LEFT JOIN dim_category c ON c.description_category_id=p.description_category_id AND c.type_id=p.type_id
+               WHERE g.shop=? AND g.group_key=? AND p.type_id IS NOT NULL""", (shop, key))}
+    label = types.pop() if len(types) == 1 else "Партия"
+    return "%s %s.%s.%s" % (label, key[8:10], key[5:7], key[:4])
+
+
+def refresh_names(shop):
+    """sku_groups.group_name — отображаемое имя каждой группы магазина."""
+    c = db.connect()
+    for (key,) in c.execute("SELECT DISTINCT group_key FROM sku_groups WHERE shop=?", (shop,)).fetchall():
+        c.execute("UPDATE sku_groups SET group_name=? WHERE shop=? AND group_key=? AND group_name IS NOT ?",
+                  (display_name(shop, key), shop, key, display_name(shop, key)))
+
+
+def unlinked(shop):
+    """Проданные товары без группы: [{sku, offer_id}] — должно быть пусто."""
+    return db.rows("""SELECT DISTINCT i.sku, i.offer_id FROM hist_posting_item i WHERE i.shop=? AND i.sku IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM sku_groups g WHERE g.shop=i.shop AND g.sku=i.sku)
+                      AND NOT EXISTS (SELECT 1 FROM dim_sku s JOIN dim_product p ON p.shop=s.shop
+                                      AND p.product_id=s.product_id WHERE s.shop=i.shop AND s.sku=i.sku
+                                      AND p.rfbs_only=1)""", (shop,))
 
 
 def refresh_auto(shop, recompute=False):
@@ -129,6 +173,7 @@ def refresh_auto(shop, recompute=False):
     # определится по неполным данным и потом уже не поменяется
     new = [r for r in cards if r["sku"] not in have and (r["created_at"] or r["name"])]
     if not new:
+        refresh_names(shop)
         sync_mart(shop)
         return 0
     info = {r["sku"]: r for r in cards}
@@ -138,6 +183,7 @@ def refresh_auto(shop, recompute=False):
     keys = assign(new, existing, m)
     n = db.upsert("sku_groups", [{"shop": shop, "sku": r["sku"], "offer_id": r["offer_id"],
                                   "group_key": keys[r["sku"]], "source": "auto"} for r in new if keys.get(r["sku"])])
+    refresh_names(shop)
     sync_mart(shop)
     return n
 
@@ -216,7 +262,11 @@ def listing(shop, schemes=None):
             sold = {r["sku"] for r in db.rows(
                 """SELECT DISTINCT sku FROM hist_posting_item WHERE shop=? AND scheme IN (%s)
                    AND COALESCE(status,'') NOT LIKE 'cancelled%%'""" % ph, args)}
+    names = {}
     for r in rows:
+        if r["group_key"] not in names:
+            names[r["group_key"]] = display_name(shop, r["group_key"])
+        r["group_name"] = names[r["group_key"]]
         r["created_date"] = created_date(r.pop("created_at"))
         r["sold"] = None if sold is None else (1 if r["sku"] in sold else 0)
     return rows

@@ -94,6 +94,24 @@ def load_categories(client, shop):
     return db.upsert("dim_category", flatten_tree(r.get("result") or []))
 
 
+def load_sold_archived(ctx):
+    """Архивные карточки, по которым были заказы. /v3/product/list с visibility ALL архив не отдаёт («все, кроме
+    архивных»), поэтому старые партии (например «1микро128») оставались без товара и без группы. /v3/product/info/list
+    по SKU отдаёт и архивные — запрашиваем только SKU из заказов, которых нет в справочнике."""
+    miss = [r["sku"] for r in db.rows("""SELECT DISTINCT i.sku FROM hist_posting_item i WHERE i.shop=? AND i.sku IS NOT NULL
+                                        AND NOT EXISTS (SELECT 1 FROM dim_sku s WHERE s.shop=i.shop AND s.sku=i.sku)""",
+                                     (ctx.code,))]
+    n = 0
+    for part in chunks(miss, 1000):
+        r = ctx.seller.post("/v3/product/info/list", {"sku": [str(i) for i in part]})
+        products, skus = parse_product_info(ctx.code, r.get("items") or [])
+        n += db.upsert("dim_product", products)
+        db.upsert("dim_sku", skus)
+    if miss:
+        log.info("%s: архивных карточек из заказов — %d из %d", ctx.code, n, len(miss))
+    return n
+
+
 @register(name="products", title="Товары и SKU", group="products", kind="snapshot", schedule="daily",
           order=10, tables=["dim_product", "dim_sku", "sku_groups", "dim_category"])
 def run(ctx):
@@ -105,6 +123,7 @@ def run(ctx):
         products, skus = parse_product_info(ctx.code, r.get("items") or [])
         n += db.upsert("dim_product", products)
         db.upsert("dim_sku", skus)
+    n += load_sold_archived(ctx)
     try:
         load_categories(ctx.seller, ctx.code)
     except ApiError as e:     # без названий категорий группы всё равно не смешают типы (по ID)

@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 
 from . import competitors, config, db
+from .discount import is_real_action
 
 # Цвет индекса цены Озона числом — чтобы строить график (подписи — текстом, unit "color" в analytics.js)
 COLOR_SCORE = {"SUPER": 4, "GREEN": 3, "YELLOW": 2, "RED": 1}
@@ -562,7 +563,7 @@ def _orders_extra(shop, date_from, date_to, rows, schemes):
             continue
         a = day[k]
         a["all"] += q
-        if it["actions"] and it["actions"] not in ("[]", "null"):
+        if is_real_action(it["actions"]):           # «Округление» — не акция
             a["act"] += q
         if max(by_rows[it["ord"]], by_head[it["ord"]]) > 1:
             a["multi"] += q

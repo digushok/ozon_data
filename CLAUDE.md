@@ -20,6 +20,9 @@
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
 - Резервная копия («Скачать всю базу») — `ozondata/backup.py` (`/download/backup?parts=…`, временные файлы
   `exports/backup_tmp_*`); новый файл в папке данных — новая часть в `backup.PARTS`.
+- Наблюдения источников — `source_observation` (пишет `runner.observe`; data/empty/missing/no_access), сводка —
+  `ozondata/coverage.py`. Старт партии для всех — `batch_start` (`discount.rebuild`); «Округление» не акция —
+  `discount.is_real_action`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

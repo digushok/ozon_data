@@ -11,7 +11,9 @@ from .. import db
 from . import register
 from .util import flag, intv
 
-PAGE = 50          # максимум Озона для /v1/pricing-strategy/list
+# /v1/pricing-strategy/list: документация пишет «limit от 1 до 50», но Озон 10.12.2026 на 50 вернул 400
+# «invalid Limit: value must be inside range (0, 50)» — граница не включается. Берём 20 (пример Озона) и листаем.
+PAGE = 20
 
 
 def parse(shop, date_msk, strategy, product_ids, sku_by_product):

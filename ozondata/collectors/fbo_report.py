@@ -125,8 +125,8 @@ def apply_to_orders(shop, date_from=None):
     con = db.connect()
     con.execute("BEGIN")
     try:
-        con.executemany("""UPDATE hist_posting_item SET customer_price=?, ozon_discount_pct=?, buyer_discount_pct=?
-                           WHERE shop=? AND posting_number=? AND sku=?""", upd)
+        con.executemany("""UPDATE hist_posting_item SET customer_price=?, ozon_discount_pct=?, buyer_discount_pct=?,
+                           customer_price_source='fbo_report' WHERE shop=? AND posting_number=? AND sku=?""", upd)
         # итог по отправлению: сколько заплатил покупатель и скидка Озона от цены продавца
         pl = list(postings)
         for i in range(0, len(pl), 500):

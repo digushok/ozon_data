@@ -95,8 +95,10 @@ def parse(shop, postings, scheme_of):
             com = f.get("commission") or {}
             q = num(it.get("quantity")) or 0
             price = money(it.get("price"))
+            price_src = "posting_product_price" if price is not None else None
             if price is None:
                 price = num(f.get("price"))
+                price_src = "financial_data_price" if price is not None else None
             items += q
             amount += (price or 0) * q
             cp = num(f.get("customer_price")) or None
@@ -112,7 +114,8 @@ def parse(shop, postings, scheme_of):
                         "name": it.get("name"), "created_at": created, "date_msk": order_day(created),
                         "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
                         "old_price": num(f.get("old_price")),
-                        "customer_price": cp,
+                        "customer_price": cp, "price_source": price_src,
+                        "customer_price_source": "api_financial_data" if cp else None,
                         "ozon_discount_pct": _pct(price, cp), "buyer_discount_pct": _pct(old, cp),
                         "total_discount_value": num(f.get("total_discount_value")),
                         "total_discount_percent": num(f.get("total_discount_percent")),

@@ -109,6 +109,7 @@ class MockOzon:
         self.ads = ads
         self.fail = dict(fail or {})        # путь → HTTP-код ошибки
         self.calls = []
+        self.bodies = []                    # (путь, тело запроса) — проверить, какие страницы спрашивали
         self.rnd = random.Random(seed)
         self.reports = {}                   # UUID → (вид, параметры), для асинхронных отчётов рекламы
         self.wb = {k: list(v) for k, v in WB_PRODUCTS.items()}   # тест может поменять цену или убрать карточку
@@ -116,6 +117,7 @@ class MockOzon:
         self.review_items = default_reviews()
         self.questions = questions
         self.question_items = default_questions()
+        self.archived = {}                   # sku → (product_id, offer_id, name, created_at, type_id): товары в архиве
         self.rfbs_products = set()           # product_id, у которых остаток только на складе rFBS  # отзывы на свои товары (тест может заменить список)
 
     def __call__(self, req, timeout):
@@ -123,6 +125,7 @@ class MockOzon:
         path = url.path
         body = json.loads(req.data.decode()) if req.data else {}
         self.calls.append(path)
+        self.bodies.append((path, body))
         if path in self.fail:
             raise _err(req, self.fail[path], "mock failure")
         m = re.fullmatch(r"/api/client/statistics/([0-9a-f-]{36})", path)
@@ -251,6 +254,13 @@ class MockOzon:
                             "stocks": {"has_stock": True, "stocks": [
                                 {"sku": s, "source": "rfbs" if p in self.rfbs_products else "fbo",
                                  "present": 5, "reserved": 0}]}})
+        for s, (p, o, n, created, tid) in self.archived.items():   # архивные — только по явному запросу sku
+            if s in skus or p in ids:
+                out.append({"id": p, "sku": s, "offer_id": o, "name": n, "barcodes": [], "type_id": tid,
+                            "description_category_id": 17028922, "created_at": created,
+                            "updated_at": "2026-09-01T10:00:00Z", "is_archived": True, "is_autoarchived": False,
+                            "statuses": {"status_name": "В архиве"}, "visibility_details": {},
+                            "sources": [{"sku": s, "source": "SDS"}], "stocks": {"stocks": []}})
         return {"items": out}
 
     def _v5_product_info_prices(self, b, q, r):
@@ -423,8 +433,9 @@ class MockOzon:
     STRATEGY_PRODUCTS = {"st-1": ["101"], "st-2": ["103"]}
 
     def _v1_pricing_strategy_list(self, b, q, r):
-        if not 1 <= int(b.get("limit") or 0) <= 50:
-            return _err(r, 400, "limit must be between 1 and 50")
+        # документация пишет «от 1 до 50», но Озон 10.12.2026 на 50 ответил 400 — граница не включается
+        if not 0 < int(b.get("limit") or 0) < 50:
+            return _err(r, 400, "invalid Limit: value must be inside range (0, 50)")
         page, lim = int(b.get("page") or 1), int(b["limit"])
         return {"strategies": self.STRATEGIES[(page - 1) * lim:page * lim], "total": len(self.STRATEGIES)}
 

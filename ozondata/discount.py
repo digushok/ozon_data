@@ -15,7 +15,9 @@
 Старт ищется только по «основным» SKU группы — начавшим продаваться в первые CORE_DAYS дней партии. SKU, которые
 добавили в группу позже (новые цвета), в кривую попадают, но день 0 не сдвигают.
 """
+import json
 import logging
+import re
 from datetime import date, timedelta
 
 from . import config, db
@@ -43,20 +45,40 @@ def wquant(pairs, p):
     return pairs[-1][0]
 
 
+# Как посчитано (колонка method в discount_curve и discount_recent): медиана, перцентили и unit_mean — по штукам
+# (доля оплаты каждой штуки, заказ из 3 шт весит втрое); mean — по суммам в рублях: 1 − Σ оплачено / Σ цена продавца
+# (дорогие штуки весят больше). На (100 ₽, заплатил 50, 1 шт) и (200, 150, 2 шт): по штукам 33,33 %, по суммам 30,00 %.
+# Штуки без оплаты в расчёт не входят и считаются отдельно: units_paid_zero — Озон показал «Оплачено» 0,
+# units_paid_unknown — оплата неизвестна (отчёта ещё нет) или нет цены продавца.
+METHOD = "median,p25,p75,unit_mean: по штукам; mean: по суммам ₽; ноль и неизвестная оплата — отдельно"
+
+
 def _agg(items):
-    """items: [(q, price, cp)] → показатели."""
-    pairs = [(cp / price * 100, q) for q, price, cp in items if price and cp]
-    if not pairs:
+    """items: [(q, price, cp)] — цена продавца и оплата покупателя за 1 шт; cp=None — неизвестно, 0 — оплачено 0.
+    → показатели или None, если штук нет вовсе."""
+    known = [(q, price, cp) for q, price, cp in items if price and cp]
+    zero = sum(q for q, price, cp in items if price and cp is not None and cp == 0)
+    unknown = sum(q for q, price, cp in items if not price or cp is None)
+    if not items:
         return None
-    paid = sum(cp * q for q, price, cp in items if price and cp)
-    base = sum(price * q for q, price, cp in items if price and cp)
-    units = sum(q for q, price, cp in items if price and cp)
+    out = {"units": sum(q for q, _, _ in known), "units_paid_zero": zero, "units_paid_unknown": unknown,
+           "method": METHOD}
+    if not known:
+        return dict(out, paid_share_median=None, paid_share_p25=None, paid_share_p75=None, paid_share_mean=None,
+                    ozon_disc_median=None, ozon_disc_mean=None, ozon_disc_unit_mean=None, seller_price_avg=None,
+                    buyer_price_avg=None)
+    pairs = [(cp / price * 100, q) for q, price, cp in known]
+    paid = sum(cp * q for q, price, cp in known)
+    base = sum(price * q for q, price, cp in known)
+    units = out["units"]
     m = wquant(pairs, 0.5)
-    mean = paid / base * 100 if base else None
-    return {"units": units, "paid_share_median": round(m, 2), "paid_share_p25": round(wquant(pairs, 0.25), 2),
-            "paid_share_p75": round(wquant(pairs, 0.75), 2), "paid_share_mean": round(mean, 2),
-            "ozon_disc_median": round(100 - m, 2), "ozon_disc_mean": round(100 - mean, 2),
-            "seller_price_avg": round(base / units, 2), "buyer_price_avg": round(paid / units, 2)}
+    mean = paid / base * 100
+    unit_mean = sum(v * w for v, w in pairs) / units
+    return dict(out, paid_share_median=round(m, 2), paid_share_p25=round(wquant(pairs, 0.25), 2),
+                paid_share_p75=round(wquant(pairs, 0.75), 2), paid_share_mean=round(mean, 2),
+                ozon_disc_median=round(100 - m, 2), ozon_disc_mean=round(100 - mean, 2),
+                ozon_disc_unit_mean=round(100 - unit_mean, 2),
+                seller_price_avg=round(base / units, 2), buyer_price_avg=round(paid / units, 2))
 
 
 def _category(shop):
@@ -156,17 +178,22 @@ def rebuild(shop):
     snap_first = db.rows("SELECT MIN(date_msk) d FROM snap_action WHERE shop=?", (shop,))[0]["d"]
     groups = {r["sku"]: r["group_key"] for r in db.rows(
         "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-    rows = db.rows("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp, actions
-                      FROM hist_posting_item
-                      WHERE shop=? AND scheme='FBO' AND COALESCE(status,'') NOT LIKE 'cancelled%'
-                      AND date_msk IS NOT NULL ORDER BY created_at""", (shop,))
+    # оплата: customer_price > 0 — известна; отчёт ЛК показал «Оплачено покупателем» 0 — явный ноль (cp = 0);
+    # иначе неизвестна (cp = None). В API заказов 0 значит «не отдано», поэтому ноль берём только из отчёта.
+    rows = db.rows("""SELECT i.sku, i.created_at, i.date_msk, i.quantity q, i.price, i.actions,
+                             CASE WHEN i.customer_price > 0 THEN i.customer_price
+                                  WHEN r.paid_total = 0 THEN 0.0 END cp
+                      FROM hist_posting_item i
+                      LEFT JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
+                      WHERE i.shop=? AND i.scheme='FBO' AND COALESCE(i.status,'') NOT LIKE 'cancelled%'
+                      AND i.date_msk IS NOT NULL ORDER BY i.created_at""", (shop,))
     cats = _category(shop)
     by_group = {}
     for r in rows:
         g = groups.get(r["sku"])
         if g is not None:
             by_group.setdefault(g, []).append(r)
-    batches, curve = [], []
+    batches, curve, starts = [], [], []
     shop_days = {}
     stamp = config.iso(config.now_utc())
     for g, lst in by_group.items():
@@ -182,6 +209,7 @@ def rebuild(shop):
         presale = len({r["date_msk"] for r in lst if r["date_msk"] < act}) if act else None
         skus = sorted({r["sku"] for r in lst})
         cat = next((cats.get(s) for s in skus if cats.get(s)), None)
+        starts.append(_start_row(shop, g, start, how, sp, act, lst, core, snap, stamp))
         batches.append({"shop": shop, "group_key": g, "category": cat, "skus": len(skus),
                         "first_sale_date": lst[0]["date_msk"], "first_price": fp, "start_date": start,
                         "start_price": sp, "start_rule": how, "last_date": max(r["date_msk"] for r in lst),
@@ -199,17 +227,17 @@ def rebuild(shop):
                 shop_days.setdefault(n, {}).setdefault(g, []).append(it)
         for (n, d), items in per_day.items():
             a = _agg(items)
-            if a:
+            if a and a["units"]:
                 curve.append(dict(a, shop=shop, level="group", item=g, group_key=g, day_n=n, date_msk=d,
                                   batches=1, collected_at=stamp))
         for (sku, n, d), items in per_sku.items():
             a = _agg(items)
-            if a:
+            if a and a["units"]:
                 curve.append(dict(a, shop=shop, level="sku", item=str(sku), group_key=g, day_n=n, date_msk=d,
                                   batches=1, collected_at=stamp))
     for n, gs in shop_days.items():
         a = _agg([it for items in gs.values() for it in items])
-        if a:
+        if a and a["units"]:
             curve.append(dict(a, shop=shop, level="shop", item="", group_key=None, day_n=n, date_msk=None,
                               batches=len(gs), collected_at=stamp))
     # последние 2 и 4 недели по магазину — запасной вариант для новой партии без истории
@@ -218,11 +246,13 @@ def rebuild(shop):
     for days in (14, 28):
         a0 = (y - timedelta(days=days - 1)).isoformat()
         a = _agg([(float(r["q"] or 1), r["price"], r["cp"]) for r in rows if a0 <= r["date_msk"] <= y.isoformat()])
-        if a:
+        if a and a["units"]:
             recent.append({"shop": shop, "days": days, "date_from": a0, "date_to": y.isoformat(),
                            "units": a["units"], "paid_share_median": a["paid_share_median"],
                            "paid_share_p25": a["paid_share_p25"], "paid_share_p75": a["paid_share_p75"],
                            "ozon_disc_median": a["ozon_disc_median"], "ozon_disc_mean": a["ozon_disc_mean"],
+                           "ozon_disc_unit_mean": a["ozon_disc_unit_mean"], "units_paid_zero": a["units_paid_zero"],
+                           "units_paid_unknown": a["units_paid_unknown"], "method": a["method"],
                            "collected_at": stamp})
     # как меняется скидка после событий (по окнам журнала)
     eff = {}
@@ -247,6 +277,7 @@ def rebuild(shop):
         c.execute("ROLLBACK")
         raise
     db.upsert("discount_batch", batches)
+    _save_starts(shop, starts)
     for i in range(0, len(curve), 5000):
         db.upsert("discount_curve", curve[i:i + 5000])
     db.upsert("discount_recent", recent)
@@ -255,12 +286,78 @@ def rebuild(shop):
     return len(batches)
 
 
-def _has_action(v):
-    """hist_posting_item.actions → True (есть акции), False (пусто). Поле заполняется сборщиком всегда:
-    пустой список хранится как NULL, поэтому «неизвестно» отличить нельзя — пусто значит «без акций»."""
+# Не акции: технические строки в financial_data.products.actions заказа. «Округление» — Озон округляет цену
+# покупателя, товар при этом ни в какой акции не участвует (аудит 10.12.2026: из-за неё старт партии сдвигался на
+# день продаж по завышенной цене).
+NOT_ACTIONS = re.compile(r"^\s*округлени", re.I)
+
+
+def action_names(v):
+    """hist_posting_item.actions (JSON-список названий) → (настоящие акции, пропущенные «не акции»)."""
     if v in (None, "", "[]", "null"):
-        return False
-    return True
+        return [], []
+    try:
+        lst = json.loads(v)
+    except ValueError:
+        lst = [v]
+    if not isinstance(lst, list):
+        lst = [lst]
+    names = [str(x).strip() for x in lst if str(x).strip()]
+    return [x for x in names if not NOT_ACTIONS.match(x)], [x for x in names if NOT_ACTIONS.match(x)]
+
+
+def is_real_action(v):
+    """Продана ли штука с настоящей акцией (не «Округление»). Общая проверка для скидки, витрины и соседних программ."""
+    return bool(action_names(v)[0])
+
+
+def _has_action(v):
+    """hist_posting_item.actions → True (есть настоящая акция), False (пусто или только «Округление»). Поле
+    заполняется сборщиком всегда: пустой список хранится как NULL, поэтому пусто значит «без акций»."""
+    return is_real_action(v)
+
+
+def _start_row(shop, g, start, how, sp, act, lst, core, snap, stamp):
+    """Строка batch_start: старт партии, рабочая цена, чем подтверждена настоящая акция и когда это стало видно."""
+    day = [r for r in lst if r["date_msk"] == start and r["sku"] in core]
+    real = [r for r in day if is_real_action(r["actions"])]
+    names, skipped = [], []
+    for r in day:
+        a, b = action_names(r["actions"])
+        names += [x for x in a if x not in names]
+        skipped += [x for x in b if x not in skipped]
+    if real:
+        confirmed, source, fact = 1, "orders", min(r["created_at"] for r in real)
+    elif any(start in snap.get(s, ()) for s in core):
+        confirmed, source, fact = 1, "snapshot", start
+    else:
+        confirmed, source = 0, "none"
+        fact = min((r["created_at"] for r in day), default=None)
+    return {"shop": shop, "group_key": g, "start_date": start, "start_price": sp, "start_rule": how,
+            "action_start_date": act, "action_confirmed": confirmed, "confirm_source": source, "fact_at": fact,
+            "known_at": stamp, "start_actions": json.dumps(names, ensure_ascii=False) if names else None,
+            "ignored_actions": json.dumps(skipped, ensure_ascii=False) if skipped else None, "computed_at": stamp}
+
+
+def _save_starts(shop, starts):
+    """batch_start: момент знания known_at сохраняется, пока старт (дата и правило) не поменялся; партии, которых
+    больше нет, удаляются."""
+    old = {r["group_key"]: r for r in db.rows("SELECT * FROM batch_start WHERE shop=?", (shop,))}
+    for r in starts:
+        o = old.get(r["group_key"])
+        if o and o["start_date"] == r["start_date"] and o["start_rule"] == r["start_rule"] and o["known_at"]:
+            r["known_at"] = o["known_at"]
+    gone = set(old) - {r["group_key"] for r in starts}
+    c = db.connect()
+    for g in gone:
+        c.execute("DELETE FROM batch_start WHERE shop=? AND group_key=?", (shop, g))
+    db.upsert("batch_start", starts)
+
+
+def start(shop, group):
+    """Старт партии для потребителей (вкладки, выгрузки, соседние программы): строка batch_start или None."""
+    r = db.rows("SELECT * FROM batch_start WHERE shop=? AND group_key=?", (shop, group))
+    return r[0] if r else None
 
 
 def view(b):
