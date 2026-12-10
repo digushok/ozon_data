@@ -110,3 +110,66 @@ class SupplyTest(DataTest):
         self.run_()
         d = server.api_supply({"shop": "M1"})
         self.assertEqual({(r["sku"], r["qty"]) for r in d["eta"]}, {(9001, 40), (9003, 20)})
+
+
+class ArrivalTest(DataTest):
+    """Когда началась «приёмка на складе» и когда на складе назначения доступный остаток вырос на привезённое."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_shops(1)
+        self.oz = MockOzon()
+        d = lambda n: T - timedelta(days=n)  # noqa: E731
+        # приёмка началась 3 дня назад в 08:00 UTC; в заявке 40 шт 9001 и 20 шт 9003 на склад 501
+        self.oz.supply_orders = {1: supply_order(1, "ACCEPTANCE_AT_STORAGE_WAREHOUSE", iso(d(6)), 154, 501,
+                                                 "ХОРУГВИНО_РФЦ", iso(d(3), 7), iso(d(3), 8), updated=iso(d(3), 8))}
+        self.oz.supply_bundles = {"b-1-0": [{"sku": 9001, "offer_id": "SD64-B1", "quantity": 40},
+                                            {"sku": 9003, "offer_id": "USB32-A", "quantity": 20}]}
+        snap = []
+        # доступно на складе 501: 10 → 8 (снимок до начала приёмки) → 20 → 45; на другом складе — шум
+        for n, av in ((4, 10), (3, 8), (2, 20), (1, 45)):
+            snap.append({"shop": "M1", "date_msk": d(n).isoformat(), "snapshot_at": iso(d(n), 6), "sku": 9001,
+                         "cluster_id": 154, "warehouse_id": 501, "available": av, "valid": 0})
+            snap.append({"shop": "M1", "date_msk": d(n).isoformat(), "snapshot_at": iso(d(n), 6), "sku": 9001,
+                         "cluster_id": 200, "warehouse_id": 600, "available": 500 + n, "valid": 0})
+        db.upsert("snap_stock_cluster", snap)
+        # продажи со склада 501 после снимка «до»: 3 шт (их надо прибавить к росту); со склада 600 и отменённые — нет
+        post = [("P1", 501, "delivered", 3, iso(d(2), 10)), ("P2", 600, "delivered", 100, iso(d(2), 10)),
+                ("P3", 501, "cancelled", 50, iso(d(2), 11))]
+        db.upsert("hist_posting", [{"shop": "M1", "posting_number": p, "scheme": "FBO", "warehouse_id": w,
+                                    "status": s, "created_at": at, "in_process_at": at, "date_msk": at[:10]}
+                                   for p, w, s, q, at in post])
+        db.upsert("hist_posting_item", [{"shop": "M1", "posting_number": p, "scheme": "FBO", "sku": 9001,
+                                         "status": s, "quantity": q, "created_at": at, "date_msk": at[:10]}
+                                        for p, w, s, q, at in post])
+
+    def test_acceptance_start_and_stock_up(self):
+        rep = runner.run("M1", "supply_orders", opener=self.oz, sleep=NOSLEEP)
+        self.assertEqual({x["collector"]: x for x in rep["items"]}["supply_orders"]["status"], "ok", rep["summary"])
+        a = {r["sku"]: r for r in db.rows("SELECT * FROM supply_arrival WHERE shop='M1'")}
+        r = a[9001]
+        self.assertEqual((r["acceptance_started_at"], r["acceptance_started_source"], r["storage_warehouse_id"]),
+                         (iso(T - timedelta(days=3), 8), "ozon_state_time", 501))
+        self.assertEqual((r["qty_expected"], r["stock_before"], r["stock_before_date"]),
+                         (40, 8, (T - timedelta(days=3)).isoformat()))
+        self.assertEqual(r["first_rise_date"], (T - timedelta(days=2)).isoformat())   # 20 − 8 = +12
+        self.assertEqual(r["stocked_date"], (T - timedelta(days=1)).isoformat())      # 45 − 8 + 3 продано = 40
+        self.assertEqual((r["stock_rise"], r["sold_since"], r["days_to_stock"], r["status"]),
+                         (40, 3, 2, "в продаже"))
+        # 9003 на складе так и не появился
+        x = a[9003]
+        self.assertEqual((x["stock_before"], x["first_rise_date"], x["stocked_date"], x["status"]),
+                         (0, None, None, "приёмка, остаток не вырос"))
+        # срок «приёмка → в продаже» в сводке по кластерам и в /api/supply
+        from ozondata import server
+        d = server.api_supply({"shop": "M1"})
+        self.assertEqual({(r["sku"], r["days_to_stock"]) for r in d["arrival"]}, {(9001, 2), (9003, None)})
+        lt = {r["cluster_id"]: r for r in d["lead_time"]}
+        self.assertEqual((lt[154]["stock_supplies"], lt[154]["stock_median_days"]), (1, 2.0))
+
+    def test_no_snapshot_before(self):
+        db.connect().execute("DELETE FROM snap_stock_cluster WHERE date_msk < ?",
+                             ((T - timedelta(days=2)).isoformat(),))
+        runner.run("M1", "supply_orders", opener=self.oz, sleep=NOSLEEP)
+        r = db.rows("SELECT * FROM supply_arrival WHERE sku=9001")[0]
+        self.assertEqual((r["stock_before"], r["stocked_date"], r["status"]), (None, None, "нет снимка остатков до приёмки"))

@@ -2,15 +2,20 @@
 
 mart_supply_eta  — по SKU и кластеру: сколько штук в незакрытых заявках и когда ожидается (дата таймслота).
 supply_lead_time — фактический срок поставки по кластерам: медиана дней от создания заявки до приёмки на складе
-                   (по заявкам, принятым за последние LEAD_DAYS дней).
-Пересчитывается после каждого сбора заявок (collectors/supply.py).
+                   (по заявкам, принятым за последние LEAD_DAYS дней) и медиана дней от начала приёмки до продажи.
+supply_arrival   — по поставке и SKU: когда началась «приёмка на складе» и когда доступный остаток на складе
+                   назначения вырос на привезённое (снимки snap_stock_cluster + продажи с этого склада).
+Пересчитывается после каждого сбора заявок (collectors/supply.py) и после любого сбора (runner.derived).
 """
 from datetime import date, datetime, timedelta
 
 from . import config, db
 from .discount import wquant
+from .perfreport import ru_date
 
 LEAD_DAYS = 60
+NOT_ARRIVED = ("CANCELLED", "REJECTED_AT_SUPPLY_WAREHOUSE", "OVERDUE")
+LATER = ["REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED", "COMPLETED"]
 STAGE = {"DATA_FILLING": "в заявке", "READY_TO_SUPPLY": "в заявке",
          "ACCEPTED_AT_SUPPLY_WAREHOUSE": "в пути", "IN_TRANSIT": "в пути",
          "ACCEPTANCE_AT_STORAGE_WAREHOUSE": "приёмка"}
@@ -55,7 +60,27 @@ def rebuild(shop):
                      "median_days": wquant(pairs, 0.5), "p25_days": wquant(pairs, 0.25), "p75_days": wquant(pairs, 0.75),
                      "min_days": min(days), "max_days": max(days), "window_from": since,
                      "window_to": config.now_msk().date().isoformat(), "computed_at": stamp})
+    arrival = arrivals(shop, stamp)
+    stock = {}
+    for a in arrival:
+        if a["days_to_stock"] is not None and (a["acceptance_started_date"] or "") >= since:
+            stock.setdefault(a["cluster_id"], {})[(a["order_id"], a["supply_id"])] = \
+                max(a["days_to_stock"], stock.get(a["cluster_id"], {}).get((a["order_id"], a["supply_id"]), 0))
+    byc = {x["cluster_id"]: x for x in lead}
+    names = {a["cluster_id"]: a["cluster_name"] for a in arrival}
+    for cid, per in stock.items():
+        days = list(per.values())          # по поставке — самый поздний SKU
+        x = byc.get(cid)
+        if x is None:
+            x = byc[cid] = {"shop": shop, "cluster_id": cid, "cluster_name": names.get(cid), "orders": 0,
+                            "window_from": since, "window_to": config.now_msk().date().isoformat(),
+                            "computed_at": stamp}
+            lead.append(x)
+        x.update(stock_supplies=len(days), stock_median_days=wquant([(d, 1) for d in days], 0.5),
+                 stock_max_days=max(days))
     c = db.connect()
+    c.execute("DELETE FROM supply_arrival WHERE shop=?", (shop,))
+    db.upsert("supply_arrival", arrival)
     c.execute("DELETE FROM mart_supply_eta WHERE shop=?", (shop,))
     c.execute("DELETE FROM supply_lead_time WHERE shop=?", (shop,))
     db.upsert("mart_supply_eta", eta_rows)
@@ -63,9 +88,123 @@ def rebuild(shop):
     return len(eta_rows)
 
 
+def _acceptance_start(shop):
+    """order_id → (момент начала приёмки, источник)."""
+    out = {}
+    for r in db.rows("SELECT order_id, state, state_updated_at, seen_at FROM hist_supply_order_state WHERE shop=?",
+                     (shop,)):
+        if r["state"] == "ACCEPTANCE_AT_STORAGE_WAREHOUSE":
+            out[r["order_id"]] = (r["state_updated_at"], "ozon_state_time") if r["state_updated_at"] \
+                else (r["seen_at"], "first_seen")
+    for r in db.rows("""SELECT order_id, MIN(COALESCE(state_updated_at, seen_at)) at FROM hist_supply_order_state
+                        WHERE shop=? AND state IN (%s) GROUP BY order_id""" % ",".join("?" * len(LATER)),
+                     [shop] + LATER):
+        if r["order_id"] not in out and r["at"]:
+            out[r["order_id"]] = (r["at"], "later_state")
+    return out
+
+
+def _sold(shop, wh, sku, since, until):
+    """Продано (заказано, без отмен) со склада wh с момента since по until — эти штуки ушли из доступного остатка."""
+    r = db.rows("""SELECT SUM(i.quantity) q FROM hist_posting_item i JOIN hist_posting p
+                   ON p.shop=i.shop AND p.posting_number=i.posting_number
+                   WHERE i.shop=? AND i.sku=? AND p.warehouse_id=? AND COALESCE(p.status,'')<>'cancelled'
+                   AND COALESCE(p.in_process_at, p.created_at) > ? AND COALESCE(p.in_process_at, p.created_at) <= ?""",
+                (shop, sku, wh, since, until))
+    return int(r[0]["q"] or 0) if r else 0
+
+
+def arrivals(shop, stamp=None):
+    """По поставке и SKU: начало приёмки и день, когда доступный остаток на складе назначения вырос на привезённое.
+
+    Рост = доступно сейчас − доступно в последнем снимке до начала приёмки + продано с этого склада между снимками
+    (проданное успело уйти из остатка). Снимки раз в день: день «в продаже» — первый снимок, где рост ≥ ждём шт."""
+    stamp = stamp or config.iso(config.now_utc())
+    start = _acceptance_start(shop)
+    if not start:
+        return []
+    snaps = [r["date_msk"] for r in db.rows("SELECT DISTINCT date_msk FROM snap_stock_cluster WHERE shop=? "
+                                            "ORDER BY date_msk", (shop,))]
+    at = {r["date_msk"]: r["at"] for r in db.rows(
+        "SELECT date_msk, MIN(snapshot_at) at FROM snap_stock_cluster WHERE shop=? GROUP BY date_msk", (shop,))}
+    rows = db.rows("""SELECT o.order_id, o.order_number, o.supply_id, o.state, o.cluster_id, o.cluster_name,
+                             o.storage_warehouse_id, o.storage_warehouse_name, i.sku, i.offer_id, i.qty_declared,
+                             i.qty_accepted
+                      FROM hist_supply_order o JOIN hist_supply_order_item i
+                        ON i.shop=o.shop AND i.order_id=o.order_id AND i.supply_id=o.supply_id
+                      WHERE o.shop=? AND o.state NOT IN (%s)""" % ",".join("?" * len(NOT_ARRIVED)),
+                   [shop] + list(NOT_ARRIVED))
+    rows = [r for r in rows if r["order_id"] in start]
+    stock = {}
+    out = []
+    for r in rows:
+        t0, src = start[r["order_id"]]
+        q = r["qty_accepted"] if r["qty_accepted"] is not None else r["qty_declared"]
+        x = {"shop": shop, "order_id": r["order_id"], "supply_id": r["supply_id"], "sku": r["sku"],
+             "offer_id": r["offer_id"], "order_number": r["order_number"], "state": r["state"],
+             "cluster_id": r["cluster_id"], "cluster_name": r["cluster_name"],
+             "storage_warehouse_id": r["storage_warehouse_id"], "storage_warehouse_name": r["storage_warehouse_name"],
+             "acceptance_started_at": t0, "acceptance_started_date": ru_date(t0), "acceptance_started_source": src,
+             "qty_declared": r["qty_declared"], "qty_accepted": r["qty_accepted"], "qty_expected": q,
+             "stock_before_date": None, "stock_before": None, "first_rise_date": None, "stocked_date": None,
+             "stock_rise": None, "sold_since": None, "stock_rise_share": None, "days_to_stock": None,
+             "overlap_orders": None, "computed_at": stamp}
+        out.append(x)
+        wh = r["storage_warehouse_id"]
+        if not wh:
+            x["status"] = "неизвестен склад"
+            continue
+        key = (wh, r["sku"])
+        if key not in stock:
+            have = {s["date_msk"]: s["av"] for s in db.rows(
+                """SELECT date_msk, SUM(COALESCE(available,0)) av FROM snap_stock_cluster
+                   WHERE shop=? AND sku=? AND warehouse_id=? GROUP BY date_msk""", (shop, r["sku"], wh))}
+            stock[key] = [(d, at[d], have.get(d, 0)) for d in snaps]   # нет строки в снимке — на складе 0
+        series = stock[key]
+        before = [s for s in series if s[1] and s[1] <= t0]
+        if not before:
+            x["status"] = "нет снимка остатков до приёмки"
+            continue
+        d0, at0, base = before[-1]
+        x.update(stock_before_date=d0, stock_before=base)
+        rise = sold = None
+        for d, at1, av in series:
+            if not at1 or at1 <= t0:
+                continue
+            sold = _sold(shop, wh, r["sku"], at0, at1)
+            rise = av - base + sold
+            if rise > 0 and x["first_rise_date"] is None:
+                x["first_rise_date"] = d
+            if q and rise >= q:
+                x["stocked_date"] = d
+                break
+        if rise is not None:
+            x.update(stock_rise=rise, sold_since=sold, stock_rise_share=round(rise / q, 3) if q else None)
+        if x["stocked_date"]:
+            x["days_to_stock"] = (date.fromisoformat(x["stocked_date"]) -
+                                  date.fromisoformat(x["acceptance_started_date"])).days
+            x["status"] = "в продаже"
+        elif x["first_rise_date"]:
+            x["status"] = "частично в продаже"
+        else:
+            x["status"] = "приёмка, остаток не вырос"
+    # другие заявки того же SKU на тот же склад, принимаемые одновременно, — их прирост смешивается
+    for x in out:
+        if not x["stock_before_date"]:
+            continue
+        end = x["stocked_date"] or "9999"
+        other = sorted({str(y["order_id"]) for y in out if y["order_id"] != x["order_id"] and y["sku"] == x["sku"]
+                        and y["storage_warehouse_id"] == x["storage_warehouse_id"]
+                        and x["stock_before_date"] <= (y["acceptance_started_date"] or "") <= end})
+        x["overlap_orders"] = ",".join(other) or None
+    return out
+
+
 def view(shop):
     """Для «Поставок» и страницы: что едет (SKU × кластер × дата) и срок поставки по кластерам."""
     return {"eta": db.rows("""SELECT * FROM mart_supply_eta WHERE shop=? ORDER BY eta_date IS NULL, eta_date, cluster_name,
                               sku""", (shop,)),
             "lead_time": db.rows("SELECT * FROM supply_lead_time WHERE shop=? ORDER BY orders DESC", (shop,)),
+            "arrival": db.rows("""SELECT * FROM supply_arrival WHERE shop=? ORDER BY acceptance_started_at DESC,
+                                  order_id, sku""", (shop,)),
             "today": date.today().isoformat()}

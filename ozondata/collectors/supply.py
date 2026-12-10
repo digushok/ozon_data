@@ -128,7 +128,7 @@ def _accepted(shop, oid):
 
 @register(name="supply_orders", title="Заявки на поставку FBO", group="supply", kind="history", schedule="daily",
           order=55, tables=["hist_supply_order", "hist_supply_order_item", "hist_supply_order_state",
-                            "mart_supply_eta", "supply_lead_time"])
+                            "mart_supply_eta", "supply_lead_time", "supply_arrival"])
 def run(ctx):
     from .. import supply
     shop = ctx.code

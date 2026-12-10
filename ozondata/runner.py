@@ -247,9 +247,10 @@ def observe(ctx, c, row):
 
 
 def derived(code):
-    """Журнал событий и скидка Озона — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
-    from . import discount, events
-    for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild)):
+    """Журнал событий, скидка Озона, поставки (остаток после приёмки) — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
+    from . import discount, events, supply
+    for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild),
+                     ("поставки: приёмка и остаток", supply.rebuild)):
         try:
             fn(code)
         except Exception:
