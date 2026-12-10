@@ -170,6 +170,12 @@ def api_collect(b):
     return {"started": True}
 
 
+def api_supply(b):
+    """Заявки на поставку FBO: что едет (SKU × кластер × дата) и срок поставки по кластерам — для «Поставок»."""
+    from . import supply
+    return supply.view(b["shop"])
+
+
 def api_coverage(b):
     from . import coverage
     codes = [b["shop"]] if b.get("shop") else [x["code"] for x in shops.all_shops()]
@@ -483,7 +489,7 @@ ROUTES = {
     "/api/ping": api_ping, "/api/state": api_state,
     "/api/shop/save": api_shop_save, "/api/shop/delete": api_shop_delete,
     "/api/probe": api_probe, "/api/probe/results": api_probe_results,
-    "/api/collect": api_collect, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/run": api_run, "/api/slots": api_slots,
+    "/api/collect": api_collect, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,

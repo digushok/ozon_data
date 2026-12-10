@@ -1259,3 +1259,121 @@
 | `disc_change_p75` | REAL | 75-й перцентиль, п.п. |
 | `orders_change_median` | REAL | Изменение заказов: медиана, % |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `hist_supply_order` — Заявки на поставку FBO: статус, склад и кластер, таймслот, приёмка (строка — поставка)
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v3/supply-order/list + /v3/supply-order/get + /v1/supply-order/act/product/get`
+- Ключ (повтор не создаёт дублей): `shop + order_id + supply_id`
+- Период при выгрузке: по колонке `created_date_msk`
+- Незакрытые заявки обновляются при каждом сборе (раз в день и при ручном), закрытые не трогаются. Программа ничего не создаёт и не меняет в Озоне.
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
+| `order_id` | INTEGER | ID заявки на поставку |
+| `supply_id` | INTEGER | ID поставки внутри заявки (у заявки через вРЦ их может быть несколько — по кластерам); 0 — у заявки ещё нет поставок |
+| `order_number` | TEXT | Номер заявки, как в ЛК |
+| `created_at` | TEXT | Когда заявка создана, UTC |
+| `created_date_msk` | TEXT | День создания по Москве |
+| `state` | TEXT | Статус заявки: DATA_FILLING (заполнение), READY_TO_SUPPLY (готова к отгрузке), ACCEPTED_AT_SUPPLY_WAREHOUSE (принята в пункте отгрузки), IN_TRANSIT (в пути), ACCEPTANCE_AT_STORAGE_WAREHOUSE (приёмка на складе), REPORTS_CONFIRMATION_AWAITING (ждёт согласования актов), REPORT_REJECTED, COMPLETED (завершена), REJECTED_AT_SUPPLY_WAREHOUSE, CANCELLED, OVERDUE (просрочена) |
+| `state_updated_at` | TEXT | Когда Озон обновил статус, UTC |
+| `supply_state` | TEXT | Статус этой поставки (те же значения) |
+| `state_history` | TEXT | Все смены статусов, которые видела программа: JSON [{state, at}] (как hist_supply_order_state) |
+| `dropoff_warehouse_id` | INTEGER | Пункт отгрузки (откуда везут) |
+| `dropoff_warehouse_name` | TEXT | Пункт отгрузки: название |
+| `storage_warehouse_id` | INTEGER | Склад хранения назначения |
+| `storage_warehouse_name` | TEXT | Склад хранения назначения: название |
+| `cluster_id` | INTEGER | Кластер размещения (macrolocal_cluster_id) |
+| `cluster_name` | TEXT | Кластер: название из snap_stock_cluster (пусто, если по кластеру ещё нет остатков) |
+| `bundle_id` | TEXT | ID товарного состава поставки (для /v1/supply-order/bundle) |
+| `timeslot_from` | TEXT | Таймслот: начало, по местному времени склада (как отдаёт Озон) |
+| `timeslot_to` | TEXT | Таймслот: конец, по местному времени склада |
+| `timeslot_tz_offset` | INTEGER | Смещение местного времени склада от UTC, секунд |
+| `eta_date` | TEXT | Плановое прибытие: дата начала таймслота (местная); без таймслота — arrival_date |
+| `arrival_date` | TEXT | Дата прибытия на склад хранения из ответа Озона (поле устаревшее, бывает пустым) |
+| `accepted_at` | TEXT | Фактическая приёмка, UTC: когда статус сменился на ACCEPTANCE_AT_STORAGE_WAREHOUSE; если этот статус программа не застала — дата первого увиденного статуса после приёмки (верхняя граница) |
+| `accepted_date` | TEXT | День фактической приёмки по Москве |
+| `accepted_source` | TEXT | Откуда accepted_at: state_acceptance — точная смена статуса; state_completed, state_reports_confirmation_awaiting, state_report_rejected — первый увиденный поздний статус |
+| `items_count` | INTEGER | Сколько разных товаров (SKU) в поставке |
+| `qty_declared` | INTEGER | Заявлено штук (по составу /v1/supply-order/bundle) |
+| `qty_accepted` | INTEGER | Принято штук по акту приёмки; пусто — приёмка не закончена или акта ещё нет |
+| `is_closed` | INTEGER | 1 — заявка закрыта (завершена и акт получен, отменена, отклонена, просрочена): больше не запрашивается |
+| `first_seen_at` | TEXT | Когда программа впервые увидела заявку, UTC |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `hist_supply_order_item` — Заявки на поставку FBO: состав (SKU, заявлено и принято)
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v1/supply-order/bundle + /v1/supply-order/act/product/get`
+- Ключ (повтор не создаёт дублей): `shop + order_id + supply_id + sku`
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
+| `order_id` | INTEGER | ID заявки (hist_supply_order.order_id) |
+| `supply_id` | INTEGER | ID поставки |
+| `sku` | INTEGER | SKU |
+| `offer_id` | TEXT | Артикул |
+| `product_id` | INTEGER | ID товара |
+| `qty_declared` | INTEGER | Заявлено штук |
+| `qty_accepted` | INTEGER | Принято штук по акту приёмки (fact_quantity); пусто — ещё не принято |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `hist_supply_order_state` — Заявки на поставку FBO: смены статусов
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v3/supply-order/get`
+- Ключ (повтор не создаёт дублей): `shop + order_id + state`
+- Статус, который заявка прошла между двумя сборами, программа не видит — в истории его не будет.
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
+| `order_id` | INTEGER | ID заявки |
+| `state` | TEXT | Статус (как hist_supply_order.state) |
+| `state_updated_at` | TEXT | Когда Озон перевёл заявку в этот статус, UTC (state_updated_date) |
+| `seen_at` | TEXT | Когда программа впервые увидела этот статус, UTC |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
+## `mart_supply_eta` — Что едет на склады Озона: SKU × кластер × ожидаемая дата (витрина заявок)
+
+- Тип: считается программой из собранного
+- Источник: `программа (hist_supply_order)`
+- Ключ (повтор не создаёт дублей): `shop + sku + cluster_id + eta_date + stage`
+- Пересчитывается после каждого сбора заявок целиком.
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
+| `sku` | INTEGER | SKU |
+| `offer_id` | TEXT | Артикул |
+| `cluster_id` | INTEGER | Кластер размещения |
+| `cluster_name` | TEXT | Кластер: название |
+| `eta_date` | TEXT | Ожидаемое прибытие: дата таймслота (пусто — таймслот ещё не выбран) |
+| `stage` | TEXT | в заявке (DATA_FILLING, READY_TO_SUPPLY), в пути (ACCEPTED_AT_SUPPLY_WAREHOUSE, IN_TRANSIT), приёмка (ACCEPTANCE_AT_STORAGE_WAREHOUSE — на складе, но ещё не в продаже) |
+| `qty` | INTEGER | Едет штук (заявлено в незакрытых заявках) |
+| `orders` | INTEGER | Сколько заявок |
+| `order_ids` | TEXT | ID заявок через запятую |
+| `computed_at` | TEXT | Когда пересчитано, UTC |
+
+## `supply_lead_time` — Фактический срок поставки по кластерам (за 60 дней)
+
+- Тип: считается программой из собранного
+- Источник: `программа (hist_supply_order)`
+- Ключ (повтор не создаёт дублей): `shop + cluster_id`
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
+| `cluster_id` | INTEGER | Кластер размещения |
+| `cluster_name` | TEXT | Кластер: название |
+| `orders` | INTEGER | Заявок, принятых за окно |
+| `median_days` | REAL | Медиана дней от создания заявки до фактической приёмки (accepted_at − created_at) |
+| `p25_days` | REAL | 25-й перцентиль, дней |
+| `p75_days` | REAL | 75-й перцентиль, дней |
+| `min_days` | REAL | Самая быстрая, дней |
+| `max_days` | REAL | Самая долгая, дней |
+| `window_from` | TEXT | Окно: приёмка с (по Москве) |
+| `window_to` | TEXT | Окно: по |
+| `computed_at` | TEXT | Когда пересчитано, UTC |

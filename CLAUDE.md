@@ -23,6 +23,8 @@
 - Наблюдения источников — `source_observation` (пишет `runner.observe`; data/empty/missing/no_access), сводка —
   `ozondata/coverage.py`. Старт партии для всех — `batch_start` (`discount.rebuild`); «Округление» не акция —
   `discount.is_real_action`.
+- Заявки на поставку FBO (только чтение) — сбор `collectors/supply.py` (закрытые не перезапрашиваются), витрины
+  `mart_supply_eta` и `supply_lead_time` — `ozondata/supply.py`, для «Поставок» — `/api/supply`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

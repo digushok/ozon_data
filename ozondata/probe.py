@@ -68,6 +68,13 @@ def _seller_probes(ctx):
         ("Поставки", "/v3/supply-order/list", "POST",
          {"filter": {"states": ["COMPLETED", "IN_TRANSIT", "READY_TO_SUPPLY"]}, "limit": 1,
           "sort_by": "ORDER_CREATION", "sort_dir": "DESC"}, None),
+        # состав и акт — по первой заявке из списка (если заявок нет — пропуск, а не ошибка)
+        ("Поставки", "/v3/supply-order/get", "POST",
+         lambda: {"order_ids": [str(ctx["supply_order_id"])]} if ctx.get("supply_order_id") else None, None),
+        ("Поставки", "/v1/supply-order/bundle", "POST",
+         lambda: {"bundle_ids": [ctx["bundle_id"]], "limit": 1} if ctx.get("bundle_id") else None, None),
+        ("Поставки", "/v1/supply-order/act/product/get", "POST",
+         lambda: {"supply_id": ctx["supply_id"]} if ctx.get("supply_id") else None, None),
         ("Возвраты", "/v1/returns/list", "POST",
          {"filter": {"return_schema": "FBO", "logistic_return_date": {"time_from": since, "time_to": to}}, "limit": 1},
          None),
@@ -132,6 +139,9 @@ def run(shop, opener=None, save_raw=True):
     for block, method, verb, body, cap in _seller_probes(ctx):
         if callable(body):
             body = body()
+            if body is None:
+                record("seller", block, method, "skipped", None, "нечего проверить: заявок на поставку нет")
+                continue
         try:
             if verb == "GET":
                 r = seller.get(method, retries=2)
@@ -143,6 +153,12 @@ def run(shop, opener=None, save_raw=True):
                 extra["key_expires_at"] = r.get("expires_at")
                 extra["roles"] = [x.get("name") for x in r.get("roles") or []]
                 msg = "ключ действует до %s; роли: %s" % (r.get("expires_at"), ", ".join(extra["roles"]))
+            if method == "/v3/supply-order/list":
+                ctx["supply_order_id"] = (r.get("order_ids") or [None])[0]
+            if method == "/v3/supply-order/get":
+                sup = [x for o in r.get("orders") or [] for x in o.get("supplies") or []]
+                ctx["bundle_id"] = next((x.get("bundle_id") for x in sup if x.get("bundle_id")), None)
+                ctx["supply_id"] = next((x.get("supply_id") for x in sup if x.get("supply_id")), None)
             if cap:
                 caps[cap] = True
             record("seller", block, method, "ok", 200, msg)

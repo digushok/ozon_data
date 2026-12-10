@@ -98,6 +98,40 @@ def _err(req, code, msg):
                                   io.BytesIO(json.dumps({"code": code, "message": msg}).encode()))
 
 
+def supply_order(oid, state, created, cluster_id, wh_id, wh_name, slot_from=None, slot_to=None, updated=None,
+                 supplies=1):
+    """Заявка на поставку в формате /v3/supply-order/get. Таймслот — по местному времени склада (смещение +3 ч)."""
+    return {"order_id": oid, "order_number": "%d" % (2000000000 + oid), "created_date": created, "state": state,
+            "state_updated_date": updated or created,
+            "dropoff_warehouse": {"warehouse_id": 1001, "name": "СЦ Отгрузки", "address": "Москва"},
+            "timeslot": {"timeslot": {"from": slot_from, "to": slot_to},
+                         "timezone_info": {"iana_name": "Europe/Moscow", "offset": "10800"}} if slot_from else None,
+            "supplies": [{"supply_id": oid * 10 + k, "bundle_id": "b-%d-%d" % (oid, k), "state": state,
+                          "macrolocal_cluster_id": cluster_id,
+                          "storage_warehouse": {"warehouse_id": wh_id, "name": wh_name, "address": ""}}
+                         for k in range(supplies)]}
+
+
+def default_supplies():
+    """Демо: одна заявка в пути (таймслот через 3 дня), одна принятая 20 дней назад."""
+    t = date.today()
+    iso = lambda d, h=10: "%sT%02d:00:00Z" % (d.isoformat(), h)  # noqa: E731
+    orders = {
+        1: supply_order(1, "IN_TRANSIT", iso(t - timedelta(days=4)), 154, 501, "ХОРУГВИНО_РФЦ",
+                        iso(t + timedelta(days=3), 9), iso(t + timedelta(days=3), 10)),
+        2: supply_order(2, "COMPLETED", iso(t - timedelta(days=30)), 154, 501, "ХОРУГВИНО_РФЦ",
+                        iso(t - timedelta(days=22), 9), iso(t - timedelta(days=22), 10),
+                        updated=iso(t - timedelta(days=20))),
+    }
+    bundles = {"b-1-0": [{"sku": 9001, "offer_id": "SD64-B1", "quantity": 40, "product_id": 101},
+                         {"sku": 9003, "offer_id": "USB32-A", "quantity": 20, "product_id": 103}],
+               "b-2-0": [{"sku": 9001, "offer_id": "SD64-B1", "quantity": 30, "product_id": 101}]}
+    acts = {20: [{"act_id": 7, "type": "ACCEPTANCE", "items": [
+        {"sku_info": {"sku": 9001, "offer_id": "SD64-B1"}, "declared_quantity": 30, "fact_quantity": 29,
+         "approved_quantity": 29}]}]}
+    return orders, bundles, acts
+
+
 class MockOzon:
     def __init__(self, premium_pro=True, reviews=False, ads=True, fail=None, seed=1, questions=True):
         self.premium_pro = premium_pro
@@ -117,6 +151,7 @@ class MockOzon:
         self.review_items = default_reviews()
         self.questions = questions
         self.question_items = default_questions()
+        self.supply_orders, self.supply_bundles, self.supply_acts = default_supplies()   # заявки на поставку FBO
         self.archived = {}                   # sku → (product_id, offer_id, name, created_at, type_id): товары в архиве
         self.rfbs_products = set()           # product_id, у которых остаток только на складе rFBS  # отзывы на свои товары (тест может заменить список)
 
@@ -441,6 +476,47 @@ class MockOzon:
 
     def _v1_pricing_strategy_products_list(self, b, q, r):
         return {"result": {"product_id": self.STRATEGY_PRODUCTS.get(b.get("strategy_id"), [])}}
+
+    # ---- заявки на поставку FBO (только чтение) ----
+    SUPPLY_STATES = ("DATA_FILLING", "READY_TO_SUPPLY", "ACCEPTED_AT_SUPPLY_WAREHOUSE", "IN_TRANSIT",
+                     "ACCEPTANCE_AT_STORAGE_WAREHOUSE", "REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED", "COMPLETED",
+                     "REJECTED_AT_SUPPLY_WAREHOUSE", "CANCELLED", "OVERDUE")
+
+    def _v3_supply_order_list(self, b, q, r):
+        f = b.get("filter") or {}
+        if not f.get("states") or set(f["states"]) - set(self.SUPPLY_STATES):
+            return _err(r, 400, "filter.states: invalid value")
+        lim = int(b.get("limit") or 0)
+        if not 1 <= lim <= 100 or b.get("sort_by") not in ("ORDER_CREATION", "ORDER_STATE_UPDATED_AT",
+                                                          "TIMESLOT_FROM_UTC", "TIMESLOT_FROM_LOCAL"):
+            return _err(r, 400, "limit must be 1..100, sort_by required")
+        ids = sorted((o["order_id"] for o in self.supply_orders.values() if o["state"] in f["states"]), reverse=True)
+        last = int(b.get("last_id") or 0)
+        if last:
+            ids = [i for i in ids if i < last]
+        page = ids[:lim]
+        return {"order_ids": [str(i) for i in page], "last_id": str(page[-1]) if len(ids) > lim else ""}
+
+    def _v3_supply_order_get(self, b, q, r):
+        ids = [int(x) for x in b.get("order_ids") or []]
+        if not 1 <= len(ids) <= 50:
+            return _err(r, 400, "order_ids: 1..50")
+        return {"orders": [self.supply_orders[i] for i in ids if i in self.supply_orders]}
+
+    def _v1_supply_order_bundle(self, b, q, r):
+        ids = b.get("bundle_ids") or []
+        lim = int(b.get("limit") or 0)
+        if not ids or not 1 <= lim <= 100:
+            return _err(r, 400, "bundle_ids and limit 1..100 required")
+        items = [it for i in ids for it in self.supply_bundles.get(i, [])]
+        start = int(b.get("last_id") or 0)
+        page = items[start:start + lim]
+        more = start + lim < len(items)
+        return {"items": page, "total_count": len(items), "has_next": more, "last_id": str(start + lim) if more else ""}
+
+    def _v1_supply_order_act_product_get(self, b, q, r):
+        sid = int(b.get("supply_id") or 0)
+        return {"supply_id": sid, "supply_acts": self.supply_acts.get(sid, []), "skus_defects": []}
 
     # ---- вопросы покупателей (Premium Plus) ----
     def _v1_question_list(self, b, q, r):

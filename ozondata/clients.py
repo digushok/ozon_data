@@ -14,6 +14,8 @@ SELLER_METHOD_INTERVAL = {
     "/v1/report/discounted/create": 61,
     "/v3/supply-order/list": 2.1,     # 1800 в час
     "/v3/supply-order/get": 2.1,
+    "/v1/supply-order/bundle": 1.0,          # лимит в документации не указан — бережно
+    "/v1/supply-order/act/product/get": 1.0,
     "/v2/products/stocks": 0.8,
 }
 
