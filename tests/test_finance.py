@@ -102,3 +102,37 @@ class FinanceRunTest(DataTest):
         self.assertEqual(shops.public(shops.get("M1"))["tax"]["rate"], 6.5)
         with self.assertRaises(ValueError):
             finance.set_costs("M1", [{"sku": 1, "cost": -5}])
+
+
+class CabinetCostTest(DataTest):
+    def test_cost_from_cabinet(self):
+        """Себестоимость из ЛК (net_price в ценах) идёт в прибыль, если не вписана вручную; ручная главнее."""
+        self.add_shops(1)
+        m = MockOzon()
+        r = runner.run("M1", "products,prices,finance", opener=m, sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        cab = {x["sku"]: x["cost"] for x in db.rows("SELECT sku, cost FROM dim_cost_cabinet WHERE shop='M1'")}
+        self.assertEqual(cab, {9001: 280, 9002: None, 9003: 150, 9004: None})
+        self.assertEqual(finance.costs("M1"), {9001: 280, 9003: 150})
+        d0, d1 = "2026-11-01", "2026-11-30"
+        q = lambda sku: db.rows("""SELECT SUM(fin_qty) q, SUM(cogs) c, SUM(cogs_missing_qty) miss FROM mart_daily_sku
+                                   WHERE shop='M1' AND sku=? AND date_msk BETWEEN ? AND ?""", (sku, d0, d1))[0]  # noqa: E731
+        a = q(9001)
+        self.assertGreater(a["q"], 0)
+        self.assertAlmostEqual(a["c"], a["q"] * 280, places=1)
+        self.assertEqual(q(9002)["c"], 0)
+        # ручная главнее
+        finance.set_costs("M1", [{"sku": 9001, "cost": 300}])
+        self.assertEqual(finance.costs("M1")[9001], 300)
+        lst = {x["sku"]: x for x in finance.cost_list("M1")}
+        self.assertEqual((lst[9001]["cost"], lst[9001]["cabinet_cost"]), (300, 280))
+        self.assertIsNone(lst[9002]["cabinet_cost"])
+        # без изменений в ЛК — пересчёта нет; изменили — прибыль пересчитана за все дни
+        self.assertFalse(finance.sync_cabinet_costs("M1"))
+        finance.set_costs("M1", [{"sku": 9001, "cost": ""}])
+        m.NET_PRICE = {101: 250}
+        runner.run("M1", "prices", opener=m, sleep=NOSLEEP)
+        self.assertEqual(finance.costs("M1"), {9001: 250})
+        a = q(9001)
+        self.assertAlmostEqual(a["c"], a["q"] * 250, places=1)
+        self.assertEqual(q(9003)["c"], 0)
