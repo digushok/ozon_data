@@ -119,9 +119,44 @@ def sku_days(shop, date_from, date_to):
     return out
 
 
+def cabinet_costs(shop):
+    """Себестоимость из ЛК (dim_cost_cabinet): SKU → ₽ за шт."""
+    return {r["sku"]: r["cost"] for r in db.rows(
+        "SELECT sku, cost FROM dim_cost_cabinet WHERE shop=? AND cost > 0", (shop,))}
+
+
 def costs(shop):
-    return {r["sku"]: r["cost"] for r in db.rows("SELECT sku, cost FROM dim_cost WHERE shop=? AND cost IS NOT NULL",
-                                                  (shop,))}
+    """SKU → себестоимость: вписанная вручную, а если её нет — из ЛК Озона."""
+    out = cabinet_costs(shop)
+    out.update({r["sku"]: r["cost"] for r in db.rows(
+        "SELECT sku, cost FROM dim_cost WHERE shop=? AND cost IS NOT NULL", (shop,))})
+    return out
+
+
+def sync_cabinet_costs(shop):
+    """Себестоимость из ЛК по последнему снимку цен → dim_cost_cabinet. → True, если что-то изменилось.
+
+    В ЛК её указывают в цене товара (net_price в /v5/product/info/prices); снимок цен — раз в 3 часа.
+    """
+    last = db.rows("""SELECT p.sku, p.product_id, p.offer_id, p.net_price, p.slot FROM snap_price p
+                      JOIN (SELECT product_id, MAX(slot) slot FROM snap_price WHERE shop=? GROUP BY product_id) m
+                        ON m.product_id=p.product_id AND m.slot=p.slot
+                      WHERE p.shop=? AND p.sku IS NOT NULL""", (shop, shop))
+    if not last:
+        return False
+    old = {r["sku"]: r for r in db.rows("SELECT sku, cost, changed_at FROM dim_cost_cabinet WHERE shop=?", (shop,))}
+    now = config.iso(config.now_utc())
+    up, changed = [], False
+    for r in last:
+        v = round(r["net_price"], 2) if r["net_price"] and r["net_price"] > 0 else None
+        o = old.get(r["sku"])
+        same = o is not None and o["cost"] == v
+        if not same and (o is not None or v is not None):
+            changed = True
+        up.append({"shop": shop, "sku": r["sku"], "product_id": r["product_id"], "offer_id": r["offer_id"],
+                   "cost": v, "slot": r["slot"], "changed_at": o["changed_at"] if same else now})
+    db.upsert("dim_cost_cabinet", up)
+    return changed
 
 
 def mart_values(shop, date_from, date_to, ads_by_key):
@@ -214,11 +249,12 @@ def by_items(shop, date_from, date_to, level="group"):
 
 
 def cost_list(shop):
-    return db.rows("""SELECT s.sku, s.offer_id, p.name, g.group_key, c.cost,
+    return db.rows("""SELECT s.sku, s.offer_id, p.name, g.group_key, c.cost, k.cost cabinet_cost,
                              (SELECT SUM(fin_qty) FROM mart_daily_sku m WHERE m.shop=s.shop AND m.sku=s.sku) sold
                       FROM dim_sku s LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
                       LEFT JOIN sku_groups g ON g.shop=s.shop AND g.sku=s.sku
                       LEFT JOIN dim_cost c ON c.shop=s.shop AND c.sku=s.sku
+                      LEFT JOIN dim_cost_cabinet k ON k.shop=s.shop AND k.sku=s.sku AND k.cost > 0
                       WHERE s.shop=? ORDER BY g.group_key, s.offer_id""", (shop,))
 
 

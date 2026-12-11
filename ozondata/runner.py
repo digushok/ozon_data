@@ -248,7 +248,12 @@ def observe(ctx, c, row):
 
 def derived(code):
     """Журнал событий, скидка Озона, поставки (остаток после приёмки) — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
-    from . import discount, events, supply
+    from . import discount, events, finance, supply
+    try:      # себестоимость из ЛК (net_price в снимке цен) поменялась — пересчитать прибыль за все дни
+        if finance.sync_cabinet_costs(code):
+            finance.rebuild_mart(code)
+    except Exception:
+        log.error("%s: себестоимость из ЛК не обновилась:\n%s", code, traceback.format_exc())
     for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild),
                      ("поставки: приёмка и остаток", supply.rebuild)):
         try:

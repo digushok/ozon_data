@@ -85,10 +85,10 @@ function renderCosts() {
   const by = new Map();
   list.forEach((c) => { const g = c.group_key || "без группы"; if (!by.has(g)) by.set(g, []); by.get(g).push(c); });
   const val = (c) => (FN.edited.has(c.sku) ? FN.edited.get(c.sku) : c.cost ?? "");
-  $("#fnCosts").innerHTML = `<thead><tr><th>Товар</th><th class="r">Продано всего, шт</th><th class="r">Себестоимость, ₽ за шт</th></tr></thead><tbody>` +
-    [...by.entries()].map(([g, cs]) => `<tr class="gh"><td colspan="2"><b>${esc(g)}</b> <span class="muted small">${cs.length} SKU</span></td><td class="r"><input class="cg" data-g="${esc(g)}" inputmode="decimal" placeholder="всем в группе"></td></tr>` +
+  $("#fnCosts").innerHTML = `<thead><tr><th>Товар</th><th class="r">Продано всего, шт</th><th class="r">Себестоимость, ₽ за шт</th><th class="r" title="Как указана в личном кабинете Озона (цены товара). Берётся, если не вписана вручную">Из ЛК Озона</th></tr></thead><tbody>` +
+    [...by.entries()].map(([g, cs]) => `<tr class="gh"><td colspan="2"><b>${esc(g)}</b> <span class="muted small">${cs.length} SKU</span></td><td class="r"><input class="cg" data-g="${esc(g)}" inputmode="decimal" placeholder="всем в группе"></td><td></td></tr>` +
       cs.map((c) => `<tr><td><b>${esc(c.offer_id || c.sku)}</b> <span class="muted small">${esc(c.sku)} · ${esc(c.name || "")}</span></td><td class="r">${c.sold ? fmtN(c.sold) : "—"}</td>
-        <td class="r"><input class="cc${FN.edited.has(c.sku) ? " ed" : ""}${!c.cost && c.sold > 0 && !FN.edited.has(c.sku) ? " miss" : ""}" data-sku="${c.sku}" inputmode="decimal" value="${esc(val(c))}"></td></tr>`).join("")).join("") + `</tbody>`;
+        <td class="r"><input class="cc${FN.edited.has(c.sku) ? " ed" : ""}${!c.cost && !c.cabinet_cost && c.sold > 0 && !FN.edited.has(c.sku) ? " miss" : ""}" data-sku="${c.sku}" inputmode="decimal" value="${esc(val(c))}"${c.cabinet_cost ? ` placeholder="${fmtN(c.cabinet_cost)} из ЛК"` : ""}></td><td class="r">${c.cabinet_cost ? `${rub(c.cabinet_cost)}${c.cost != null ? ` <span class="muted small" title="Вписана вручную — она главнее">не берётся</span>` : ""}` : "—"}</td></tr>`).join("")).join("") + `</tbody>`;
   $("#fnCostSave").disabled = !FN.edited.size;
   $("#fnCostSave").textContent = FN.edited.size ? `Сохранить (${FN.edited.size})` : "Сохранить";
 }

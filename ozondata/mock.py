@@ -298,6 +298,8 @@ class MockOzon:
                             "sources": [{"sku": s, "source": "SDS"}], "stocks": {"stocks": []}})
         return {"items": out}
 
+    NET_PRICE = {101: 280, 103: 150}   # себестоимость, указанная в ЛК (у остальных не указана)
+
     def _v5_product_info_prices(self, b, q, r):
         items = []
         for p, s, o, _ in PRODUCTS:
@@ -312,7 +314,7 @@ class MockOzon:
                                                    "date_to": "2026-12-31T00:00:00Z"}],
                                       "ozon_actions_exist": True},
                 "price": {"price": price, "old_price": price * 2, "min_price": price * 0.8,
-                          "marketing_seller_price": price * 0.95, "net_price": 0, "currency_code": "RUB",
+                          "marketing_seller_price": price * 0.95, "net_price": self.NET_PRICE.get(p, 0), "currency_code": "RUB",
                           "auto_action_enabled": True, "auto_add_to_ozon_actions_list_enabled": False},
                 "price_indexes": {
                     "color_index": "GREEN",
