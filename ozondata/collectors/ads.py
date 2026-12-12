@@ -313,6 +313,12 @@ def parse_cpc_bids(shop, date_msk, snapshot_at, campaign_id, products):
     return out
 
 
+def promo_flag(value):
+    if value is None:
+        return None
+    return {"1": 1, "0": 0, "true": 1, "false": 0}.get(str(value).strip().lower())
+
+
 def parse_cpo_bids(shop, date_msk, snapshot_at, products):
     out = []
     for p in products or []:
@@ -323,7 +329,7 @@ def parse_cpo_bids(shop, date_msk, snapshot_at, products):
         prev = p.get("previousBid") or {}
         out.append({"shop": shop, "date_msk": date_msk, "snapshot_at": snapshot_at, "campaign_id": "search_promo",
                     "sku": sku, "payment": "CPO", "bid": _f(p.get("bid")), "bid_rub": _f(p.get("bidPrice")),
-                    "enabled": 1 if p.get("searchPromoStatus") else 0, "visibility_index": p.get("visibilityIndex"),
+                    "enabled": promo_flag(p.get("searchPromoStatus")), "visibility_index": p.get("visibilityIndex"),
                     "bid_changed_at": prev.get("updatedAt")})
     return out
 
@@ -337,6 +343,37 @@ def run_bids(ctx):
     ids = [r["campaign_id"] for r in db.rows(
         """SELECT campaign_id FROM ad_campaigns WHERE shop=? AND date_msk=? AND adv_object_type='SKU'
            AND state='CAMPAIGN_STATE_RUNNING'""", (ctx.code, ctx.date_msk))]
+    return read_bids(ctx, ids, snap, lambda rows: db.upsert("snap_ad_bid", rows))
+
+
+@register(name="ad_control", title="Реклама: история настроек вместе с ценами", group="ads",
+          kind="snapshot", schedule="prices", needs="ads", api="performance", order=64,
+          tables=["snap_ad_control"])
+def run_control(ctx):
+    """Читаем настройки, не заказывая повторно расходные отчёты.
+    Один полный снимок на слот. Не принимаем частичный ответ за отключение рекламы.
+    """
+    saved = db.rows("SELECT COUNT(*) AS n FROM snap_ad_control WHERE shop=? AND slot=?",
+                    (ctx.code, ctx.slot))[0]["n"]
+    if saved:
+        return saved  # повтор после успешного слота не смешивает два состава кампании
+    snap = config.iso(config.now_utc())
+    data = parse_campaigns(ctx.code, ctx.date_msk, campaigns(ctx))
+    ids = [r["campaign_id"] for r in data if r["adv_object_type"] == "SKU"
+           and r["state"] == "CAMPAIGN_STATE_RUNNING"]
+    rows = [dict(r, sku=0, payment=r["payment_type"]) for r in data]
+
+    def append(batch):
+        rows.extend(batch)
+        return len(batch)
+
+    read_bids(ctx, ids, snap, append, strict=True)
+    for r in rows:
+        r.update(slot=ctx.slot, snapshot_at=snap)
+    return db.upsert("snap_ad_control", rows)
+
+
+def read_bids(ctx, ids, snap, save, strict=False):
     n, errors = 0, []
     for cid in ids:
         page = 1
@@ -344,7 +381,7 @@ def run_bids(ctx):
             while True:
                 r = ctx.perf.get("/api/client/campaign/%s/v2/products" % cid, {"page": page, "pageSize": 100})
                 part = r.get("products") or []
-                n += db.upsert("snap_ad_bid", parse_cpc_bids(ctx.code, ctx.date_msk, snap, cid, part))
+                n += save(parse_cpc_bids(ctx.code, ctx.date_msk, snap, cid, part))
                 if len(part) < 100:
                     break
                 page += 1
@@ -357,13 +394,13 @@ def run_bids(ctx):
             while True:
                 r = ctx.perf.post("/api/client/campaign/search_promo/v2/products", {"page": page, "pageSize": 100})
                 part = r.get("products") or []
-                n += db.upsert("snap_ad_bid", parse_cpo_bids(ctx.code, ctx.date_msk, snap, part))
+                n += save(parse_cpo_bids(ctx.code, ctx.date_msk, snap, part))
                 if len(part) < 100:
                     break
                 page += 1
         except ApiError as e:
             errors.append("оплата за заказ: %s" % e)
             log.warning("%s: ставки «оплата за заказ»: %s", ctx.code, e)
-    if errors and not n:
+    if errors and (strict or not n):
         raise ApiError(0, "; ".join(errors)[:900], "ads_bids")
     return n
