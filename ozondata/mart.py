@@ -4,7 +4,7 @@
 Снимки: «на конец дня» = последний снимок этой даты по Москве.
 """
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from . import competitors, config, db
 from .discount import is_real_action
@@ -693,6 +693,15 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
     q += fsql
     args += fargs
     rows = db.rows(q + " ORDER BY shop, sku, date_msk", args)
+    # сегодняшний день (по Москве) ещё не закончен: расход на рекламу идёт и ночью, а заказов ночью мало,
+    # поэтому ДРР и доли за неполный день завышены. У отношений (ДРР, доли, средние цены) его не берём в «итого
+    # за период», если есть полные дни; суммы (₽, шт) считают его как есть — «на сейчас». Отметка partial —
+    # интерфейс рисует день отдельно.
+    today = config.now_msk().strftime("%Y-%m-%d")
+    partial = None
+    if date_from <= today <= date_to and any(r["date_msk"] == today for r in rows):
+        partial = {"date": today, "until": _data_until(shop, today)}
+    skip = today if partial and ratio and any(r["date_msk"] != today for r in rows) else None
     items = {}
     day_parts = defaultdict(list)
     grp_parts = defaultdict(lambda: defaultdict(list))   # (магазин, группа) → дата → части
@@ -704,7 +713,8 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
         if r["v"] is not None:
             it["values"][r["date_msk"]] = r["v"]
         part = (r["n"], r["d"]) if ratio else r["v"]
-        it["_p"].append(part)
+        if r["date_msk"] != skip:
+            it["_p"].append(part)
         day_parts[r["date_msk"]].append(part)
         if r["group_key"]:
             grp_parts[(r["shop"], r["group_key"])][r["date_msk"]].append(part)
@@ -720,10 +730,10 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
 
     def period_total(by_day):
         if level:      # остаток: в среднем за день от суммы по товарам
-            vals = [day_total(ps) for ps in by_day.values()]
+            vals = [day_total(ps) for d, ps in by_day.items() if d != skip]
             vals = [v for v in vals if v is not None]
             return sum(vals) / len(vals) if vals else None
-        return total([p for ps in by_day.values() for p in ps])
+        return total([p for d, ps in by_day.items() if d != skip for p in ps])
 
     def total(parts):
         if ratio:
@@ -754,7 +764,23 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
     if shop:
         no_data = [x for x in no_data if x == shop]
     return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups,
-            "schemes": list(schemes or []), "schemes_unknown": no_data}
+            "schemes": list(schemes or []), "schemes_unknown": no_data, "partial": partial,
+            "partial_excluded": bool(skip)}
+
+
+def _data_until(shop, day):
+    """До какого времени (по Москве, ЧЧ:ММ) собраны заказы за день: последняя запись отправлений этого дня."""
+    q = "SELECT MAX(collected_at) t FROM hist_posting_item WHERE date_msk=?"
+    args = [day]
+    if shop:
+        q += " AND shop=?"
+        args.append(shop)
+    r = db.rows(q, args)
+    t = r[0]["t"] if r else None
+    try:
+        return datetime.fromisoformat(t.replace("Z", "+00:00")).astimezone(config.MSK).strftime("%H:%M") if t else None
+    except ValueError:
+        return None
 
 
 def day_summary(day):

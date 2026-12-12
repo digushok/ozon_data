@@ -277,6 +277,12 @@ main { padding-bottom: 60px; }
   .tabs button { white-space: nowrap; padding: 7px 14px; }
 }
 .heat tr.total td { background: #f5f6fa; border-bottom: 2px solid var(--line); }
+/* сегодняшний (неполный) день */
+.heat td.part, .heat th.part, .heat tr.total td.part { background: repeating-linear-gradient(135deg, #f6f7fa 0 6px, #eef0f5 6px 12px); color: var(--muted); font-style: italic; }
+.part-band { fill: #eef0f5; opacity: .7; }
+.part-msg { color: var(--muted); margin: 4px 0 0; max-width: 760px; }
+.tip .part-note { display: block; color: var(--muted); font-style: italic; font-size: 12px; }
+.pc-days b.part { color: var(--muted); font-style: italic; font-weight: 400; }
 .chart-legend i.dash, .sw i.dash, .tip i.dash { width: 16px; height: 0; border: 0; border-top: 2px dashed #3d4150; border-radius: 0; }
 .tip .tot { border-bottom: 1px solid var(--line); padding-bottom: 3px; margin-bottom: 3px; }
 
