@@ -94,6 +94,11 @@ async function drawAnalytics() {
     ` · <span class="link" onclick="showTab('settings')">изменить</span>` : "";
   $("#anTitle").textContent = AN.metrics.length === 1 ? m0.title : `${AN.metrics.length} показателя — у каждого своя шкала`;
   $("#anSub").textContent = `${items.length} товаров · ${AN.data.dates.length} дн · ${shopSel() ? shopName(shopSel()) : "все магазины"}`;
+  const pt = AN.data.partial;
+  $("#anPartial").innerHTML = pt ? `Сегодня (${shortDay(pt.date)}) день ещё не закончен${pt.until ? `, заказы собраны до ${esc(pt.until)}` : ""}: ` +
+    `реклама тратится и ночью, а заказов ночью мало — ДРР и доли за сегодня выше, чем будут к концу дня. ` +
+    "В «итого за период» у ДРР и долей сегодня не входит." : "";
+  $("#anPartial").classList.toggle("hidden", !pt);
   renderMetricBtn();
   renderSelection();
 }
@@ -271,6 +276,10 @@ function niceTicks(lo, hi, n = 5, minStep = 0) {
 
 // Небольшие графики друг под другом: у каждого показателя своя шкала, ось дат общая, перекрестие — во всех сразу.
 // Наведите на товар в легенде (или нажмите) — его линия выделится во всех панелях, остальные побледнеют.
+// сегодняшний (неполный) день: дата или null
+function partialDay() { return AN.data?.partial?.date || null; }
+function partialNote() { const p = AN.data?.partial; return p ? "день не закончен" + (p.until ? ", данные до " + p.until : "") : ""; }
+
 function renderChart() {
   const box = $("#anChart");
   const dates = AN.data.dates;
@@ -290,7 +299,11 @@ function renderChart() {
     const series = keys.map((k) => valOf(mid, k)).filter(Boolean);
     const total = AN.showTotal && !["sum", "level"].includes(m.agg) && Object.keys(d.summary?.values || {}).length
       ? { key: "__total", values: d.summary.values } : null;
-    const vals = series.concat(total ? [total] : []).flatMap((s) => Object.values(s.values));
+    const pd = partialDay();
+    const allVals = series.concat(total ? [total] : []).flatMap((s) => Object.values(s.values));
+    // неполный день не растягивает шкалу у ДРР и долей (там он завышен) — точка прижимается к краю
+    const full = m.agg === "ratio" && pd ? series.concat(total ? [total] : []).flatMap((s) => Object.entries(s.values).filter(([dd]) => dd !== pd).map(([, v]) => v)) : allVals;
+    const vals = full.length ? full : allVals;
     const head = `<div class="ph"><b>${n > 1 ? `<em>${pi + 1}</em>` : ""}${esc(m.title)}</b>` +
       (d.summary?.total != null ? `<span>итого за период: ${esc(fmtV(d.summary.total, m.unit))}</span>` : "") + `</div>`;
     if (!vals.length) {
@@ -301,27 +314,41 @@ function renderChart() {
     if (["int", "rub"].includes(m.unit) && lo > 0) lo = 0;     // штуки и рубли — от нуля, чтобы не преувеличивать колебания
     const ticks = m.unit === "color" ? [1, 2, 3, 4] : niceTicks(lo, hi, n > 2 ? 3 : 4, m.unit === "int" ? 1 : 0);
     lo = ticks[0]; hi = ticks[ticks.length - 1];
-    const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1));
+    const y = (v) => Math.max(T, Math.min(H - B, T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1))));
     let g = ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="gl"/><text x="${L - 8}" y="${y(t) + 4}" class="ax" text-anchor="end">${esc(fmtV(t, m.unit))}</text>`).join("");
+    const pi_ = pd ? dates.indexOf(pd) : -1;
+    if (pi_ >= 0) {
+      const half = dates.length > 1 ? (W - L - R) / (dates.length - 1) / 2 : 20;
+      const x0 = Math.max(L, x(pi_) - half), x1 = Math.min(W - R, x(pi_) + half);
+      g += `<rect x="${x0}" y="${T}" width="${x1 - x0}" height="${H - T - B}" class="part-band"><title>${esc(partialNote())}</title></rect>`;
+    }
     g += dates.map((dd, i) => (i % every === 0 ? `<text x="${x(i)}" y="${H - 7}" class="ax" text-anchor="middle">${shortDay(dd)}</text>` : "")).join("");
     const line = (vs) => {
       let path = "", pen = false;
-      dates.forEach((dd, i) => { const v = vs[dd]; if (v == null) { pen = false; return; } path += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = true; });
+      dates.forEach((dd, i) => { const v = vs[dd]; if (v == null || dd === pd) { pen = false; return; } path += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = true; });
       return path;
+    };
+    // к неполному дню — пунктир от предыдущего дня и пустая точка
+    const tail = (vs, c, w) => {
+      const i = pd ? dates.indexOf(pd) : -1;
+      if (i < 0 || vs[pd] == null) return "";
+      const prev = i > 0 && vs[dates[i - 1]] != null ? `<path d="M${x(i - 1).toFixed(1)} ${y(vs[dates[i - 1]]).toFixed(1)}L${x(i).toFixed(1)} ${y(vs[pd]).toFixed(1)}" fill="none" stroke="${c}" stroke-width="${w}" stroke-dasharray="3 4" stroke-linecap="round" opacity=".7"/>` : "";
+      return prev + `<circle cx="${x(i)}" cy="${y(vs[pd])}" r="3.5" fill="#fff" stroke="${c}" stroke-width="2"/>`;
     };
     for (const s of series) {
       const c = colorOf(s.key);
       g += `<g class="sr" data-k="${esc(s.key)}"><path d="${line(s.values)}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
       // одиночные точки (день без соседей) видны всегда, остальные — если дней мало
+      g += tail(s.values, c, 2.5);
       dates.forEach((dd, i) => {
         const v = s.values[dd];
-        if (v == null) return;
+        if (v == null || dd === pd) return;
         const lone = s.values[dates[i - 1]] == null && s.values[dates[i + 1]] == null;
         if (dots || lone) g += `<circle cx="${x(i)}" cy="${y(v)}" r="${dots ? 3.5 : 3}" fill="${c}" stroke="#fff" stroke-width="1.5"/>`;
       });
       g += `</g>`;
     }
-    if (total) g += `<g class="sr" data-k="__total"><path d="${line(total.values)}" fill="none" stroke="${TOTAL_INK}" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/></g>`;
+    if (total) g += `<g class="sr" data-k="__total"><path d="${line(total.values)}" fill="none" stroke="${TOTAL_INK}" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/>${tail(total.values, TOTAL_INK, 2)}</g>`;
     g += `<line class="cross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/>`;
     html += `<div class="panel" data-p="${pi}">${n > 1 ? head : ""}<svg width="${W}" height="${H}" role="img" aria-label="${esc(m.title)}">${g}` +
       `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" class="hit"/></svg><div class="tip hidden"></div></div>`;
@@ -341,7 +368,7 @@ function renderChart() {
     const tip = $(`#anChart .panel[data-p="${P.pi}"] .tip`);
     const rows = P.series.map((s) => [s, s.values[dd]]).sort((a, b) => (b[1] ?? -Infinity) - (a[1] ?? -Infinity));
     const head = P.total ? `<div class="tot"><i class="dash"></i><span>Итого</span><b>${P.total.values[dd] == null ? "—" : esc(fmtV(P.total.values[dd], P.m.unit))}</b></div>` : "";
-    tip.innerHTML = `<b>${shortDay(dd)}.${dd.slice(0, 4)} · ${esc(P.m.title)}</b>` + head + rows.map(([s, v]) => `<div class="${AN.hl === s.key ? "hl" : ""}"><i style="background:${colorOf(s.key)}"></i><span>${esc(label(s))}</span><b>${v == null ? "—" : esc(fmtV(v, P.m.unit))}</b></div>`).join("");
+    tip.innerHTML = `<b>${shortDay(dd)}.${dd.slice(0, 4)} · ${esc(P.m.title)}</b>` + (dd === partialDay() ? `<div class="part-note">${esc(partialNote())}</div>` : "") + head + rows.map(([s, v]) => `<div class="${AN.hl === s.key ? "hl" : ""}"><i style="background:${colorOf(s.key)}"></i><span>${esc(label(s))}</span><b>${v == null ? "—" : esc(fmtV(v, P.m.unit))}</b></div>`).join("");
     tip.classList.remove("hidden");
     const px = x(i) + 14, left = px + tip.offsetWidth > W ? Math.max(4, x(i) - tip.offsetWidth - 14) : px;
     tip.style.left = left + "px"; tip.style.top = (AN.metrics.length > 1 ? 30 : 8) + "px";
@@ -375,11 +402,13 @@ function renderAnTable() {
   const dates = AN.data.dates;
   const items = AN.sel.map((k) => AN.byKey[k] && Object.assign({}, AN.byKey[k], valOf(tm, k) || { values: {}, total: null })).filter(Boolean);
   // у групп и товаров разный масштаб (сумма по группе больше), поэтому цветовая шкала — своя для каждых
-  const range = (grp) => { const a = items.filter((i) => !!i.is_group === grp).flatMap((i) => Object.values(i.values || {})); return [Math.min(...a), Math.max(...a)]; };
+  const pd = partialDay();
+  const range = (grp) => { const a = items.filter((i) => !!i.is_group === grp).flatMap((i) => Object.entries(i.values || {}).filter(([d]) => d !== pd).map(([, v]) => v)); return [Math.min(...a), Math.max(...a)]; };
   const R = { true: range(true), false: range(false) };
   let lo, hi;
-  const cell = (v) => {
+  const cell = (v, d) => {
     if (v == null) return `<td class="hm none"></td>`;
+    if (d === pd) return `<td class="hm part" title="${esc(partialNote())}">${esc(fmtV(v, unit))}</td>`;
     const k = hi === lo ? 3 : Math.round(((v - lo) / (hi - lo)) * (HEAT.length - 1));
     return `<td class="hm" style="background:${HEAT[k]};color:${k >= 4 ? "#fff" : "var(--ink)"}">${esc(fmtV(v, unit))}</td>`;
   };
@@ -390,18 +419,18 @@ function renderAnTable() {
     if (it.is_group) {
       return `<tr class="grp-row"><td><span class="sw"><i style="background:${c || "transparent"}"></i></span></td>` +
         `<td class="nm"><b>Группа ${esc(it.group)}</b><span>${it.count} тов.${shopSel() ? "" : " · " + esc(shopName(it.shop))} · одной линией</span></td>` +
-        `<td class="r nw"><b>${esc(fmtV(it.total, unit))}</b></td>${dates.map((d) => cell(it.values[d])).join("")}` +
+        `<td class="r nw"><b>${esc(fmtV(it.total, unit))}</b></td>${dates.map((d) => cell(it.values[d], d)).join("")}` +
         `<td><button class="x" data-del="${esc(it.key)}" title="Убрать из выбора">×</button></td></tr>`;
     }
     return `<tr><td><span class="sw"><i style="background:${c || "transparent"}" title="${c ? "на графике" : "на графике только первые " + MAX_LINES}"></i></span></td>` +
       `<td class="nm"><b>${esc(it.offer_id || it.sku)}</b><span>${esc(it.name || "")}${shopSel() ? "" : " · " + esc(shopName(it.shop))}</span></td>` +
-      `<td class="r nw"><b>${esc(fmtV(it.total, unit))}</b></td>${dates.map((d) => cell(it.values[d])).join("")}` +
+      `<td class="r nw"><b>${esc(fmtV(it.total, unit))}</b></td>${dates.map((d) => cell(it.values[d], d)).join("")}` +
       `<td><button class="x" data-del="${esc(it.key)}" title="Убрать из выбора">×</button></td></tr>`;
   }).join("");
   const empty = items.length ? "" : `<tr><td></td><td colspan="${dates.length + 3}" class="muted small" style="padding:18px 8px">Товары не выбраны — нажмите «Товары» вверху и найдите нужные по названию, артикулу или SKU.</td></tr>`;
   $("#anCards").innerHTML = anCards(items, dates, tm, unit);
   $$("#anCards button[data-del]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); toggleSel(b.dataset.del); }));
-  $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th><th class="r">Итог</th>${dates.map((d) => `<th class="r">${shortDay(d)}</th>`).join("")}<th></th></tr></thead><tbody>${totalRow(dates, tm)}${body}${empty}</tbody></table>`;
+  $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th><th class="r">Итог</th>${dates.map((d) => d === pd ? `<th class="r part" title="${esc(partialNote())}">${shortDay(d)}*</th>` : `<th class="r">${shortDay(d)}</th>`).join("")}<th></th></tr></thead><tbody>${totalRow(dates, tm)}${body}${empty}</tbody></table>`;
   $("#anTotalCb")?.addEventListener("change", (e) => { AN.showTotal = e.target.checked; renderChart(); });
   $$("#anTable button[data-del]").forEach((b) => b.addEventListener("click", () => toggleSel(b.dataset.del)));
 }
@@ -418,7 +447,7 @@ function sparkline(values, dates, color) {
 }
 
 function anCards(items, dates, tm, unit) {
-  const days = (vals) => `<div class="pc-days">${dates.slice().reverse().map((d) => `<span>${shortDay(d)}</span><b>${esc(fmtV(vals[d], unit)) || "—"}</b>`).join("")}</div>`;
+  const days = (vals) => `<div class="pc-days">${dates.slice().reverse().map((d) => `<span>${shortDay(d)}${d === partialDay() ? "*" : ""}</span><b${d === partialDay() ? ' class="part"' : ""}>${esc(fmtV(vals[d], unit)) || "—"}</b>`).join("")}</div>`;
   const sm = AN.datas[tm].summary;
   const total = sm && AN.data.items.length ? `<details class="pc total"><summary><div class="pc-h"><b>Итого по всем ${AN.datas[tm].items.length} товарам</b>` +
     `<span class="pc-v">${esc(fmtV(sm.total, unit))}</span></div>${sparkline(sm.values, dates, TOTAL_INK)}</summary>${days(sm.values)}</details>` : "";
@@ -441,7 +470,7 @@ function totalRow(dates, tm) {
     : agg === "level" ? "сумма по товарам за день, итог — в среднем за день" : "среднее по товарам";
   return `<tr class="total"><td>${canLine ? `<label class="sw" title="Линия «Итого» на графике"><input type="checkbox" id="anTotalCb" ${AN.showTotal ? "checked" : ""}><i class="dash"></i></label>` : ""}</td>` +
     `<td class="nm"><b>Итого по всем ${AN.datas[tm].items.length} товарам</b><span>${how}</span></td><td class="r nw"><b>${esc(fmtV(sm.total, unit))}</b></td>` +
-    dates.map((d) => `<td class="r nw">${esc(fmtV(sm.values[d], unit))}</td>`).join("") + `<td></td></tr>`;
+    dates.map((d) => `<td class="r nw${d === partialDay() ? " part" : ""}">${esc(fmtV(sm.values[d], unit))}</td>`).join("") + `<td></td></tr>`;
 }
 
 function anCsv() {
