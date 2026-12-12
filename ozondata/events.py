@@ -32,6 +32,13 @@ AUTO_TYPES = {
     "competitor_stock": "Конкурент WB: наличие",
 }
 MANUAL_TYPES = {
+    "installment_on": "Рассрочка подключена (Стало — стоимость в %)",
+    "installment_off": "Рассрочка отключена",
+    "bid_manual": "Ставка за клик вручную (было / стало, ₽)",
+    "ads_on": "Реклама включена вручную",
+    "ads_off": "Реклама отключена вручную",
+    "review_score": "Оценка товара вручную (было / стало)",
+    "review_count": "Число отзывов вручную (было / стало)",
     "card_fail": "Сбой карточки",
     "returns_unchecked": "Непроверенные возвраты на склад",
     "cluster_refused": "Кластер не принимает поставку",
@@ -561,6 +568,27 @@ def rebuild(shop):
 
 # ---------------- ручные события и выборка для интерфейса ----------------
 
+def validated_action(b):
+    b = dict(b)
+    typ = b.get("type")
+    limits = {"installment_on": (0, 100), "bid_manual": (0, math.inf),
+              "review_score": (1, 5), "review_count": (0, math.inf)}
+    if typ in limits:
+        lo, hi = limits[typ]
+        for key in ("new_value", "old_value"):
+            raw = b.get(key)
+            if typ == "installment_on" and (key == "old_value" or raw in (None, "")):
+                continue  # неизвестная стоимость не означает бесплатную рассрочку
+            try:
+                v = float(str(raw).strip().replace(",", "."))
+                if not math.isfinite(v) or not lo <= v <= hi or (typ == "review_count" and not v.is_integer()):
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Проверьте значения «Было» и «Стало» для события " + MANUAL_TYPES[typ]) from None
+            b[key] = str(v)
+    return b
+
+
 def save_manual(b):
     shop = b["shop"]
     key = b.get("event_key")
@@ -571,6 +599,7 @@ def save_manual(b):
     typ = b.get("type") or "other"
     if typ not in MANUAL_TYPES:
         raise ValueError("Тип ручного события: " + ", ".join(MANUAL_TYPES))
+    b = validated_action(b)
     t = msk_to_ts(b["at_msk"])
     scope = b.get("scope") or ("sku" if b.get("sku") else "group" if b.get("group_key") else "shop")
     sku = int(b["sku"]) if scope == "sku" and str(b.get("sku") or "").strip() else None
