@@ -169,7 +169,7 @@ def run_campaigns(ctx):
 
 @register(name="ads_today", title="Реклама: расход за сегодня и вчера (для уведомлений)", group="ads",
           kind="history", schedule="prices", needs="ads", api="performance", order=64,
-          tables=["hist_ad_campaign_day"])
+          tables=["hist_ad_campaign_day", "snap_ad_spend"])
 def run_today(ctx):
     """Каждые N часов (вместе со снимками цен): расход кампаний за вчера и сегодня «пока что» — чтобы
     уведомление о резком росте расхода (adalert) пришло в тот же день, а не утром после ежедневного сбора.
@@ -177,9 +177,17 @@ def run_today(ctx):
     today = date.fromisoformat(ctx.date_msk)
     r = ctx.perf.get("/api/client/statistics/daily/json",
                      {"dateFrom": (today - timedelta(days=1)).isoformat(), "dateTo": today.isoformat()})
-    return db.upsert("hist_ad_campaign_day", parse_campaign_days(
-        ctx.code, perfreport.iter_rows(r), ["title", "views", "clicks", "expense", "avg_bid", "orders",
-                                             "orders_money"]))
+    rows = parse_campaign_days(ctx.code, perfreport.iter_rows(r), ["title", "views", "clicks", "expense", "avg_bid",
+                                                                   "orders", "orders_money"])
+    n = db.upsert("hist_ad_campaign_day", rows)
+    # ход дня: сколько потрачено к этому часу (для сравнения «к этому часу» с прошлыми днями)
+    now = config.now_msk()
+    snap = config.iso(config.now_utc())
+    n += db.upsert("snap_ad_spend", [{"shop": ctx.code, "snapshot_at": snap, "date_msk": r_["date_msk"],
+                                      "minute": now.hour * 60 + now.minute, "campaign_id": r_["campaign_id"],
+                                      "expense": r_.get("expense") or 0}
+                                     for r_ in rows if r_["date_msk"] == now.date().isoformat()])
+    return n
 
 
 # ---------------- оплата за клик: товары по дням ----------------

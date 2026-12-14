@@ -103,6 +103,58 @@ class AdAlertTest(DataTest):
         self.assertEqual(r["status"], "ok", r["summary"])
         today = config.now_msk().date().isoformat()
         self.assertTrue(db.rows("SELECT 1 FROM hist_ad_campaign_day WHERE shop='M1' AND date_msk=?", (today,)))
+        self.assertTrue(db.rows("SELECT 1 FROM snap_ad_spend WHERE shop='M1' AND date_msk=?", (today,)))
         from ozondata import collectors
         self.assertIn("ads_today", [c.name for c in collectors.select("all", "prices")])
         self.assertTrue(os.path.exists(os.path.join(config.DATA_DIR, adalert.ALERTS_FILE)))
+
+
+class ByHourTest(DataTest):
+    """С 1.14.0: сегодня — расход к этому часу против прошлых дней к тому же часу (по снимкам snap_ad_spend)."""
+
+    def fill(self, today_by_15, snaps_days=7):
+        hist, snaps = [], []
+        for i in range(8):
+            d = day(i)
+            full = 72000 if i < 7 else today_by_15
+            hist.append({"shop": "M1", "date_msk": d, "campaign_id": "6", "title": "6 сд", "expense": full})
+            if i < 7 - snaps_days:
+                continue
+            # обычный день: к 15:00 потрачено 30% суток (ночью реклама почти не тратит)
+            for m, share in ((180, 0.02), (360, 0.05), (540, 0.1), (720, 0.2), (900, 0.3), (1080, 0.5), (1260, 0.8)):
+                if i == 7 and m > 900:
+                    break
+                v = today_by_15 if i == 7 and m == 900 else full * share if i < 7 else 72000 * share
+                snaps.append({"shop": "M1", "snapshot_at": "%sT%02d:00:00Z" % (d, m // 60), "date_msk": d,
+                              "minute": m, "campaign_id": "6", "expense": v})
+        db.upsert("hist_ad_campaign_day", hist)
+        db.upsert("snap_ad_spend", snaps)
+        db.upsert("snap_ad_bid", [{"shop": "M1", "date_msk": day(7), "snapshot_at": "x", "campaign_id": "6",
+                                   "sku": 1, "payment": "CPC"}])
+        db.upsert("sku_groups", [{"shop": "M1", "sku": 1, "group_key": "6сд", "group_name": "6 сд"}])
+
+    def test_spike_by_this_hour(self):
+        # к 15:00 потрачено 60 тыс.: меньше целого обычного дня (72 тыс.), но к этому часу обычно 21,6 тыс. — ×2,8
+        self.fill(60000)
+        adalert.rebuild("M1", today=day(7))
+        g = [a for a in adalert.active(today=day(7)) if a["kind"] == "group"]
+        self.assertEqual(len(g), 1)
+        self.assertAlmostEqual(g[0]["baseline"], 21600)
+        self.assertIn("сегодня к 15:00", g[0]["text"])
+        self.assertIn("обычно к этому часу 22 тыс. ₽", g[0]["text"])
+
+    def test_normal_pace_no_alert(self):
+        self.fill(25000)          # к 15:00 обычно 21,6 тыс. — ×1,16, не скачок
+        self.assertEqual(adalert.rebuild("M1", today=day(7)), 0)
+
+    def test_between_snapshots_and_fallback(self):
+        s = {"days": {"d": 1000}, "snaps": {"d": {(540, "a"): 100, (720, "b"): 300, (1260, "c"): 900}}}
+        self.assertAlmostEqual(adalert.spent_by(s, "d", 630, True), 200)
+        self.assertAlmostEqual(adalert.spent_by(s, "d", 1350, True), 950)      # к итогу дня в 24:00
+        self.assertIsNone(adalert.spent_by(s, "d", 1350, False))                # день не закончился
+        self.assertIsNone(adalert.spent_by(s, "d", 1000, True))                 # между снимками 9 ч — не знаем
+        # снимков прошлых дней мало — как раньше, с целым обычным днём
+        self.fill(160000, snaps_days=1)
+        adalert.rebuild("M1", today=day(7))
+        g = [a for a in adalert.active(today=day(7)) if a["kind"] == "group"]
+        self.assertIn("обычно 72 тыс. ₽ в день", g[0]["text"])
