@@ -584,6 +584,18 @@ class Handler(BaseHTTPRequestHandler):
             if name.endswith(".zip") and os.path.isfile(path):
                 return self._file(path, name, "application/zip")
             return self._send(404, {"error": "нет файла"})
+        if p == "/alerts/dismiss":
+            # «Понятно, скрыть везде» из уведомления Windows (программа «Уведомления Ozon») — открывается в браузере
+            from . import adalert
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            r = adalert.dismiss({"all": True} if q.get("all") else {"ids": q.get("id") or []})
+            left = len(r["alerts"])
+            return self._send(200, """<!doctype html><meta charset="utf-8"><title>Скрыто</title>
+<body style="font:16px system-ui,sans-serif;max-width:560px;margin:60px auto;color:#1d2a25">
+<h2>Уведомление скрыто во всех программах</h2><p>%s</p><p><a href="/">Открыть «Статистику Ozon»</a></p>
+<p style="color:#777">Эту вкладку можно закрыть.</p></body>""" % (
+                "Других уведомлений нет." if not left else "Ещё уведомлений: %d — они на плашке в программах." % left),
+                ctype="text/html; charset=utf-8")
         if p == "/download/ozon.db":
             return self._backup(["db"])
         if p == "/download/backup":

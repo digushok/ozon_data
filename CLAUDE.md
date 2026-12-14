@@ -26,5 +26,8 @@
 - Заявки на поставку FBO (только чтение) — сбор `collectors/supply.py` (закрытые не перезапрашиваются), витрины
   `mart_supply_eta` и `supply_lead_time` — `ozondata/supply.py`, для «Поставок» — `/api/supply`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
+- Уведомления о росте расхода на рекламу — `ozondata/adalert.py` (`ads_alert`, `snap_ad_spend`, `alerts.json` для соседей,
+  `/api/alerts`, `/alerts/dismiss`); Windows-программа «Уведомления Ozon» — `notifier/` (своя сборка `notifier.yml`,
+  выпуск `notifier-vX.Y.Z`, номер — `VERSION` в `ozon_alerts.py`).
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.
