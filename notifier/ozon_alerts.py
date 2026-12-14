@@ -11,6 +11,7 @@
 import base64
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -21,9 +22,9 @@ import urllib.request
 from xml.sax.saxutils import escape
 
 APP = "Уведомления Ozon"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 AUMID = "digushok.OzonAlerts"          # имя отправителя уведомлений Windows (регистрируется в HKCU)
-DEFAULT_URL = ""                       # спрашивается при первом запуске (адрес, по которому открывают «Статистику»)
+DEFAULT_URL = "https://kucha.tailc40790.ts.net:10000"     # «Статистика» через Tailscale (поменять — в меню значка)
 POLL_SEC = 120
 RENOTIFY_GROWTH = 1.5
 
@@ -38,13 +39,23 @@ def settings_path():
     return os.path.join(data_dir(), "settings.json")
 
 
+def norm_url(v):
+    """«https://https//kucha…:10000/» (вставили адрес поверх «https://») → «https://kucha…:10000»."""
+    v = str(v or "").strip()
+    m = re.match(r"^(?:\s*(https?)\s*:?/*)+", v, re.I)
+    scheme = (m.group(1).lower() if m else "https")
+    rest = v[m.end():] if m else v
+    rest = rest.strip().strip("/")
+    return "%s://%s" % (scheme, rest) if rest else ""
+
+
 def load_settings():
     try:
         with open(settings_path(), encoding="utf-8") as f:
             s = json.load(f)
     except (OSError, ValueError):
         s = {}
-    s.setdefault("url", DEFAULT_URL)
+    s["url"] = norm_url(s.get("url")) or DEFAULT_URL
     s.setdefault("shown", {})            # id уведомления → расход, при котором показали
     return s
 
@@ -220,13 +231,13 @@ class Notifier:
             root.withdraw()
             root.attributes("-topmost", True)
             v = simpledialog.askstring(APP, "Адрес «Статистики Ozon» — как в браузере,\nнапример https://<компьютер>.<сеть>.ts.net:10000",
-                                       initialvalue=self.s["url"] or "https://", parent=root)
+                                       initialvalue=self.s["url"], parent=root)
             root.destroy()
         except Exception as e:
             self.log("окно адреса: %s" % e)
             return
-        if v and v.strip().startswith(("http://", "https://")):
-            self.s["url"] = v.strip().rstrip("/")
+        if v and norm_url(v):
+            self.s["url"] = norm_url(v)
             save_settings(self.s)
             self.wake.set()
 
@@ -282,8 +293,6 @@ class Notifier:
             M("Выход", self.quit))
         self.icon = pystray.Icon("ozon_alerts", img, APP, menu)
         threading.Thread(target=self.loop, daemon=True).start()
-        if not self.s["url"]:
-            threading.Thread(target=self.ask_url, daemon=True).start()    # первый запуск — спросить адрес
         self.icon.run()
 
 

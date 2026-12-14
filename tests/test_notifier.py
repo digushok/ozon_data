@@ -39,13 +39,23 @@ class NotifierLogicTest(DataTest):
         self.assertEqual(base64.b64decode(b64).decode("utf-8"), x)
         self.assertIn("CreateToastNotifier('%s')" % N.AUMID, ps)
 
+    def test_norm_url(self):
+        good = "https://kucha.tailc40790.ts.net:10000"
+        for v in ("https://https://kucha.tailc40790.ts.net:10000/", "https://https//kucha.tailc40790.ts.net:10000/",
+                  " kucha.tailc40790.ts.net:10000 ", "HTTPS://kucha.tailc40790.ts.net:10000//", good):
+            self.assertEqual(N.norm_url(v), good, v)
+        self.assertEqual(N.norm_url("http://127.0.0.1:8769/"), "http://127.0.0.1:8769")
+        self.assertEqual(N.norm_url("https://"), "")
+
     def test_settings_roundtrip(self):
         os.environ["APPDATA"] = self.dir
         s = N.load_settings()
-        self.assertEqual(s["url"], "")
+        self.assertEqual(s["url"], N.DEFAULT_URL)
         s["shown"]["x"] = 5.0
+        s["url"] = "https://https//kucha.tailc40790.ts.net:10000/"      # сохранённый кривой адрес 1.0.0
         N.save_settings(s)
         self.assertEqual(N.load_settings()["shown"], {"x": 5.0})
+        self.assertEqual(N.load_settings()["url"], N.DEFAULT_URL)
 
 
 class DismissPageTest(DataTest):
