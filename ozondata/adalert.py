@@ -4,8 +4,9 @@
 Уведомление, если расход ≥ ads_alert_factor × обычный и больше обычного хотя бы на ads_alert_min_rub ₽.
 Считается по магазину целиком и по группам SKU (кампания «оплата за клик», все товары которой в одной группе,
 относится к этой группе; кампания со смешанными товарами или «оплата за заказ» — отдельной строкой по названию).
-Сегодняшний день проверяется по расходу «пока что» (сбор ads_today каждые N часов): срабатывает, когда за
-неполный день уже потрачено больше порога.
+Сегодняшний день (с 1.14.0) — «к этому часу»: расход к часу последнего снимка (сбор ads_today каждые N часов
+пишет snap_ad_spend) против расхода прошлых дней к тому же часу (их снимки, между снимками — по прямой, итог дня —
+точка 24:00). Пока прошлых дней со снимками меньше трёх — сравнение с целым обычным днём, как в 1.13.0.
 
 Источник — hist_ad_campaign_day (Performance /statistics/daily/json). Уведомления — таблица ads_alert;
 действующие (сегодня и вчера, не скрытые) выгружаются в DATA_DIR/alerts.json — его читают соседние программы
@@ -60,18 +61,69 @@ def series(shop, d_from, d_to):
         """SELECT campaign_id, title, MAX(date_msk) d FROM ad_campaigns WHERE shop=? AND title IS NOT NULL
            GROUP BY campaign_id""", (shop,))}
     cg = _campaign_groups(shop, (date.fromisoformat(d_to) - timedelta(days=30)).isoformat())
-    out = {"shop": {"kind": "shop", "title": "весь магазин", "days": {}}}
-    for r in rows:
-        d, cid, e = r["date_msk"], str(r["campaign_id"]), r["e"] or 0
-        out["shop"]["days"][d] = out["shop"]["days"].get(d, 0) + e
+    out = {"shop": {"kind": "shop", "title": "весь магазин", "days": {}, "snaps": {}}}
+
+    def subject(cid, title=None):
         if cid in cg:
             key, title, kind = "g:" + cg[cid][0], cg[cid][1], "group"
         else:
             key, kind = "c:" + cid, "campaign"
-            title = "кампания «%s»" % (titles.get(cid) or r["title"] or cid)
-        s = out.setdefault(key, {"kind": kind, "title": title, "days": {}})
+            title = "кампания «%s»" % (titles.get(cid) or title or cid)
+        return out.setdefault(key, {"kind": kind, "title": title, "days": {}, "snaps": {}})
+
+    for r in rows:
+        d, cid, e = r["date_msk"], str(r["campaign_id"]), r["e"] or 0
+        out["shop"]["days"][d] = out["shop"]["days"].get(d, 0) + e
+        s = subject(cid, r["title"])
         s["days"][d] = s["days"].get(d, 0) + e
+    # ход дня по снимкам: snaps[день][(минута, снимок)] = ₽ с начала дня; снимок есть у магазина — у остальных 0
+    taken = {}
+    for r in db.rows("""SELECT date_msk, snapshot_at, MAX(minute) m, campaign_id, SUM(COALESCE(expense,0)) e
+                        FROM snap_ad_spend WHERE shop=? AND date_msk BETWEEN ? AND ?
+                        GROUP BY date_msk, snapshot_at, campaign_id""", (shop, d_from, d_to)):
+        k = (r["m"], r["snapshot_at"])
+        taken.setdefault(r["date_msk"], set()).add(k)
+        for s in (out["shop"], subject(str(r["campaign_id"]))):
+            day = s["snaps"].setdefault(r["date_msk"], {})
+            day[k] = day.get(k, 0) + (r["e"] or 0)
+    for s in out.values():
+        for d, ks in taken.items():
+            day = s["snaps"].setdefault(d, {})
+            for k in ks:
+                day.setdefault(k, 0)
     return out
+
+
+MAX_GAP_MIN = 240      # к этому часу — только если соседние снимки дня не дальше 4 ч друг от друга
+
+
+def spent_by(s, day, minute, full_day):
+    """Сколько subject потратил в day к minute (по снимкам, между ними — по прямой). full_day — день закончился
+    и его итог (hist_ad_campaign_day) — точка 24:00. Нет снимков рядом — None."""
+    pts = [(0, 0.0)] + sorted((m, v) for (m, _), v in (s["snaps"].get(day) or {}).items())
+    if full_day:
+        pts.append((1440, s["days"].get(day, 0)))
+    lo = max((p for p in pts if p[0] <= minute), default=None)
+    hi = min((p for p in pts if p[0] >= minute), default=None)
+    if lo is None or hi is None or hi[0] - lo[0] > MAX_GAP_MIN:
+        return None
+    if hi[0] == lo[0]:
+        return hi[1]
+    return lo[1] + (hi[1] - lo[1]) * (minute - lo[0]) / (hi[0] - lo[0])
+
+
+def judge_hour(s, day, minute, value, cfg, all_days, skip=()):
+    """Сегодня к minute: value против расхода прошлых дней к тому же часу. → (обычно, раз) / None;
+    False — прошлых дней со снимками к этому часу мало (тогда сравнение с целым днём)."""
+    n = int(cfg["ads_alert_days"])
+    prev = [d for d in all_days if d < day and d not in skip][-n:]
+    base_v = [v for v in (spent_by(s, d, minute, True) for d in prev) if v is not None]
+    if sum(1 for v in base_v if v > 0) < MIN_BASE_DAYS:
+        return False
+    base = _median(base_v)
+    if base <= 0 or value < float(cfg["ads_alert_factor"]) * base or value - base < float(cfg["ads_alert_min_rub"]):
+        return None
+    return round(base, 2), round(value / base, 2)
 
 
 def judge(days, day, cfg, all_days, skip=()):
@@ -109,16 +161,25 @@ def rebuild(shop, today=None):
         for day in sorted(show):
             if day not in ser["shop"]["days"]:
                 continue
-            j = judge(s["days"], day, cfg, all_days, spikes)
+            value, minute, j = s["days"].get(day, 0), None, False
+            last = max((ser["shop"]["snaps"].get(day) or {}), default=None)
+            if day == today and last:
+                # сегодня — к часу последнего снимка против прошлых дней к тому же часу
+                minute = last[0]
+                value = s["snaps"][day].get(last, 0)
+                j = judge_hour(s, day, minute, value, cfg, all_days, spikes)
+            if j is False:          # снимков прошлых дней ещё мало — как раньше, с целым обычным днём
+                minute, value = None, s["days"].get(day, 0)
+                j = judge(s["days"], day, cfg, all_days, spikes)
             if not j:
                 continue
             spikes.add(day)
             found.append({"shop": shop, "date_msk": day, "subject": key, "kind": s["kind"], "title": s["title"],
-                          "expense": round(s["days"].get(day, 0), 2), "baseline": j[0], "ratio": j[1],
+                          "expense": round(value, 2), "baseline": j[0], "ratio": j[1], "at_minute": minute,
                           "partial": 1 if day == today else 0, "updated_at": now})
     # одна группа и есть почти весь расход магазина — строка «весь магазин» повторяла бы её
     big = {r["date_msk"] for r in found if r["kind"] != "shop"
-           and r["expense"] >= 0.8 * ser["shop"]["days"].get(r["date_msk"], 0)}
+           and r["expense"] >= 0.8 * _shop_value(ser["shop"], r)}
     found = [r for r in found if not (r["kind"] == "shop" and r["date_msk"] in big)]
     if found:
         db.upsert("ads_alert", found)
@@ -131,6 +192,13 @@ def rebuild(shop, today=None):
                                  (shop, r["date_msk"], r["subject"]))
     export()
     return len(found)
+
+
+def _shop_value(shop_s, r):
+    if r.get("at_minute") is None:
+        return shop_s["days"].get(r["date_msk"], 0)
+    return max((v for (m, _), v in (shop_s["snaps"].get(r["date_msk"]) or {}).items() if m == r["at_minute"]),
+               default=0)
 
 
 def ui_url():
@@ -172,10 +240,16 @@ def _rub(v):
 
 def text(r, shop_name, today):
     d = r["date_msk"]
-    when = "сегодня (пока что)" if d == today and r["partial"] else "%s.%s" % (d[8:10], d[5:7])
     who = shop_name if r["kind"] == "shop" else "%s, %s" % (shop_name, r["title"])
-    return "Реклама %s: %s за %s, обычно %s в день (×%s)" % (
-        who, _rub(r["expense"]), when, _rub(r["baseline"]), ("%.1f" % r["ratio"]).replace(".", ","))
+    x = ("%.1f" % r["ratio"]).replace(".", ",")
+    m = r["at_minute"] if "at_minute" in r.keys() else None
+    if m is not None:
+        hhmm = "%02d:%02d" % (m // 60, m % 60)
+        when = "сегодня к %s" % hhmm if d == today else "%s.%s к %s" % (d[8:10], d[5:7], hhmm)
+        return "Реклама %s: %s %s, обычно к этому часу %s (×%s)" % (who, _rub(r["expense"]), when,
+                                                                   _rub(r["baseline"]), x)
+    when = "сегодня (пока что)" if d == today and r["partial"] else "%s.%s" % (d[8:10], d[5:7])
+    return "Реклама %s: %s за %s, обычно %s в день (×%s)" % (who, _rub(r["expense"]), when, _rub(r["baseline"]), x)
 
 
 def export():
