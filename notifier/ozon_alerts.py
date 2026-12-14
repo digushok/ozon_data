@@ -22,7 +22,7 @@ import urllib.request
 from xml.sax.saxutils import escape
 
 APP = "Уведомления Ozon"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 AUMID = "digushok.OzonAlerts"          # имя отправителя уведомлений Windows (регистрируется в HKCU)
 DEFAULT_URL = "https://kucha.tailc40790.ts.net:10000"     # «Статистика» через Tailscale (поменять — в меню значка)
 POLL_SEC = 120
@@ -146,21 +146,50 @@ def show_toast(xml):
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
+def autostart_cmd():
+    return '"%s"' % os.path.abspath(sys.executable)
+
+
 def autostart_get():
+    """Включён ли автозапуск именно этого файла (после переименования или переноса .exe путь был бы старым)."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, APP)
-            return True
+            v = winreg.QueryValueEx(k, APP)[0]
     except OSError:
         return False
+    return os.path.normcase(str(v).strip('" ')) == os.path.normcase(autostart_cmd().strip('"'))
+
+
+def startup_disabled():
+    """Отключён ли автозапуск в «Диспетчер задач → Автозагрузка» (там своя отметка, первый байт 3 — выключено)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run") as k:
+            v = winreg.QueryValueEx(k, APP)[0]
+            return bool(v) and v[0] % 2 == 1
+    except OSError:
+        return False
+
+
+def startup_enable():
+    """Снять отметку «Отключено» из Диспетчера задач — пользователь сам включил галочку в меню."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, APP, 0, winreg.REG_BINARY, b"\x02" + b"\x00" * 11)
+    except OSError:
+        pass
 
 
 def autostart_set(on):
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
-            winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, '"%s"' % sys.executable)
+            winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, autostart_cmd())
         else:
             try:
                 winreg.DeleteValue(k, APP)
@@ -253,7 +282,12 @@ class Notifier:
             os.startfile(self.s["url"].rstrip("/") + "/")
 
     def toggle_autostart(self, *_):
-        autostart_set(not autostart_get())
+        on = not (autostart_get() and not startup_disabled())
+        autostart_set(on)
+        if on:
+            startup_enable()
+        self.s["autostart"] = on
+        save_settings(self.s)
 
     def quit(self, *_):
         self.stop.set()
@@ -275,13 +309,12 @@ class Notifier:
             register_aumid(ico)
         except Exception as e:
             self.log("регистрация имени уведомлений: %s" % e)
-        if "autostart_done" not in self.s:        # первый запуск — сразу включить запуск вместе с Windows
+        # каждый запуск — автозапуск на этот самый файл (его могли переименовать или перенести), пока не выключен в меню
+        if self.s.get("autostart", True):
             try:
                 autostart_set(True)
             except Exception as e:
                 self.log("автозапуск: %s" % e)
-            self.s["autostart_done"] = True
-            save_settings(self.s)
         M = pystray.MenuItem
         menu = pystray.Menu(
             M(lambda _: self.status, None, enabled=False),
@@ -289,7 +322,8 @@ class Notifier:
             M("Проверить сейчас", lambda *_: self.wake.set()),
             M("Тестовое уведомление", self.test_toast),
             M("Адрес «Статистики»…", self.ask_url),
-            M("Запускать вместе с Windows", self.toggle_autostart, checked=lambda _: autostart_get()),
+            M("Запускать вместе с Windows", self.toggle_autostart,
+              checked=lambda _: autostart_get() and not startup_disabled()),
             M("Выход", self.quit))
         self.icon = pystray.Icon("ozon_alerts", img, APP, menu)
         threading.Thread(target=self.loop, daemon=True).start()
