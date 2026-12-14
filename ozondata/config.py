@@ -89,6 +89,11 @@ DEFAULT_SETTINGS = {
     "promo_drop_pct": 20,         # старт партии: первый день, когда цена на столько % ниже первой продажи
     "event_competitor_pct": 5,    # медиана цен конкурентов группы на WB изменилась к прошлому дню, %
     "launch_dates": {},           # старт партии вручную: {"M1|группа": "ГГГГ-ММ-ДД"}
+    # уведомления о резком росте расхода на рекламу (adalert.py)
+    "ads_alert_on": True,
+    "ads_alert_factor": 1.8,      # расход за день ≥ обычного × столько
+    "ads_alert_min_rub": 20000,   # и больше обычного хотя бы на столько ₽
+    "ads_alert_days": 7,          # обычный день — медиана за столько предыдущих дней
     "start_rule": "action",       # день 0 партии: action — по акции Озона, потом по снижению цены; drop; first_sale
 }
 
@@ -147,6 +152,14 @@ def save_settings(new):
         for k, lo, hi in (("event_price_pct", 0.5, 90), ("event_buyer_pct", 0.5, 90),
                           ("stock_low_days", 1, 90), ("promo_drop_pct", 1, 90), ("event_competitor_pct", 0.5, 90)):
             s[k] = max(lo, min(hi, float(s.get(k) or DEFAULT_SETTINGS[k])))
+        s["ads_alert_on"] = bool(s.get("ads_alert_on"))
+        for k, lo, hi in (("ads_alert_factor", 1.1, 20), ("ads_alert_min_rub", 0, 10 ** 7), ("ads_alert_days", 3, 30)):
+            try:
+                v = float(s.get(k))
+            except (TypeError, ValueError):
+                v = DEFAULT_SETTINGS[k]
+            s[k] = max(lo, min(hi, v))
+        s["ads_alert_days"] = int(s["ads_alert_days"])
         s["launch_dates"] = {str(k): str(v)[:10] for k, v in (s.get("launch_dates") or {}).items() if v}
         if s.get("start_rule") not in ("action", "drop", "first_sale"):
             s["start_rule"] = "action"
