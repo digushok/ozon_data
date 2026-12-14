@@ -120,7 +120,8 @@ class AdsDeepLoadTest(DataTest):
         # второй сбор — только обычный период: одно окно
         mock.calls.clear()
         runner.run("M1", "ads", opener=mock, sleep=NOSLEEP)
-        self.assertEqual(mock.calls.count("/api/client/statistics/daily/json"), 1)
+        # одно окно ежедневного сбора + быстрый расход за вчера и сегодня (ads_today, для уведомлений)
+        self.assertEqual(mock.calls.count("/api/client/statistics/daily/json"), 2)
 
 
 class AnalyticsDeepLoadTest(DataTest):

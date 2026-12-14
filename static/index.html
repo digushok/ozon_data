@@ -44,6 +44,7 @@
 </header>
 
 <main>
+  <div id="adAlerts"></div>
   <!-- ======================= ОБЗОР ======================= -->
   <section id="tab-overview" class="tab">
     <div id="demoNote" class="banner hidden"><b>Демо-режим.</b> Запросы идут в демо-Озон внутри программы — настоящие магазины не опрашиваются.</div>
@@ -344,6 +345,14 @@
           <label class="fld">Старт партии (день 0)<select id="stEvR"><option value="action">по акции Озона, иначе по снижению цены</option><option value="drop">по снижению цены (как раньше)</option><option value="first_sale">по первой продаже</option></select></label>
           <label class="fld">Старт партии: цена ниже первой продажи на, %<input type="number" id="stEvD" min="1" max="90"></label>
           <label class="fld">Цены конкурентов WB: медиана группы изменилась к прошлому дню на, %<input type="number" id="stEvC" min="0.5" max="90" step="0.5"></label>
+        </div>
+        <h3 style="margin:18px 0 4px">Уведомление о резком росте расхода на рекламу</h3>
+        <p class="sub">Расход за день (по магазину и по группам) сравнивается с обычным днём — медианой за прошлые дни. Сегодняшний расход проверяется вместе со снимками цен. Плашка показывается здесь, в «Поставках», «Аналитике» и «Характеристиках».</p>
+        <div class="form2">
+          <label class="fld"><span><input type="checkbox" id="stAdOn"> Уведомлять</span></label>
+          <label class="fld">Расход больше обычного в, раз<input type="number" id="stAdF" min="1.1" max="20" step="0.1"></label>
+          <label class="fld">И больше обычного хотя бы на, ₽<input type="number" id="stAdM" min="0" step="1000"></label>
+          <label class="fld">Обычный день — медиана за, дней<input type="number" id="stAdD" min="3" max="30"></label>
         </div>
         <div class="row"><button class="btn primary" id="stEvSave">Сохранить</button></div>
       </div>

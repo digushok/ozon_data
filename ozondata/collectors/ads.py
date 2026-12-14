@@ -167,6 +167,21 @@ def run_campaigns(ctx):
     return cnt[0]
 
 
+@register(name="ads_today", title="Реклама: расход за сегодня и вчера (для уведомлений)", group="ads",
+          kind="history", schedule="prices", needs="ads", api="performance", order=64,
+          tables=["hist_ad_campaign_day"])
+def run_today(ctx):
+    """Каждые N часов (вместе со снимками цен): расход кампаний за вчера и сегодня «пока что» — чтобы
+    уведомление о резком росте расхода (adalert) пришло в тот же день, а не утром после ежедневного сбора.
+    Один быстрый запрос без очереди отчётов; ежедневный сбор потом перезапишет те же строки."""
+    today = date.fromisoformat(ctx.date_msk)
+    r = ctx.perf.get("/api/client/statistics/daily/json",
+                     {"dateFrom": (today - timedelta(days=1)).isoformat(), "dateTo": today.isoformat()})
+    return db.upsert("hist_ad_campaign_day", parse_campaign_days(
+        ctx.code, perfreport.iter_rows(r), ["title", "views", "clicks", "expense", "avg_bid", "orders",
+                                             "orders_money"]))
+
+
 # ---------------- оплата за клик: товары по дням ----------------
 
 def parse_sku_rows(shop, pairs, source, campaign=None):

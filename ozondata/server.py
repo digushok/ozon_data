@@ -232,6 +232,18 @@ def api_export(b):
     return res
 
 
+def api_alerts(b):
+    from . import adalert
+    if b.get("ui_url"):
+        adalert.remember_ui(b["ui_url"])
+    return {"alerts": adalert.active()}
+
+
+def api_alerts_dismiss(b):
+    from . import adalert
+    return adalert.dismiss(b)
+
+
 def api_backup_info(_):
     return backup.info()
 
@@ -315,7 +327,8 @@ def api_settings(b):
     old = config.settings().get("schemes")
     s = config.save_settings(b)
     if any(k in b for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
-                            "promo_drop_pct", "event_competitor_pct", "start_rule")):
+                            "promo_drop_pct", "event_competitor_pct", "start_rule", "ads_alert_on",
+                            "ads_alert_factor", "ads_alert_min_rub", "ads_alert_days")):
         from . import runner
         threading.Thread(target=lambda: [runner.derived(x["code"]) for x in shops.all_shops()], daemon=True).start()
     if s.get("schemes") != old:
@@ -504,7 +517,11 @@ ROUTES = {
     "/api/finance": api_finance, "/api/finance/costs": api_finance_costs,
     "/api/finance/costs/save": api_finance_costs_save, "/api/shop/tax": api_shop_tax,
     "/api/backup/info": api_backup_info,
+    "/api/alerts": api_alerts, "/api/alerts/dismiss": api_alerts_dismiss,
 }
+
+# «Понятно» на плашке о рекламе нажимают и в соседних программах: их страница шлёт запрос сюда из браузера
+CORS = ("/api/alerts", "/api/alerts/dismiss")
 
 
 def api_backup_info(_):
@@ -528,8 +545,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        if self.path.split("?")[0] in CORS:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.send_response(204 if self.path.split("?")[0] in CORS else 404)
+        if self.path.split("?")[0] in CORS:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _file(self, path, name=None, ctype=None):
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"

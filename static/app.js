@@ -650,6 +650,10 @@ function renderSettings() {
   $("#stEvD").value = st.promo_drop_pct;
   $("#stEvR").value = st.start_rule || "action";
   $("#stEvC").value = st.event_competitor_pct;
+  $("#stAdOn").checked = st.ads_alert_on !== false;
+  $("#stAdF").value = st.ads_alert_factor;
+  $("#stAdM").value = st.ads_alert_min_rub;
+  $("#stAdD").value = st.ads_alert_days;
   if (!document.activeElement?.closest(".schemes")) $$("input[name=scheme]").forEach((c) => { c.checked = (st.schemes || ["FBO"]).includes(c.value); });
   $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
     <p class="muted small">Папка данных: <span class="mono">${esc(S.data_dir)}</span></p>
@@ -667,7 +671,8 @@ $("#stEvSave").addEventListener("click", async () => {
   try {
     await api("/api/settings", { event_windows_hours: $("#stEvH").value, event_price_pct: +$("#stEvP").value,
       event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value, start_rule: $("#stEvR").value,
-      event_competitor_pct: +$("#stEvC").value });
+      event_competitor_pct: +$("#stEvC").value, ads_alert_on: $("#stAdOn").checked, ads_alert_factor: +$("#stAdF").value,
+      ads_alert_min_rub: +$("#stAdM").value, ads_alert_days: +$("#stAdD").value });
     toast("Сохранено — журнал событий и скидка пересчитываются");
     refresh();
   } catch (e) { toast(e.message, true); }
@@ -704,3 +709,29 @@ async function tick() {
   loadSlots();
   setInterval(tick, 10000);
 })();
+
+
+// ---------- плашка: резкий рост расхода на рекламу (общая для всех программ, «Понятно» скрывает везде) ----------
+async function loadAdAlerts() {
+  try {
+    const r = await api("/api/alerts", { ui_url: location.origin + location.pathname.replace(/\/[^/]*$/, "") });
+    renderAdAlerts(r.alerts || []);
+  } catch (e) { /* не мешаем работе */ }
+}
+function renderAdAlerts(list) {
+  const box = $("#adAlerts");
+  if (!box) return;
+  box.innerHTML = list.length ? `<div class="banner err adal"><div class="adal-h"><b>Резкий рост расхода на рекламу</b>
+    <button class="btn small" data-adall="1">Понятно, скрыть все</button></div>
+    ${list.map((a) => `<div class="adal-row"><span>${esc(a.text)}</span><button class="btn small" data-adid="${esc(a.id)}">Понятно</button></div>`).join("")}</div>` : "";
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-adid],[data-adall]");
+  if (!b) return;
+  try {
+    const r = await api("/api/alerts/dismiss", b.dataset.adall ? { all: true } : { ids: [b.dataset.adid] });
+    renderAdAlerts(r.alerts || []);
+  } catch (err) { toast(err.message, true); }
+});
+loadAdAlerts();
+setInterval(loadAdAlerts, 120000);
