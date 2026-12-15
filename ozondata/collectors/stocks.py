@@ -10,7 +10,7 @@ from datetime import date, timedelta
 
 from .. import rfbs, db
 from . import register
-from .util import chunks, intv, num
+from .util import chunks, intv, num, step
 
 LOCAL_FIRST_DAYS = 14
 log = logging.getLogger("ozondata.stocks")
@@ -124,6 +124,7 @@ def run_local(ctx):
     n = 0
     for k in range(days, 0, -1):
         day = (today - timedelta(days=k)).isoformat()
+        step(ctx, days - k, days, "продажи по кластерам за %s" % day)
         for part in chunks(skus, 100):
             offset = 0
             while True:

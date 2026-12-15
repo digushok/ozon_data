@@ -101,8 +101,9 @@ def _status_of(e):
     return "error"
 
 
-def run(shop, opener=None, save_raw=True):
-    """Проверить один магазин. Возвращает {'caps': {...}, 'results': [...], 'key_expires_at': ...}."""
+def run(shop, opener=None, save_raw=True, on_step=None):
+    """Проверить один магазин. Возвращает {'caps': {...}, 'results': [...], 'key_expires_at': ...}.
+    on_step(сделано, всего, что проверяется) — для шкалы в «Настройках»."""
     code = shop["code"]
     seller = SellerClient(shop, opener=opener, save_raw=save_raw)
     caps = {"seller": False, "premium": False, "premium_plus": False, "premium_pro": False,
@@ -111,10 +112,17 @@ def run(shop, opener=None, save_raw=True):
     results, ctx, extra = [], {}, {}
     stamp = config.iso(config.now_utc())
 
+    try:
+        total = len(list(_seller_probes(dict(ctx)))) + 1 + 6
+    except Exception:
+        total = 30
+
     def record(api, block, method, status, http_status, message):
         results.append({"shop": code, "api": api, "method": method, "block": block, "seq": len(results),
                         "status": status,
                         "http_status": http_status, "message": (message or "")[:500], "collected_at": stamp})
+        if on_step:
+            on_step(min(len(results), total - 1), total, block)
 
     # SKU для запросов, которым он нужен
     if seller.configured:
@@ -230,6 +238,8 @@ def run(shop, opener=None, save_raw=True):
         except ApiError as e:
             record("performance", "Реклама", "/api/client/token", _status_of(e), e.status or None, e.message)
 
+    if on_step:
+        on_step(total, total, "готово")
     caps["checked_at"] = stamp
     caps.update({k: v for k, v in extra.items()})
     db.upsert("probe_results", results)

@@ -561,3 +561,11 @@ table.cmp .nm { max-width: 320px; overflow: hidden; text-overflow: ellipsis; whi
 table.cmp tr.dim { opacity: .55; }
 table.cmp .cmp-note { width: 100%; max-width: 320px; margin-top: 4px; font-size: 12px; padding: 2px 6px; }
 table.cmp .nowrap { white-space: nowrap; }
+
+/* шкала хода: сбор, проверка доступа, резервная копия */
+.prog { margin: 8px 0 10px; }
+.prog-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; color: var(--ink2); }
+.prog-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prog-pct { font-variant-numeric: tabular-nums; color: var(--ink, inherit); }
+.pbar { height: 8px; border-radius: 999px; background: var(--field); overflow: hidden; margin: 5px 0 4px; }
+.pbar > i { display: block; height: 100%; border-radius: inherit; background: var(--run); transition: width 1.4s linear; }

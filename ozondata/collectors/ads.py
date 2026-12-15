@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from .. import config, db, perfreport
 from ..http import ApiError
 from . import register
-from .util import chunks, dumps
+from .util import chunks, dumps, step
 
 log = logging.getLogger("ozondata.ads")
 
@@ -54,7 +54,9 @@ def each_window(ctx, name, fn, days=REPORT_DAYS):
     конец истории: дальше не идём. Окно с днями обычного периода — ошибка как обычно."""
     d_from, d_to, normal, deep = period(ctx, name)
     stopped = None
-    for a, b in reversed(list(windows(d_from, d_to, days))):
+    ws = list(reversed(list(windows(d_from, d_to, days))))
+    for k, (a, b) in enumerate(ws):
+        step(ctx, k, len(ws), "период %s…%s (окно %d из %d)" % (a, b, k + 1, len(ws)))
         try:
             fn(a, b)
         except ApiError as e:

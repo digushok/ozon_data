@@ -106,6 +106,43 @@ async function refresh() {
   renderSettings();
 }
 
+// ---------------- шкала сбора и проверки доступа ----------------
+// Проценты считает сервер: шаги — по времени прошлых сборов магазина, внутри долгого шага — по дням и окнам,
+// которые уже загружены. Страница спрашивает раз в 1,5 с, пока идёт сбор или проверка.
+const PROG = { data: null, timer: null };
+const clock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+function pbar(pct, cls = "") { return `<div class="pbar ${cls}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.floor(pct)}"><i style="width:${Math.max(1, Math.min(100, pct)).toFixed(1)}%"></i></div>`; }
+function pollProgress() {
+  if (PROG.timer) return;
+  const tick = async () => {
+    try { PROG.data = await api("/api/progress"); } catch (e) { return; }
+    renderProgress();
+    const d = PROG.data;
+    if (!Object.keys(d.collect || {}).length && !Object.keys(d.probe || {}).length && !(d.busy_shops || []).length) {
+      clearInterval(PROG.timer); PROG.timer = null; PROG.data = null;
+      refresh();
+    }
+  };
+  PROG.timer = setInterval(tick, 1500);
+  tick();
+}
+function renderProgress() {
+  const d = PROG.data || {};
+  const col = Object.entries(d.collect || {});
+  if (col.length) {
+    $("#runNow").innerHTML = col.map(([code, p]) => {
+      const step = p.phase === "finish" ? esc(p.step) : `${esc(p.step)}${p.n ? ` <span class="muted">(${p.i} из ${p.n})</span>` : ""}`;
+      const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
+      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}</b><span>${step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b></div>
+        ${pbar(p.pct)}
+        <div class="muted small">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
+    }).join("");
+  } else if (!S.busy) $("#runNow").innerHTML = "";
+  const pr = Object.entries(d.probe || {});
+  const pb = $("#probeProg");
+  if (pb) pb.innerHTML = pr.map(([code, p]) => { const pct = 100 * p.done / Math.max(p.total, 1); return `<div class="prog"><div class="prog-h"><b>Проверка доступа: ${esc(shopName(code))}</b><span>${esc(p.text || "")}</span><b class="prog-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="muted small">проверено методов: ${p.done} из ${p.total} · прошло ${clock(p.elapsed)}</div></div>`; }).join("");
+}
+
 // ---------------- обзор: вчера против того же дня неделей раньше ----------------
 let YD = null, YD_AT = 0;
 async function loadYesterday(force) {
@@ -156,7 +193,9 @@ function renderOverview() {
   const act = Object.entries(cur.active || {});
   const what = act.length ? act.map(([s, c]) => esc(shopName(s)) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
     : cur.shop ? esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : "";
-  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
+  if (S.busy && PROG.data && Object.keys(PROG.data.collect || {}).length) renderProgress();
+  else $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
+  if (S.busy || S.probe_running.length) pollProgress();
   // сбор занят только у своего магазина: другой магазин можно собирать одновременно
   const busy = S.busy_shops || [];
   const sel = shopSel();
@@ -271,13 +310,32 @@ $("#bkOpen").addEventListener("click", async () => {
 $("#bkCancel").addEventListener("click", () => bkShow(false));
 $("#bkModal").addEventListener("click", (e) => { if (e.target.id === "bkModal") bkShow(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") bkShow(false); });
-$("#bkDb").addEventListener("click", () => { bkShow(false); toast("Готовлю копию базы — скачивание начнётся само"); });
+// копия собирается в фоне со шкалой (база в сотни МБ — минуты), готовая — скачивается сама
+async function bkRun(parts) {
+  bkShow(false);
+  const box = $("#bkProg");
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="prog"><div class="prog-h"><b>Резервная копия</b><span>начинаю</span></div>${pbar(0)}</div>`;
+  let job;
+  try { job = (await api("/api/backup/start", { parts: parts.join(",") })).job; } catch (e) { box.classList.add("hidden"); return toast(e.message, true); }
+  const t = setInterval(async () => {
+    let st;
+    try { st = await api("/api/backup/status", { job }); } catch (e) { return; }
+    const pct = st.state === "done" ? 100 : 100 * st.done / Math.max(st.total, 1);
+    const left = st.done > 0 && st.elapsed > 2 && st.state === "run" ? ` · осталось ~${clock(st.elapsed * (st.total - st.done) / st.done)}` : "";
+    box.innerHTML = `<div class="prog"><div class="prog-h"><b>Резервная копия</b><span>${esc(st.state === "done" ? "готово — скачивание началось" : st.text || "")}</span><b class="prog-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="muted small">${fmtSize(st.done)} из ≈ ${fmtSize(st.total)} · прошло ${clock(st.elapsed)}${left}</div></div>`;
+    if (st.state === "run") return;
+    clearInterval(t);
+    if (st.state === "done") location.href = "/download/backup?job=" + encodeURIComponent(job);
+    else toast(st.error || "Копия не собралась", true);
+    setTimeout(() => box.classList.add("hidden"), 6000);
+  }, 1000);
+}
+$("#bkDb").addEventListener("click", (e) => { e.preventDefault(); bkRun(["db"]); });
 $("#bkGo").addEventListener("click", () => {
   const parts = $$("#bkList input:checked").map((i) => i.value);
   if (!parts.length) return toast("Отметьте, что скачать", true);
-  bkShow(false);
-  toast(parts.length > 1 ? "Собираю архив — скачивание начнётся само, большая база — до нескольких минут" : "Готовлю копию — скачивание начнётся само");
-  location.href = "/download/backup?parts=" + encodeURIComponent(parts.join(","));
+  bkRun(parts);
 });
 $("#pvTable").addEventListener("change", loadPreview);
 async function loadPreview() {
@@ -613,7 +671,7 @@ $("#sfDelete").addEventListener("click", async () => {
   refresh();
 });
 $("#probeBtn").addEventListener("click", async () => {
-  try { await api("/api/probe", { shop: shopSel() || "all" }); toast("Проверка запущена"); pollProbe(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/probe", { shop: shopSel() || "all" }); toast("Проверка запущена"); pollProbe(); pollProgress(); } catch (e) { toast(e.message, true); }
 });
 function pollProbe() {
   const t = setInterval(async () => {
@@ -624,16 +682,17 @@ function pollProbe() {
 }
 async function loadProbe() {
   const d = await api("/api/probe/results", { shop: shopSel() });
-  if (!d.results.length) { $("#probeBox").innerHTML = `<div class="muted small">Проверки ещё не было.</div>`; return; }
+  if (!d.results.length) { $("#probeBox").innerHTML = S.probe_running.length ? `<div id="probeProg"></div>` : `<div class="muted small">Проверки ещё не было.</div>`; renderProgress(); return; }
   const by = {};
   d.results.forEach((r) => (by[r.shop] ||= []).push(r));
-  $("#probeBox").innerHTML = (S.probe_running.length ? `<div class="row tight">${chip("running")} идёт проверка: ${esc(shopNames(S.probe_running.join(",")))}</div>` : "") + Object.entries(by).map(([code, rows]) => {
+  $("#probeBox").innerHTML = (S.probe_running.length ? `<div id="probeProg"></div>` : "") + Object.entries(by).map(([code, rows]) => {
     const s = S.shops.find((x) => x.code === code) || {};
     const caps = s.caps || {};
     return `<h3 style="margin:16px 0 6px">${esc(shopName(code))} <span class="muted small">проверено ${fmtTime(caps.checked_at)}</span></h3>
       <div class="caps" style="margin-bottom:8px">${CAPS.map(([k, t]) => `<span class="chip ${caps[k] ? "ok" : "plain"}">${t}${caps[k] ? "" : ": нет"}</span>`).join("")}</div>
       <div class="scroll"><table class="grid"><thead><tr><th>Блок</th><th>Метод</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.block)}</td><td class="mono">${esc(r.method)}</td><td class="status">${r.status === "ok" ? '<span class="chip ok">доступно</span>' : chip(r.status)}</td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`;
   }).join("");
+  renderProgress();
 }
 function renderSettings() {
   const st = S.settings;

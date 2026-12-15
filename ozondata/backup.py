@@ -88,13 +88,38 @@ def _tmp(suffix):
     return path
 
 
-def db_snapshot():
-    """Копия базы (через backup — согласованная даже во время сбора)."""
+class Meter:
+    """Ход сборки копии в байтах — для шкалы. total — оценка заранее по размерам частей."""
+
+    def __init__(self, total, on_step=None):
+        self.total, self.done, self.on_step, self.text = max(int(total), 1), 0, on_step, ""
+
+    def add(self, n, text=None):
+        self.done += int(n)
+        if text is not None:
+            self.text = text
+        if self.on_step:
+            self.on_step(min(self.done, self.total - 1), self.total, self.text)
+
+
+def db_snapshot(meter=None):
+    """Копия базы (через backup — согласованная даже во время сбора). meter — ход по страницам базы."""
     path = _tmp(".db")
     try:
         dst = sqlite3.connect(path)
         try:
-            db.connect().backup(dst)
+            if meter:
+                src = db.connect()
+                psize = src.execute("PRAGMA page_size").fetchone()[0]
+                last = [0]
+
+                def prog(_status, remaining, total):
+                    done = total - remaining
+                    meter.add((done - last[0]) * psize, "Копия базы")
+                    last[0] = done
+                src.backup(dst, pages=4096, progress=prog)
+            else:
+                db.connect().backup(dst)
         finally:
             dst.close()
     except Exception:
@@ -190,7 +215,28 @@ def _readme(parts, stamp):
     return "\r\n".join(lines)
 
 
-def _add_tree(z, root, arc_root, started):
+CHUNK = 4 * 1024 * 1024
+
+
+def _write(z, path, arc, compress, meter=None, text=""):
+    """Файл в архив; большой — кусками, чтобы шкала шла и по одному большому файлу (база в сотни МБ)."""
+    if meter is None or _fsize(path) < 2 * CHUNK:
+        z.write(path, arc, compress)
+        if meter:
+            meter.add(_fsize(path), text)
+        return
+    zi = zipfile.ZipInfo.from_file(path, arc)
+    zi.compress_type = compress
+    with open(path, "rb") as src, z.open(zi, "w", force_zip64=True) as dst:
+        while True:
+            b = src.read(CHUNK)
+            if not b:
+                break
+            dst.write(b)
+            meter.add(len(b), text)
+
+
+def _add_tree(z, root, arc_root, started, meter=None, text=""):
     for d, dirs, files in os.walk(root):
         dirs.sort()
         for f in sorted(files):
@@ -200,17 +246,30 @@ def _add_tree(z, root, arc_root, started):
                     continue
                 arc = os.path.join(arc_root, os.path.relpath(p, root)).replace(os.sep, "/")
                 # .gz уже сжаты — без повторного сжатия
-                z.write(p, arc, zipfile.ZIP_STORED if f.endswith(".gz") else zipfile.ZIP_DEFLATED)
+                _write(z, p, arc, zipfile.ZIP_STORED if f.endswith(".gz") else zipfile.ZIP_DEFLATED, meter, text)
             except OSError:
                 pass   # файл удалили (ротация журнала, очистка сырых) — пропускаем
 
 
-def make(parts):
-    """Собрать копию. Возвращает (временный путь, имя для скачивания, content-type). Файл удаляет вызывающий."""
+def estimate(parts):
+    """Сколько байт пройдёт через копию — для шкалы: база дважды (копия и сжатие в архив), папки — по размеру."""
+    dbsize = _fsize(config.DB_PATH) + _fsize(config.DB_PATH + "-wal")
+    n = dbsize if parts == ["db"] else (2 * dbsize if "db" in parts else 0)
+    if "raw" in parts:
+        n += _dir_size(config.RAW_DIR)[0]
+    if "logs" in parts:
+        n += _dir_size(config.LOG_DIR)[0]
+    return n + 1
+
+
+def make(parts, on_step=None):
+    """Собрать копию. Возвращает (временный путь, имя для скачивания, content-type). Файл удаляет вызывающий.
+    on_step(сделано байт, всего байт, что идёт) — для шкалы."""
     parts = parse_parts(parts)
     now = config.now_msk()
+    meter = Meter(estimate(parts), on_step) if on_step else None
     if parts == ["db"]:
-        return db_snapshot(), "ozon_%s.db" % now.strftime("%Y-%m-%d"), "application/octet-stream"
+        return db_snapshot(meter), "ozon_%s.db" % now.strftime("%Y-%m-%d"), "application/octet-stream"
     started = time.time()
     path = _tmp(".zip.part")
     snap = None
@@ -218,8 +277,8 @@ def make(parts):
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
             z.writestr("README.txt", _readme(parts, now.strftime("%Y-%m-%d %H:%M")).encode("utf-8"))
             if "db" in parts:
-                snap = db_snapshot()
-                z.write(snap, "ozon.db")
+                snap = db_snapshot(meter)
+                _write(z, snap, "ozon.db", zipfile.ZIP_DEFLATED, meter, "Сжимаю базу в архив")
                 _remove(snap)
                 snap = None
             if "settings" in parts:
@@ -229,9 +288,9 @@ def make(parts):
             if "keys" in parts:
                 z.writestr("shops.json", _shops_text())
             if "raw" in parts and os.path.isdir(config.RAW_DIR):
-                _add_tree(z, config.RAW_DIR, "raw", started)
+                _add_tree(z, config.RAW_DIR, "raw", started, meter, "Сырые ответы Ozon")
             if "logs" in parts and os.path.isdir(config.LOG_DIR):
-                _add_tree(z, config.LOG_DIR, "logs", None)   # журнал пишется всегда — берём как есть
+                _add_tree(z, config.LOG_DIR, "logs", None, meter, "Журналы")   # журнал пишется всегда — берём как есть
     except Exception:
         if snap:
             _remove(snap)

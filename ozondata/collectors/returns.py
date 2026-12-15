@@ -16,7 +16,7 @@ from .. import config, db
 from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
-from .util import intv, num
+from .util import intv, num, step
 
 log = logging.getLogger("ozondata.returns")
 
@@ -92,7 +92,9 @@ def run(ctx):
     start, to = _windows(ctx)
     ex = rfbs.skus(ctx.code)
     window, n, postings = WINDOW, 0, set()
+    first, span = start, max((to - start).total_seconds(), 1)
     while start < to:
+        step(ctx, (start - first).total_seconds(), span, "период с %s" % start.strftime("%d.%m.%Y"))
         end = min(start + timedelta(days=window), to)
         try:
             for part in _fetch(ctx, start, end):
