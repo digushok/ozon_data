@@ -114,6 +114,17 @@ class SupplyTest(DataTest):
         self.assertIn("2", got)
         self.assertEqual(db.rows("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")[0]["qty_accepted"], 29)
 
+    def test_act_error_does_not_stop(self):
+        """Ошибка акта (лимит запросов) — заявка сохраняется без «принято», не закрыта, остальные собраны."""
+        self.oz.fail["/v1/supply-order/act/product/get"] = 429
+        self.run_()
+        o = {r["order_id"]: r for r in db.rows("SELECT * FROM hist_supply_order WHERE shop='M1'")}
+        self.assertEqual(set(o), {1, 2, 3})
+        self.assertEqual((o[2]["qty_accepted"], o[2]["is_closed"]), (None, 0))
+        del self.oz.fail["/v1/supply-order/act/product/get"]
+        self.run_()
+        self.assertEqual(db.rows("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")[0]["qty_accepted"], 29)
+
     def test_read_only(self):
         """Сборщик ничего не создаёт и не меняет в Озоне: только методы чтения."""
         self.run_()
