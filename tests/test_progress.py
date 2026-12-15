@@ -21,20 +21,23 @@ class ProgressMathTest(DataTest):
         progress.begin("M1", [("a", "A"), ("b", "B")])
         progress.step_start("M1", "a")
         s = progress._state["M1"]
-        s["step_began"] -= 45       # прошла половина обычного времени шага a
+        st_a = s["steps"][0]
+        st_a["began"] -= 45         # прошла половина обычного времени шага a
+        s["began"] -= 45
         p1 = progress.snapshot()["M1"]
         self.assertTrue(30 < p1["pct"] < 60, p1)
-        self.assertEqual((p1["i"], p1["n"], p1["step"]), (1, 2, "A"))
+        self.assertEqual((p1["i"], p1["n"], p1["step"]), (0, 2, "A"))     # готово 0 из 2, идёт A
         # доля внутри шага известна и мала: остаток — по скорости этого запуска (первая загрузка года)
         progress.sub("M1", 1, 10, "день 1 из 10")
-        s["step_began"] -= 400
+        st_a["began"] -= 400
+        s["began"] -= 400
         p2 = progress.snapshot()["M1"]
         self.assertGreaterEqual(p2["pct"], p1["pct"])
         self.assertGreater(p2["left"], 2000)
         self.assertEqual(p2["detail"], "день 1 из 10")
         progress.step_end("M1", "a")
         progress.to_finish("M1")
-        self.assertEqual(progress.snapshot()["M1"]["step"], "Жду, пока соберутся другие магазины")
+        self.assertIn("Жду очереди", progress.snapshot()["M1"]["step"])
         progress.step_start("M1", "mart")
         self.assertEqual(progress.snapshot()["M1"]["phase"], "finish")
         self.assertLess(progress.snapshot()["M1"]["pct"], 100)
@@ -94,3 +97,21 @@ class BackupJobTest(DataTest):
                 break
             time.sleep(0.05)
         backup._remove(server.BG["backup"].pop(job2)["path"])
+
+
+class ProgressParallelTest(DataTest):
+    def test_parallel_steps(self):
+        """Несколько блоков сразу: в шкале все идущие, «готово i из n», остаток — не меньше самого долгого блока."""
+        progress.begin("M1#1", [("a", "A"), ("b", "B"), ("c", "C")], workers=2)
+        progress.step_start("M1#1", "a")
+        progress.step_start("M1#1", "b")
+        p = progress.snapshot()["M1#1"]
+        self.assertEqual(p["running"], ["A", "B"])
+        self.assertEqual(p["step"], "A и ещё 1")
+        self.assertEqual(p["i"], 0)
+        progress.sub("M1#1", 1, 4, "окно 1 из 4", step="b")
+        self.assertIn("B: окно 1 из 4", progress.snapshot()["M1#1"]["detail"])
+        progress.step_end("M1#1", "a")
+        p = progress.snapshot()["M1#1"]
+        self.assertEqual((p["i"], p["running"]), (1, ["B"]))
+        progress.end("M1#1")

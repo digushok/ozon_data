@@ -84,15 +84,24 @@ class RateLimiter:
         self.last_method = {}
 
     def wait(self, method, sleep=time.sleep):
+        """Сначала очередь метода (у редких методов — раз в минуту), потом общий поток запросов ключа.
+        Ожидание медленного метода не держит общий поток: параллельные блоки в это время делают свои запросы
+        (до 1.19.0 одна «Аналитика» с паузой 61 с задерживала все остальные запросы магазина)."""
+        mi = self.per_method.get(method)
+        if mi:
+            with self.lock:
+                now = time.monotonic()
+                tm = max(now, self.last_method.get(method, -1e9) + mi)
+                self.last_method[method] = tm
+            delay = tm - time.monotonic()
+            if delay > 0:
+                sleep(delay)
         with self.lock:
             now = time.monotonic()
             t = max(now, self.last + self.interval)
-            mi = self.per_method.get(method)
-            if mi:
-                t = max(t, self.last_method.get(method, -1e9) + mi)
             self.last = t
-            if mi:
-                self.last_method[method] = t
+            if mi:     # интервал метода считается от настоящей отправки
+                self.last_method[method] = max(self.last_method.get(method, t), t)
         delay = t - time.monotonic()
         if delay > 0:
             sleep(delay)
