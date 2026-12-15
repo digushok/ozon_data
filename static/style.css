@@ -82,8 +82,8 @@ select { cursor: pointer; }
 .fld { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 .fld input, .fld select { color: var(--ink); font-size: 14px; font-weight: 400; }
 /* переключатель */
-.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-size: 14px; user-select: none; }
-.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-size: 14px; user-select: none; }
+.switch input { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; }   /* не уводит страницу вбок на телефоне */
 .switch .sw { width: 38px; height: 22px; border-radius: 999px; background: #d5d7e2; position: relative; transition: background .2s; flex: none; }
 .switch .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .2); transition: transform .2s; }
 .switch input:checked + .sw { background: var(--accent); }
@@ -569,3 +569,11 @@ table.cmp .nowrap { white-space: nowrap; }
 .prog-pct { font-variant-numeric: tabular-nums; color: var(--ink, inherit); }
 .pbar { height: 8px; border-radius: 999px; background: var(--field); overflow: hidden; margin: 5px 0 4px; }
 .pbar > i { display: block; height: 100%; border-radius: inherit; background: var(--run); transition: width 1.4s linear; }
+
+/* Телефон: выпадающие списки и строки сведений не шире экрана (Обзор — «Что собрать», Данные — таблица, Скидка) */
+@media (max-width: 700px) {
+  .card-h .actions { max-width: 100%; min-width: 0; }
+  .card-h .actions select, #collectWhat, #pvTable { max-width: 100%; min-width: 0; }
+  #dsInfo { flex-wrap: wrap; }
+  #dsInfo > span { white-space: normal; min-width: 0; }
+}

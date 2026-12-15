@@ -7,6 +7,7 @@
 Асинхронные отчёты: не больше одного одновременно на аккаунт, до 10 кампаний и 62 дней в отчёте.
 """
 import logging
+import threading
 from datetime import date, timedelta
 
 from .. import config, db, perfreport
@@ -30,10 +31,16 @@ def deep_done(shop, name):
     return bool(config.read_json(_deep_path(), {}).get("%s:%s" % (shop, name)))
 
 
+_deep_lock = threading.Lock()
+
+
 def mark_deep(shop, name, note):
-    d = config.read_json(_deep_path(), {})
-    d["%s:%s" % (shop, name)] = note
-    config.write_json(_deep_path(), d)
+    # магазины и блоки собираются одновременно (1.19.0): без блокировки две отметки «прочитал — дописал — записал»
+    # затирали друг друга, и год рекламы потом догружался заново
+    with _deep_lock:
+        d = config.read_json(_deep_path(), {})
+        d["%s:%s" % (shop, name)] = note
+        config.write_json(_deep_path(), d)
 
 
 def period(ctx, name=None):
