@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from .. import config, db
 from ..http import ApiError
 from . import register
+from .util import step
 
 log = logging.getLogger("ozondata.finance")
 
@@ -139,7 +140,8 @@ def run(ctx):
     n, earliest, errors = 0, None, []
     from .. import rfbs
     ex = rfbs.skus(ctx.code)
-    for day in days:
+    for k, day in enumerate(days):
+        step(ctx, k, len(days), "день %s (%d из %d)" % (day, k + 1, len(days)))
         try:
             rows, cnt = _fetch_day(ctx, day)
         except ApiError as e:

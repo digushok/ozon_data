@@ -9,7 +9,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 
-from . import collectors, config, db, shops
+from . import collectors, config, db, progress, shops
 from .clients import PerformanceClient, SellerClient, WbClient
 from .http import ApiError
 
@@ -68,6 +68,10 @@ class Ctx:
     extra: dict = field(default_factory=dict)
     wb: object = None          # открытая карточка WB (сборщики с api='wb_public')
 
+    def step(self, done=None, total=None, text=""):
+        """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись."""
+        progress.sub(self.code, done, total, text)
+
 
 def slot_of(dt_msk, every_hours):
     """Плановый слот, к которому относится момент: 07:40 при шаге 3 ч → 06:00."""
@@ -85,6 +89,8 @@ def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, 
     try:
         return _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra or {})
     finally:
+        for c in codes:
+            progress.end(c)           # сбор упал посреди — шкала этого магазина не остаётся висеть
         for lk in reversed(locks):
             lk.release()
 
@@ -117,7 +123,10 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
                   now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
         ctx.wb = WbClient(shop, run_id, opener=opener, sleep=sleep)
         ctxs[shop["code"]] = ctx
+        progress.begin(shop["code"], [(c.name, c.title) for c in chosen],
+                       requests=lambda: seller.counter.n + perf.counter.n + ctx.wb.counter.n)
         for c in chosen:
+            progress.step_start(shop["code"], c.name)
             with _cur_lock:
                 CURRENT["active"][shop["code"]] = c.name
                 CURRENT.update(shop=shop["code"], collector=c.name)
@@ -150,10 +159,12 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
             db.upsert("run_methods", [row])
             observe(ctx, c, row)
             report[shop["code"]].append(row)
+            progress.step_end(shop["code"], c.name)
         with _cur_lock:
             CURRENT["active"].pop(shop["code"], None)
         # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
         mart_from[shop["code"]] = ctx.extra.get("mart_from") or extra.get("date_from")
+        progress.to_finish(shop["code"], long_mart=_long_mart(mart_from[shop["code"]], cfg))
 
     # пока идёт долгий сбор (догрузка года), графики заполняются по ходу: раз в LIVE_EVERY с
     # витрина пересчитывается за уже загруженные дни; в конце — как обычно, полностью
@@ -192,16 +203,26 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     from . import mart
     from . import rfbs
     for shop in targets:
+        code = shop["code"]
+        long_mart = _long_mart(mart_from.get(code), cfg)
+        progress.step_start(code, "rfbs")
         try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
-            rfbs.refresh(shop["code"])
-            rfbs.purge(shop["code"])
+            rfbs.refresh(code)
+            rfbs.purge(code)
         except Exception:
-            log.error("%s: не удалось убрать данные rFBS:\n%s", shop["code"], traceback.format_exc())
+            log.error("%s: не удалось убрать данные rFBS:\n%s", code, traceback.format_exc())
+        progress.step_end(code, "rfbs")
+        mk = "mart_long" if long_mart else "mart"
+        progress.step_start(code, mk)
         try:
-            mart.rebuild(shop["code"], mart_from.get(shop["code"]))
+            mart.rebuild(code, mart_from.get(code))
         except Exception:
-            log.error("Витрина %s не пересчиталась:\n%s", shop["code"], traceback.format_exc())
-        derived(shop["code"])
+            log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
+        progress.step_end(code, mk)
+        progress.step_start(code, "derived")
+        derived(code)
+        progress.step_end(code, "derived")
+        progress.end(code)
     errors = [r for r in report if r["status"] == "error"]
     oks = [r for r in report if r["status"] == "ok"]
     status = "ok" if not errors else ("partial" if oks else "error")
@@ -244,6 +265,18 @@ def observe(ctx, c, row):
         "rows": row["rows"] if st in ("data", "empty") else None, "run_id": ctx.run_id,
         "error": row.get("error") if st not in ("data", "empty") else None,
         "observed_at": config.iso(config.now_utc())}])
+
+
+def _long_mart(mart_from, cfg):
+    """Витрина пересчитывается дальше обычного окна (первая загрузка года) — на шкале это отдельный долгий шаг."""
+    if not mart_from:
+        return False
+    try:
+        from datetime import date
+        days = (config.now_msk().date() - date.fromisoformat(str(mart_from)[:10])).days
+    except ValueError:
+        return False
+    return days > int(cfg.get("history_days") or 30) + 10
 
 
 def derived(code):

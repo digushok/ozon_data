@@ -17,7 +17,7 @@ from datetime import timedelta
 from .. import config, db
 from ..http import ApiError
 from . import register
-from .util import intv
+from .util import intv, step
 
 log = logging.getLogger("ozondata.fbo_report")
 
@@ -189,7 +189,10 @@ def run(ctx):
     window, n = WINDOW, 0
     # от свежих дат к старым: если Озон не отдаст старый период, свежие данные уже будут
     end = to
+    span = max((to - start).total_seconds(), 1)
     while end > start:
+        step(ctx, (to - end).total_seconds(), span, "отчёт ЛК по заказам: %s…%s" % (
+            max(start, end - timedelta(days=window)).strftime("%d.%m.%Y"), end.strftime("%d.%m.%Y")))
         a = max(start, end - timedelta(days=window))
         try:
             n += db.upsert("hist_fbo_report", parse_csv(ctx.code, _report(ctx, a, end)))

@@ -29,5 +29,8 @@
 - Уведомления о росте расхода на рекламу — `ozondata/adalert.py` (`ads_alert`, `snap_ad_spend`, `alerts.json` для соседей,
   `/api/alerts`, `/alerts/dismiss`); Windows-программа «Уведомления Ozon» — `notifier/` (своя сборка `notifier.yml`,
   выпуск `notifier-vX.Y.Z`, номер — `VERSION` в `ozon_alerts.py`).
+- Шкала сбора — `ozondata/progress.py` (веса шагов — прошлые секунды из `run_methods`, завершение — `progress_times.json`),
+  ход внутри сборщика — `util.step(ctx, сделано, всего, подпись)`; `/api/progress` (сбор + проверка доступа);
+  резервная копия в фоне — `/api/backup/start|status`, `/download/backup?job=…`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

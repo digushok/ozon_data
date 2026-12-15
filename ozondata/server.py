@@ -17,14 +17,14 @@ import datetime
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import backup, collectors, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
+from . import backup, collectors, progress, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
 
 sys.path.insert(0, config.ROOT)
 import version  # noqa: E402
 
 log = logging.getLogger("ozondata.server")
 STATIC = os.path.join(config.ROOT, "static")
-BG = {"probe": {}, "collect": None}
+BG = {"probe": {}, "probe_prog": {}, "backup": {}, "collect": None}
 
 
 def _bg(name, fn):
@@ -124,6 +124,14 @@ def overview():
     return out
 
 
+def api_progress(_):
+    """Ход сбора и проверки доступа — страница спрашивает раз в 1–2 с, пока что-то идёт."""
+    probe_p = {c: {"done": v.get("done", 0), "total": v.get("total", 1), "text": v.get("text", ""),
+                   "elapsed": round(time.time() - v.get("began", time.time()))}
+               for c, v in list(BG["probe_prog"].items())}
+    return {"collect": progress.snapshot(), "probe": probe_p, "busy_shops": runner.busy_shops()}
+
+
 def api_shop_save(b):
     s = shops.save(b)
     return {"shop": shops.public(s)}
@@ -142,10 +150,15 @@ def api_probe(b):
         BG["probe"][s["code"]] = True
 
         def go(s=s):
+            BG["probe_prog"][s["code"]] = {"done": 0, "total": 1, "text": "", "began": time.time()}
+
+            def on_step(done, total, text, code=s["code"]):
+                BG["probe_prog"][code] = dict(BG["probe_prog"].get(code) or {}, done=done, total=total, text=text)
             try:
-                probe.run(s)
+                probe.run(s, on_step=on_step)
             finally:
                 BG["probe"][s["code"]] = False
+                BG["probe_prog"].pop(s["code"], None)
         _bg("probe-" + s["code"], go)
     return {"started": [s["code"] for s in targets]}
 
@@ -246,6 +259,40 @@ def api_alerts_dismiss(b):
 
 def api_backup_info(_):
     return backup.info()
+
+
+def api_backup_start(b):
+    """Собрать копию в фоне со шкалой; когда готово — /download/backup?job=…"""
+    parts = backup.parse_parts(b.get("parts") or "")
+    for jid, j in list(BG["backup"].items()):     # прошлую несказанную копию — удалить
+        if j["state"] != "run":
+            if j.get("path"):
+                backup._remove(j["path"])
+            BG["backup"].pop(jid, None)
+    jid = "%x" % int(time.time() * 1000)
+    job = {"state": "run", "done": 0, "total": 1, "text": "Начинаю", "began": time.time()}
+    BG["backup"][jid] = job
+
+    def on_step(done, total, text):
+        job.update(done=done, total=total, text=text)
+
+    def go():
+        try:
+            job["path"], job["name"], job["ctype"] = backup.make(parts, on_step=on_step)
+            job.update(state="done", done=job["total"])
+        except Exception as e:
+            log.error("Ошибка резервной копии:\n%s", traceback.format_exc())
+            job.update(state="error", error="%s: %s" % (type(e).__name__, e))
+    _bg("backup-" + jid, go)
+    return {"job": jid}
+
+
+def api_backup_status(b):
+    j = BG["backup"].get(str(b.get("job") or ""))
+    if not j:
+        return {"state": "gone"}
+    return {"state": j["state"], "done": j["done"], "total": j["total"], "text": j["text"],
+            "elapsed": round(time.time() - j["began"]), "error": j.get("error")}
 
 
 def api_exports(_):
@@ -516,7 +563,8 @@ ROUTES = {
     "/api/derived/rebuild": api_derived_rebuild,
     "/api/finance": api_finance, "/api/finance/costs": api_finance_costs,
     "/api/finance/costs/save": api_finance_costs_save, "/api/shop/tax": api_shop_tax,
-    "/api/backup/info": api_backup_info,
+    "/api/backup/info": api_backup_info, "/api/backup/start": api_backup_start,
+    "/api/backup/status": api_backup_status, "/api/progress": api_progress,
     "/api/alerts": api_alerts, "/api/alerts/dismiss": api_alerts_dismiss,
 }
 
@@ -600,6 +648,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._backup(["db"])
         if p == "/download/backup":
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            if q.get("job"):
+                j = BG["backup"].pop(q["job"][0], None)
+                if not j or j["state"] != "done":
+                    return self._send(404, {"error": "копия не готова или уже скачана"})
+                try:
+                    return self._file(j["path"], j["name"], j["ctype"])
+                finally:
+                    backup._remove(j["path"])
             return self._backup((q.get("parts") or [""])[0])
         f = os.path.normpath(os.path.join(STATIC, p.lstrip("/")))
         if f.startswith(STATIC + os.sep) and os.path.isfile(f):

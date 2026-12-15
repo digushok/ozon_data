@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from .. import config, db
 from ..perfreport import ru_date
 from . import register
-from .util import dumps, flag, intv, money, num
+from .util import dumps, flag, intv, money, num, step
 
 log = logging.getLogger("ozondata.orders")
 
@@ -186,10 +186,20 @@ def _period(ctx, scheme_list):
     return since.strftime("%Y-%m-%dT%H:%M:%SZ"), to.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _ts(s):
+    """'2026-01-02T03:04:05Z' → секунды (для доли пройденного периода); пусто или не дата — None."""
+    from datetime import datetime
+    try:
+        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
+    except ValueError:
+        return None
+
+
 def _pages(ctx, path, since, to):
     """Страницы по курсору. В журнал — ход загрузки каждые 20 страниц (первая загрузка за год идёт долго).
     Защита от зацикливания: курсор повторился или страница целиком из уже виденных отправлений — стоп."""
     cursor, seen_cursors, seen, page, total = "", set(), set(), 0, 0
+    t0, t1 = _ts(since), _ts(to)
     while True:
         r = ctx.seller.post(path, {"cursor": cursor, "filter": {"since": since, "to": to}, "limit": PAGE,
                                    "sort_dir": "ASC", "with": WITH})
@@ -199,6 +209,12 @@ def _pages(ctx, path, since, to):
         nums = {p.get("posting_number") for p in postings}
         repeat = bool(nums) and nums <= seen
         seen |= nums
+        if postings:
+            # сортировка по дате: доля пройденного периода — это и есть ход загрузки
+            cur = _ts(postings[-1].get("created_at") or postings[-1].get("in_process_at") or "")
+            step(ctx, (cur - t0) if cur and t0 and t1 else None, (t1 - t0) if t0 and t1 else None,
+                 "загружено %s отправлений, дошли до %s" % (format(total, ",").replace(",", " "),
+                                                         (postings[-1].get("created_at") or "")[:10]))
         if page % 20 == 0:
             log.info("%s %s: страница %d, отправлений %d, дошли до %s", ctx.code, path, page, total,
                      (postings[-1].get("created_at") or "")[:10] if postings else "—")
