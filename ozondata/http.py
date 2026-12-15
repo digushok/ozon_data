@@ -43,6 +43,36 @@ class ApiError(Exception):
         return self.status in (401, 403)
 
 
+class Stopped(BaseException):
+    """Сбор остановлен кнопкой. BaseException — чтобы «except Exception» в сборщиках его не глотал."""
+
+
+def stoppable(sleep, event):
+    """Пауза, которую прерывает остановка сбора: event выставлен — Stopped (и до паузы, и во время неё).
+    У функции есть .check() — проверка перед каждым запросом к Озону."""
+    def check():
+        if event.is_set():
+            raise Stopped()
+
+    def f(delay):
+        check()
+        if sleep is time.sleep:
+            if event.wait(max(0.0, delay)):
+                raise Stopped()
+        else:
+            sleep(delay)
+            check()
+    f.check = check
+    return f
+
+
+def check_stop(sleep):
+    """Перед запросом: сбор остановлен — дальше не идём."""
+    c = getattr(sleep, "check", None)
+    if c:
+        c()
+
+
 class RateLimiter:
     """Не чаще rate запросов в секунду в целом и не чаще min_interval для отдельных методов."""
 

@@ -34,7 +34,7 @@ const fmtTime = (iso) => {
 };
 const STATUS = {
   ok: ["ok", "собрано"], partial: ["warn", "частично"], error: ["err", "ошибка"], failed: ["err", "ошибка"],
-  running: ["run", "идёт"], interrupted: ["warn", "прерван"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
+  running: ["run", "идёт"], interrupted: ["warn", "прерван"], stopped: ["warn", "остановлен"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
   no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"],
 };
 const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; return `<span class="chip ${c}">${esc(t)}</span>`; };
@@ -137,7 +137,9 @@ function renderProgress() {
       const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || COLLECTOR_TITLES[p.what] || p.what)}</span>` : "";
       const step = p.phase === "finish" ? esc(p.step) : `${esc(p.step)}${p.n ? ` <span class="muted">(${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
-      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b></div>
+      const stopping = (d.stopping || []).includes(p.run_id);
+      const stop = p.run_id == null ? "" : stopping ? `<span class="muted small">останавливаю…</span>` : `<span class="link small prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Уже собранное останется, витрина пересчитается за собранное">Остановить</span>`;
+      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю: дописываю уже собранное" : step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b>${stop}</div>
         ${pbar(p.pct)}
         <div class="muted small">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
     }).join("");
@@ -242,6 +244,15 @@ async function loadSlots() {
   $("#slotGrid").innerHTML = keys.length ? keys.map((k) => `<div class="row tight"><span class="small" style="width:150px">${esc(k)}</span><div class="slotbar">${by[k].map((x) => `<i class="${x.status}" title="${esc(fmtSlot(x.slot) + " — " + (STATUS[x.status] || [0, x.status])[1])}"></i>`).join("")}</div></div>`).join("") : `<div class="muted small">Пока нет снимков.</div>`;
 }
 
+$("#runNow").addEventListener("click", async (e) => {
+  const b = e.target.closest(".prog-stop");
+  if (!b) return;
+  b.outerHTML = `<span class="muted small">останавливаю…</span>`;
+  try {
+    const r = await api("/api/collect/stop", { run_id: +b.dataset.run });
+    toast(r.stopped.length ? "Сбор останавливается: текущий запрос к Озону закончится, дальше не пойдёт" : "Этот сбор уже закончился");
+  } catch (err) { toast(err.message, true); }
+});
 $("#collectBtn").addEventListener("click", async () => {
   try {
     const r = await api("/api/collect", { shop: shopSel() || "all", what: $("#collectWhat").value });

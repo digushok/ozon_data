@@ -201,3 +201,57 @@ class ParallelRunTest(DataTest):
         from ozondata.clients import SellerClient
         shop = {"code": "M1", "client_id": "777", "api_key": "k"}
         self.assertIs(SellerClient(shop, 1).limiter, SellerClient(shop, 2).limiter)
+
+
+class StopRunTest(DataTest):
+    def test_stop_button_interrupts_run(self):
+        """«Остановить»: сбор прерывается на следующем запросе, остальные блоки не собираются, запуск — stopped,
+        витрина считается за собранное; другой сбор того же магазина не трогается."""
+        import threading
+        from ozondata import progress, server
+        self.add_shops(1)
+        shops.set_caps("M1", {"seller": True, "premium_pro": True})
+        started, release = threading.Event(), threading.Event()
+        mock = MockOzon()
+
+        def slow(req, timeout=None):
+            if threading.current_thread().name == "slow-M1" and not release.is_set():
+                started.set()
+                release.wait(20)
+            return mock(req, timeout)
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=runner.run("M1", "all", opener=slow, sleep=lambda s: None)),
+                             name="slow-M1")
+        t.start()
+        self.assertTrue(started.wait(20))
+        rid = next(p["run_id"] for p in progress.snapshot().values())
+        self.assertEqual(server.api_collect_stop({"run_id": rid})["stopped"], [rid])
+        self.assertIn(rid, server.api_progress(None)["stopping"])
+        release.set()                      # запрос, который уже шёл, заканчивается — дальше не идём
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        r = out["r"]
+        self.assertEqual(r["status"], "stopped", r["summary"])
+        self.assertIn("остановлен", r["summary"])
+        n_all = len(__import__("ozondata.collectors", fromlist=["select"]).select("all"))
+        self.assertLess(len(r["items"]), n_all)                  # дальше блоки не собирались
+        self.assertEqual(db.rows("SELECT status FROM runs WHERE run_id=?", (rid,))[0]["status"], "stopped")
+        self.assertEqual(runner.busy_shops(), [])
+        self.assertEqual(runner.stopping(), [])
+        self.assertEqual(server.api_collect_stop({})["stopped"], [])   # нечего останавливать
+
+    def test_stoppable_sleep(self):
+        import threading
+        from ozondata import http
+        ev = threading.Event()
+        f = http.stoppable(lambda d: None, ev)
+        f(1)
+        f.check()
+        ev.set()
+        with self.assertRaises(http.Stopped):
+            f(1)
+        with self.assertRaises(http.Stopped):
+            http.check_stop(f)
+        g = http.stoppable(__import__("time").sleep, ev)          # настоящая пауза прерывается сразу
+        with self.assertRaises(http.Stopped):
+            g(60)
