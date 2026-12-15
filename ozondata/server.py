@@ -174,13 +174,12 @@ def api_probe_results(b):
 
 def api_collect(b):
     shop, what = b.get("shop") or "all", b.get("what") or "all"
-    busy = runner.is_busy(shop)
-    if busy:
-        names = ", ".join((shops.get(c) or {}).get("name") or c for c in busy)
-        return {"error": "У магазина %s уже идёт сбор — дождитесь окончания (другие магазины можно собирать)" % names}
     collectors.select(what)       # проверка названий до запуска
+    # с 1.17.0 сборы идут параллельно, и у того же магазина тоже: лимит запросов к Озону общий на ключ,
+    # а шаг, который уже идёт в другом сборе этого магазина, новый сбор не повторяет, а дожидается
+    busy = runner.is_busy(shop)
     _bg("collect", lambda: runner.run(shop, what, trigger="manual"))
-    return {"started": True}
+    return {"started": True, "parallel": busy}
 
 
 def api_supply(b):
