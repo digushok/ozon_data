@@ -13,6 +13,7 @@
 """
 import json
 import logging
+from datetime import timedelta
 
 from .. import config, db
 from ..perfreport import ru_date
@@ -59,17 +60,31 @@ def bundle(ctx, bundle_id):
 
 
 def accepted_qty(ctx, supply_id):
-    """{sku: принято шт} по актам приёмки поставки (несколько актов — сумма)."""
+    """{sku: принято шт} по актам приёмки поставки (несколько актов — сумма). Актов с товарами ещё нет — None
+    («неизвестно», а не «принято 0»): заявка не закрывается и акт запрашивается при следующем сборе."""
     r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id})
     out = {}
     for act in r.get("supply_acts") or []:
         if act.get("type") not in (None, "", "ACCEPTANCE", "UNSPECIFIED"):
             continue
         for it in act.get("items") or []:
-            sku = intv((it.get("sku_info") or {}).get("sku"))
+            sku = intv((it.get("sku_info") or {}).get("sku") or it.get("sku"))
             if sku:
                 out[sku] = out.get(sku, 0) + (intv(it.get("fact_quantity")) or 0)
-    return out
+    return out or None
+
+
+RECHECK_DAYS = 90     # до 1.16.1 пустой акт записывался как «принято 0» и заявка закрывалась — такие перепроверяем
+
+
+def _empty_acts(shop):
+    """Закрытые принятые заявки за RECHECK_DAYS дней, где по всем поставкам «принято 0»: акт, скорее всего, был пустой."""
+    since = (config.now_utc().date() - timedelta(days=RECHECK_DAYS)).isoformat()
+    return {r["order_id"] for r in db.rows(
+        f"""SELECT order_id FROM hist_supply_order WHERE shop=? AND is_closed=1 AND state IN ({",".join("?" * len(ACTS_AFTER))})
+            AND COALESCE(created_date_msk, accepted_date, '9999') >= ?
+            GROUP BY order_id HAVING SUM(COALESCE(qty_declared, 0)) > 0 AND SUM(COALESCE(qty_accepted, 0)) = 0""",
+        (shop, *sorted(ACTS_AFTER), since))}
 
 
 def _cluster_names(shop):
@@ -135,6 +150,7 @@ def run(ctx):
     now = config.iso(config.now_utc())
     closed = {r["order_id"] for r in db.rows(
         "SELECT DISTINCT order_id FROM hist_supply_order WHERE shop=? AND is_closed=1", (shop,))}
+    closed -= _empty_acts(shop)
     ids = [i for i in list_ids(ctx) if i not in closed]
     names = _cluster_names(shop)
     n = 0
@@ -165,6 +181,8 @@ def _save(ctx, o, names, now):
         acc = None
         if o.get("state") in ACTS_AFTER and r["supply_id"]:
             acc = accepted_qty(ctx, r["supply_id"])
+            if acc is None:
+                done = False                       # акт пустой — спросим ещё раз
         elif o.get("state") == "COMPLETED":
             done = False
         by = {}

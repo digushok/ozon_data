@@ -90,6 +90,30 @@ class SupplyTest(DataTest):
         self.assertEqual(len(db.rows("SELECT 1 FROM hist_supply_order_item")), n)
         self.assertEqual(len(db.rows("SELECT 1 FROM hist_supply_order_state WHERE order_id=1")), 2)
 
+    def test_empty_act_not_zero(self):
+        """Акт приёмки ещё пустой — «принято» неизвестно (не 0), заявка не закрыта; акт пришёл — записан и закрыта.
+        Старая запись «принято 0» (до 1.16.1) перепроверяется."""
+        acts = self.oz.supply_acts
+        self.oz.supply_acts = {}
+        self.run_()
+        o = db.rows("SELECT * FROM hist_supply_order WHERE order_id=2")[0]
+        self.assertEqual((o["qty_accepted"], o["is_closed"]), (None, 0))
+        self.assertIsNone(db.rows("SELECT qty_accepted FROM hist_supply_order_item WHERE order_id=2")[0]["qty_accepted"])
+        self.oz.supply_acts = acts
+        self.run_()
+        o = db.rows("SELECT * FROM hist_supply_order WHERE order_id=2")[0]
+        self.assertEqual((o["qty_accepted"], o["is_closed"]), (29, 1))
+        # как писала 1.16.0: принято 0 и закрыта — при следующем сборе запрашивается снова
+        c = db.connect()
+        c.execute("UPDATE hist_supply_order SET qty_accepted=0 WHERE order_id=2")
+        c.execute("UPDATE hist_supply_order_item SET qty_accepted=0 WHERE order_id=2")
+        c.commit()
+        self.oz.bodies.clear()
+        self.run_()
+        got = [i for p, b in self.oz.bodies if p == "/v3/supply-order/get" for i in b["order_ids"]]
+        self.assertIn("2", got)
+        self.assertEqual(db.rows("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")[0]["qty_accepted"], 29)
+
     def test_read_only(self):
         """Сборщик ничего не создаёт и не меняет в Озоне: только методы чтения."""
         self.run_()
