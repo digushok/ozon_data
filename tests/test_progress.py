@@ -53,7 +53,7 @@ class ProgressRunTest(DataTest):
         def opener(req, timeout=None):
             snap = progress.snapshot()
             if snap:
-                seen.append(snap["M1"])
+                seen.append(next(v for v in snap.values() if v["shop"] == "M1"))
             return mock(req, timeout)
         r = runner.run("M1", "all", opener=opener, sleep=lambda s: None)
         self.assertIn(r["status"], ("ok", "partial"))

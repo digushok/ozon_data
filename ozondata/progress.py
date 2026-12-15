@@ -78,15 +78,22 @@ FINISH_TITLES = {"rfbs": "Убираю rFBS", "mart": "Пересчёт витр
                  "derived": "События, скидка Озона, поставки"}
 
 
-def begin(code, collectors, requests=None):
-    """collectors — [(имя, название)] по порядку. requests — функция «сколько запросов к Озону уже сделано»."""
-    hist = collector_times(code, [n for n, _ in collectors])
-    saved = _saved().get(code) or {}
+def _shop_of(key):
+    return str(key).split("#", 1)[0]
+
+
+def begin(code, collectors, requests=None, shop=None, what=None, run_id=None):
+    """code — ключ шкалы: магазин или «магазин#запуск» (у магазина может идти несколько сборов сразу).
+    collectors — [(имя, название)] по порядку. requests — функция «сколько запросов к Озону уже сделано»."""
+    shop = shop or _shop_of(code)
+    hist = collector_times(shop, [n for n, _ in collectors])
+    saved = _saved().get(shop) or {}
     steps = [{"key": n, "title": t, "exp": hist[n][0], "known": hist[n][1], "kind": "collect"} for n, t in collectors]
     with _lock:
         _state[code] = {"steps": steps, "i": -1, "began": time.monotonic(), "step_began": time.monotonic(),
                         "done_s": 0.0, "sub": None, "last_pct": 0.0, "requests": requests, "saved": saved,
-                        "finish": None, "started_at": config.iso(config.now_utc())}
+                        "finish": None, "started_at": config.iso(config.now_utc()),
+                        "shop": shop, "what": what, "run_id": run_id}
 
 
 def step_start(code, key):
@@ -145,7 +152,7 @@ def end(code):
     with _lock:
         s = _state.pop(code, None)
     if s and s.get("measured"):
-        _save_finish(code, s["measured"])
+        _save_finish(s.get("shop") or _shop_of(code), s["measured"])
 
 
 def _remaining_current(s, now):
@@ -164,7 +171,8 @@ def _remaining_current(s, now):
 
 
 def snapshot():
-    """Ход по всем магазинам, у которых идёт сбор: {код: {pct, step, i, n, detail, elapsed, left, …}}."""
+    """Ход всех идущих сборов: {ключ: {shop, what, run_id, pct, step, i, n, detail, elapsed, left, …}}.
+    Ключ — «магазин#запуск»: у одного магазина может идти несколько сборов сразу."""
     now = time.monotonic()
     out = {}
     with _lock:
@@ -201,5 +209,6 @@ def snapshot():
                 "known": all(st["known"] for st in steps[max(i, 0):]) if steps else False,
                 "slow": frac is None and 0 <= i < len(steps) and cur_el > 2 * steps[i]["exp"] + 30,
                 "requests": req, "started_at": s["started_at"],
+                "shop": s.get("shop") or _shop_of(code), "what": s.get("what"), "run_id": s.get("run_id"),
             }
     return out

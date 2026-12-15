@@ -32,5 +32,8 @@
 - Шкала сбора — `ozondata/progress.py` (веса шагов — прошлые секунды из `run_methods`, завершение — `progress_times.json`),
   ход внутри сборщика — `util.step(ctx, сделано, всего, подпись)`; `/api/progress` (сбор + проверка доступа);
   резервная копия в фоне — `/api/backup/start|status`, `/download/backup?job=…`.
+- Сборы идут параллельно, и у одного магазина тоже (1.17.0, `runner.run`): ограничитель запросов общий на ключ
+  (`clients._limiter`), замок магазин × сборщик (занятый — в конце, собранный другим запуском — `outcome=parallel`),
+  витрина/события магазина — по очереди (`_fin_lock`); шкала — по ключу «магазин#запуск» (`progress`, поле `shop`).
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

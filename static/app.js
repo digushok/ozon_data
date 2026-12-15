@@ -130,10 +130,14 @@ function renderProgress() {
   const d = PROG.data || {};
   const col = Object.entries(d.collect || {});
   if (col.length) {
-    $("#runNow").innerHTML = col.map(([code, p]) => {
+    const many = {};          // у магазина может идти несколько сборов сразу — тогда в заголовке «что собирается»
+    col.forEach(([, p]) => { many[p.shop] = (many[p.shop] || 0) + 1; });
+    $("#runNow").innerHTML = col.map(([key, p]) => {
+      const code = p.shop || key.split("#")[0];
+      const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || COLLECTOR_TITLES[p.what] || p.what)}</span>` : "";
       const step = p.phase === "finish" ? esc(p.step) : `${esc(p.step)}${p.n ? ` <span class="muted">(${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
-      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}</b><span>${step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b></div>
+      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b></div>
         ${pbar(p.pct)}
         <div class="muted small">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
     }).join("");
@@ -191,17 +195,15 @@ function renderOverview() {
     `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
   const cur = S.current || {};
   const act = Object.entries(cur.active || {});
-  const what = act.length ? act.map(([s, c]) => esc(shopName(s)) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
+  const what = act.length ? act.map(([s, c]) => esc(shopName(s.split("#")[0])) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
     : cur.shop ? esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : "";
   if (S.busy && PROG.data && Object.keys(PROG.data.collect || {}).length) renderProgress();
   else $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
   if (S.busy || S.probe_running.length) pollProgress();
-  // сбор занят только у своего магазина: другой магазин можно собирать одновременно
+  // сборы идут параллельно, и у того же магазина тоже (с 1.17.0): кнопка не блокируется
   const busy = S.busy_shops || [];
-  const sel = shopSel();
-  const blocked = sel ? busy.includes(sel) : busy.length > 0;
-  $("#collectBtn").disabled = blocked;
-  $("#collectBtn").title = blocked ? (sel ? "У этого магазина уже идёт сбор" : "Идёт сбор магазина " + shopNames(busy.join(",")) + " — выберите другой магазин вверху, чтобы собрать его") : "";
+  $("#collectBtn").disabled = false;
+  $("#collectBtn").title = busy.length ? "Сейчас идёт сбор (" + shopNames(busy.join(",")) + "). Новый сбор пойдёт параллельно; шаг, который уже собирается, он не повторит" : "";
   const code = shopSel();
   const list = S.shops.filter((s) => !code || s.code === code);
   $("#shopTiles").innerHTML = list.map((s) => {
@@ -242,8 +244,8 @@ async function loadSlots() {
 
 $("#collectBtn").addEventListener("click", async () => {
   try {
-    await api("/api/collect", { shop: shopSel() || "all", what: $("#collectWhat").value });
-    toast("Сбор запущен");
+    const r = await api("/api/collect", { shop: shopSel() || "all", what: $("#collectWhat").value });
+    toast((r.parallel || []).length ? "Сбор запущен параллельно с идущим" : "Сбор запущен");
     setTimeout(tick, 800);
   } catch (e) { toast(e.message, true); }
 });
