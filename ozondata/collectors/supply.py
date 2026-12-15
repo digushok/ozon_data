@@ -16,6 +16,7 @@ import logging
 from datetime import timedelta
 
 from .. import config, db
+from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
 from .util import chunks, intv
@@ -62,7 +63,12 @@ def bundle(ctx, bundle_id):
 def accepted_qty(ctx, supply_id):
     """{sku: принято шт} по актам приёмки поставки (несколько актов — сумма). Актов с товарами ещё нет — None
     («неизвестно», а не «принято 0»): заявка не закрывается и акт запрашивается при следующем сборе."""
-    r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id})
+    try:
+        r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id})
+    except ApiError as e:
+        # лимит запросов или сбой у одного акта не останавливает сбор остальных заявок: акт спросим в следующий раз
+        log.warning("акт поставки %s: %s", supply_id, e)
+        return None
     out = {}
     for act in r.get("supply_acts") or []:
         if act.get("type") not in (None, "", "ACCEPTANCE", "UNSPECIFIED"):
