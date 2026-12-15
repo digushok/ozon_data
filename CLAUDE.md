@@ -35,5 +35,7 @@
 - Сборы идут параллельно, и у одного магазина тоже (1.17.0, `runner.run`): ограничитель запросов общий на ключ
   (`clients._limiter`), замок магазин × сборщик (занятый — в конце, собранный другим запуском — `outcome=parallel`),
   витрина/события магазина — по очереди (`_fin_lock`); шкала — по ключу «магазин#запуск» (`progress`, поле `shop`).
+- «Остановить» (1.18.0): `runner.stop(run_id|shop)` → Event запуска; `http.stoppable` оборачивает sleep клиентов,
+  `http.check_stop` перед запросом, `http.Stopped` (BaseException) — статус запуска `stopped`; `/api/collect/stop`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

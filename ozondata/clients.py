@@ -67,6 +67,7 @@ class SellerClient:
     def call(self, verb, path, body=None, retries=6):
         if not self.configured:
             raise http.ApiError(0, "не заданы Client-Id и API-ключ", path)
+        http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
         self.counter.n += 1
 
@@ -88,6 +89,7 @@ class SellerClient:
 
     def download(self, url, retries=6):
         """Файл готового отчёта (ссылка из /v1/report/info) — без ключей, байты как есть."""
+        http.check_stop(self.sleep)
         self.counter.n += 1
         _, _, rawb, _ = http.request(url, "GET", {"Accept": "*/*"}, None, opener=self.opener,
                                      label="файл отчёта", retries=retries, sleep=self.sleep)
@@ -133,6 +135,7 @@ class PerformanceClient:
         url = config.PERF_BASE + path
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
+        http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
         self.counter.n += 1
         captured = {}
@@ -190,6 +193,7 @@ class WbClient:
         last = None
         for base in dict.fromkeys([config.WB_CARD_URL, config.WB_CARD_FALLBACK]):
             path = urllib.parse.urlsplit(base).path
+            http.check_stop(self.sleep)
             self.limiter.wait("wb", self.sleep)
             self.counter.n += 1
 

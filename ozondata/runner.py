@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from . import collectors, config, db, progress, shops
 from .clients import PerformanceClient, SellerClient, WbClient
-from .http import ApiError
+from .http import ApiError, Stopped, stoppable
 
 log = logging.getLogger("ozondata.runner")
 
@@ -29,6 +29,7 @@ _fin_locks = {}                  # магазин → замок заверше�
 _done_ok = {}                    # (магазин, сборщик) → (monotonic конца, run_id, подпись параметров)
 _active = {}                     # магазин → сколько запусков идёт
 _runs = {}                       # run_id → коды магазинов, идущие сейчас запуски
+_stops = {}                      # run_id → Event «остановить» (кнопка «Остановить», 1.18.0)
 CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
 _cur_lock = threading.Lock()
 
@@ -53,6 +54,29 @@ def is_busy(shop_arg="all"):
     """Какие из магазинов запуска сейчас собираются (для подсказки; запуск это не запрещает)."""
     busy = set(busy_shops())
     return [s["code"] for s in shops.resolve(shop_arg) if s["code"] in busy]
+
+
+def stop(run_id=None, shop=None):
+    """Остановить идущие сборы: один запуск, все запуски магазина или все. Сборщик прерывается перед следующим
+    запросом к Озону (или в паузе между ними); уже записанное остаётся, витрина пересчитывается за собранное.
+    Возвращает номера запусков, которым отправлена остановка."""
+    out = []
+    with _cur_lock:
+        for rid, codes in list(_runs.items()):
+            if (run_id is None or int(run_id) == rid) and (shop is None or shop in codes):
+                ev = _stops.get(rid)
+                if ev and not ev.is_set():
+                    ev.set()
+                    out.append(rid)
+    if out:
+        log.info("Остановка сбора: запуски %s", out)
+    return out
+
+
+def stopping():
+    """Запуски, которым нажали «Остановить», но они ещё дописывают витрину."""
+    with _cur_lock:
+        return sorted(rid for rid, ev in _stops.items() if ev.is_set())
 
 
 def current():
@@ -124,8 +148,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     run_id = db.insert("runs", {"trigger": trigger, "what": what if what else "all",
                                 "shops": ",".join(s["code"] for s in targets),
                                 "started_at": config.iso(started), "status": "running"})
+    ev = threading.Event()
+    sleep = stoppable(sleep, ev)        # паузы и запросы клиентов прерываются кнопкой «Остановить»
     with _cur_lock:
         _runs[run_id] = [s["code"] for s in targets]
+        _stops[run_id] = ev
         CURRENT.update(run_id=run_id, what=what, started_at=config.iso(started))
     log.info("Запуск %s: магазины %s, сборщики %s", run_id, [s["code"] for s in targets],
              [c.name for c in chosen])
@@ -156,6 +183,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             try:
                 row["rows"] = int(c.run(ctx) or 0)
                 row["status"] = "ok"
+            except Stopped:
+                row.update(status="skipped", stopped=True, error="остановлено кнопкой")
+                log.info("%s/%s: остановлено", code, c.name)
             except ApiError as e:
                 row.update(status="skipped" if e.no_access else "error", error=str(e)[:1000],
                            no_access=e.no_access)
@@ -169,10 +199,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         row["seconds"] = round(time.monotonic() - t0, 2)
         row["outcome"] = outcome_of(row)
         row.pop("parallel", None)
+        row.pop("stopped", None)
         if row["status"] != "ok":
             row["rows"] = None          # сборщик не отработал — это не «0 строк» (например, 0 отзывов)
         db.upsert("run_methods", [row])
-        if row["outcome"] != "parallel":       # наблюдение слота уже записал тот запуск
+        if row["outcome"] not in ("parallel", "stopped"):   # параллельный — наблюдение записал тот запуск
             observe(ctx, c, row)
         report[code].append(row)
 
@@ -191,7 +222,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                        requests=lambda: seller.counter.n + perf.counter.n + ctx.wb.counter.n,
                        shop=code, what=what, run_id=run_id)
         pending = list(chosen)
-        while pending:
+        while pending and not ev.is_set():
             # сначала свободные сборщики; занятый другим запуском этого магазина — в конце, дождавшись его
             c = lk = None
             for x in pending:
@@ -203,7 +234,13 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                 c, lk = pending[0], _col_lock(code, pending[0].name)
                 progress.step_start(pk, c.name)
                 progress.sub(pk, None, None, "жду: этот шаг сейчас идёт в другом сборе магазина")
-                lk.acquire()
+                got = False
+                while not ev.is_set():           # ждём, но кнопка «Остановить» прерывает и ожидание
+                    if lk.acquire(timeout=1.0):
+                        got = True
+                        break
+                if not got:
+                    break
             pending.remove(c)
             try:
                 progress.step_start(pk, c.name)
@@ -287,11 +324,19 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     errors = [r for r in report if r["status"] == "error"]
     oks = [r for r in report if r["status"] == "ok"]
     status = "ok" if not errors else ("partial" if oks else "error")
+    if ev.is_set():
+        status = "stopped"
+        done_names = {(r["shop"], r["collector"]) for r in report}
+        left = [c.title for c in chosen for s_ in targets if (s_["code"], c.name) not in done_names]
     summary = summarize(report)
+    if ev.is_set():
+        summary += "\n■ Сбор остановлен кнопкой" + (": не собиралось — %s" % ", ".join(dict.fromkeys(left))
+                                                     if left else "")
     db.update("runs", {"run_id": run_id}, {"finished_at": config.iso(config.now_utc()), "status": status,
                                            "summary": summary})
     with _cur_lock:
         _runs.pop(run_id, None)
+        _stops.pop(run_id, None)
         for s in targets:
             CURRENT["active"].pop(keys.get(s["code"]), None)
         if not _runs:                 # другой запуск ещё идёт — его состояние не трогаем
@@ -304,11 +349,13 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
 
 
 def outcome_of(row):
-    """Итог сборщика: data / empty / no_access / not_configured / parallel / error (см. run_methods.outcome)."""
+    """Итог сборщика: data / empty / no_access / not_configured / parallel / stopped / error (см. run_methods.outcome)."""
     if row["status"] == "ok":
         return "data" if row.get("rows") else "empty"
     if row.get("parallel"):
         return "parallel"
+    if row.get("stopped"):
+        return "stopped"
     if row["status"] == "skipped":
         return "no_access" if row.get("no_access") else "not_configured"
     return "error"

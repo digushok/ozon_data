@@ -129,7 +129,8 @@ def api_progress(_):
     probe_p = {c: {"done": v.get("done", 0), "total": v.get("total", 1), "text": v.get("text", ""),
                    "elapsed": round(time.time() - v.get("began", time.time()))}
                for c, v in list(BG["probe_prog"].items())}
-    return {"collect": progress.snapshot(), "probe": probe_p, "busy_shops": runner.busy_shops()}
+    return {"collect": progress.snapshot(), "probe": probe_p, "busy_shops": runner.busy_shops(),
+            "stopping": runner.stopping()}
 
 
 def api_shop_save(b):
@@ -180,6 +181,12 @@ def api_collect(b):
     busy = runner.is_busy(shop)
     _bg("collect", lambda: runner.run(shop, what, trigger="manual"))
     return {"started": True, "parallel": busy}
+
+
+def api_collect_stop(b):
+    """Кнопка «Остановить»: run_id — один сбор, shop — все сборы магазина, ничего — все идущие сборы."""
+    stopped = runner.stop(b.get("run_id"), b.get("shop"))
+    return {"stopped": stopped}
 
 
 def api_supply(b):
@@ -548,7 +555,7 @@ ROUTES = {
     "/api/ping": api_ping, "/api/state": api_state,
     "/api/shop/save": api_shop_save, "/api/shop/delete": api_shop_delete,
     "/api/probe": api_probe, "/api/probe/results": api_probe_results,
-    "/api/collect": api_collect, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/run": api_run, "/api/slots": api_slots,
+    "/api/collect": api_collect, "/api/collect/stop": api_collect_stop, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,

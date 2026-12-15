@@ -26,7 +26,7 @@ TABLES = [
         ("shops", "TEXT", "Магазины через запятую"),
         ("started_at", "TEXT", "Начало, UTC"),
         ("finished_at", "TEXT", "Конец, UTC"),
-        ("status", "TEXT", "running, ok, partial (часть методов упала), error"),
+        ("status", "TEXT", "running, ok, partial (часть методов упала), error, stopped (остановлен кнопкой, с 1.18.0)"),
         ("summary", "TEXT", "Короткий отчёт: что собрано, сколько строк, что упало"),
     ], period="started_at"),
     T("run_methods", "Результат каждого сборщика в запуске", "service", "программа",
@@ -42,6 +42,7 @@ TABLES = [
         ("outcome", "TEXT", "Итог подробнее (с 1.8.0): data — есть строки, empty — источник ответил успешно, но пусто, "
             "no_access — нет прав или подписки (отзывы, вопросы…), not_configured — ключи не заданы, "
             "parallel — не повторялся: собран параллельным запуском того же магазина (с 1.17.0), "
+            "stopped — сбор остановлен кнопкой (с 1.18.0), "
             "error — ошибка источника (нет наблюдения)"),
     ], period="started_at"),
     T("source_observation", "Наблюдения источников: что собрано в каждом слоте, а что нет (с 1.8.0)", "service",
@@ -61,7 +62,7 @@ TABLES = [
         SHOP,
         ("kind", "TEXT", "prices — снимки цен (каждые N часов), daily — ежедневный сбор"),
         ("slot", "TEXT", "Плановое время слота по Москве, YYYY-MM-DDTHH:MM"),
-        ("status", "TEXT", "ok, partial, failed, missed (программа была выключена — не догоняется)"),
+        ("status", "TEXT", "ok, partial, failed, stopped (остановлен кнопкой, с 1.18.0), missed (программа была выключена — не догоняется)"),
         ("run_id", "INTEGER", "Запуск, который закрыл слот"),
         ("done_at", "TEXT", "Когда слот закрыт, UTC"),
     ], period="slot"),

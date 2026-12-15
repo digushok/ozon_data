@@ -63,7 +63,7 @@ def _mark(shop, kind, slot, status, run_id=None):
 
 
 def _close(shop, kind, slot, res):
-    st = {"ok": "ok", "partial": "partial"}.get(res["status"], "failed")
+    st = {"ok": "ok", "partial": "partial", "stopped": "stopped"}.get(res["status"], "failed")
     _mark(shop, kind, slot, st, res["run_id"])
 
 
