@@ -5,6 +5,7 @@
 /v1/analytics/local-sale/items-clusters/info — индекс локальных продаж товара по кластерам доставки
                        и переплата за нелокальную доставку: за каждый день (первый сбор — 14 дней).
 """
+import logging
 from datetime import date, timedelta
 
 from .. import rfbs, db
@@ -12,6 +13,7 @@ from . import register
 from .util import chunks, intv, num
 
 LOCAL_FIRST_DAYS = 14
+log = logging.getLogger("ozondata.stocks")
 
 
 def parse_stocks(shop, items, date_msk, snapshot_at):
@@ -39,16 +41,56 @@ def parse_stocks(shop, items, date_msk, snapshot_at):
     return out
 
 
+RECHECK_DAYS = 14        # SKU с заказами FBO за столько дней или с остатком FBO по карточке — «должен быть в ответе»
+RECHECK_CHUNK = 10
+CHUNK = 100              # SKU в одном запросе (больше Озон не принимает)
+
+
+def expected_skus(shop, today):
+    """SKU, по которым Озон точно должен вернуть строки остатков: остаток FBO по карточке (/v3/product/info/list)
+    или заказы FBO за RECHECK_DAYS дней."""
+    since = (date.fromisoformat(today) - timedelta(days=RECHECK_DAYS)).isoformat()
+    out = {r["sku"] for r in db.rows("""SELECT s.sku FROM dim_sku s JOIN dim_product p ON p.shop=s.shop AND
+                                        p.product_id=s.product_id WHERE s.shop=? AND COALESCE(p.stock_fbo,0)>0""",
+                                     (shop,))}
+    out |= {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM hist_posting_item WHERE shop=? AND scheme='FBO'
+                                         AND date_msk>=?""", (shop, since))}
+    return out
+
+
 @register(name="stocks_cluster", title="Остатки по кластерам", group="stocks", kind="snapshot",
           schedule="daily", order=50, tables=["snap_stock_cluster"])
 def run_stocks(ctx):
+    """Снимок пишется только целиком (1.15.1). Раньше каждая сотня SKU записывалась сразу: если запрос посередине
+    падал, в базе оставался неполный снимок за день — у SKU, до которых очередь не дошла (новые карточки — в конце
+    списка), остаток выглядел как 0, и «Поставки» считали партию распроданной. Теперь: все запросы → проверка, что
+    у каждого SKU с остатком по карточке или с заказами есть строки (нет — переспросить мелкими порциями) → старый
+    снимок этого дня заменяется новым. Упал запрос — за день ничего не пишется, остаётся прошлый полный снимок."""
     skus = rfbs.active_skus(ctx.code)
-    n = 0
-    for part in chunks(skus, 100):
+    rows = []
+    for part in chunks(skus, CHUNK):
         r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
-        n += db.upsert("snap_stock_cluster", parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk,
-                                                          ctx.snapshot_at))
-    return n
+        rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, ctx.snapshot_at)
+    got = {x["sku"] for x in rows}
+    miss = sorted((expected_skus(ctx.code, ctx.date_msk) & set(skus)) - got)
+    if miss:
+        for part in chunks(miss, RECHECK_CHUNK):
+            r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
+            rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, ctx.snapshot_at)
+        still = sorted(set(miss) - {x["sku"] for x in rows})
+        log.warning("%s: остатки — Озон не вернул %d SKU в общем запросе, переспросили; без строк осталось %d%s",
+                    ctx.code, len(miss), len(still), (": " + ", ".join(map(str, still[:20]))) if still else "")
+    if not rows:
+        return 0
+    c = db.connect()
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        c.execute("DELETE FROM snap_stock_cluster WHERE shop=? AND date_msk=?", (ctx.code, ctx.date_msk))
+        c.execute("COMMIT")
+    except Exception:
+        c.execute("ROLLBACK")
+        raise
+    return db.upsert("snap_stock_cluster", rows)
 
 
 def parse_local(shop, items, day):
