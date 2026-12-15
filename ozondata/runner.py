@@ -3,6 +3,7 @@
 В конце — короткий отчёт: что собрано, сколько строк, что упало и почему (таблицы runs, run_methods
 и журнал logs/app.log).
 """
+import dataclasses
 import json
 import logging
 import threading
@@ -22,6 +23,16 @@ LIVE_EVERY = 300   # с: пока идёт сбор, витрина (графи�
 # параллельные запуски вместе не чаще лимита. Один и тот же сборщик магазина одновременно идёт только в одном
 # запуске (замок магазин × сборщик): другой запуск сначала делает остальное, потом ждёт; если тот запуск этот
 # сборщик уже собрал — не повторяет. Витрина и расчёты после сбора у магазина — по очереди (замок завершения).
+WORKERS = 4             # сколько блоков одного магазина собирается одновременно (1.19.0)
+# блок → блоки, которые должны закончиться раньше (если они в этом же сборе): им нужны их таблицы.
+# Все, кроме «Товаров», ждут «Товары» (dim_product/dim_sku — список SKU для запросов).
+AFTER = {
+    "price_details": ["prices"],             # «Цены» дописывают новые товары в dim_product
+    "fbo_report": ["postings"], "returns": ["postings"], "stocks_cluster": ["postings"],   # hist_posting_item
+    "supply_orders": ["stocks_cluster"],     # остаток на складе назначения — из snap_stock_cluster
+}
+# блоки одной «полосы» — друг за другом: рекламный API строит отчёты по очереди и выдаёт токен на аккаунт
+LANES = {"performance": "performance", "wb_public": "wb"}
 PARALLEL_FRESH = 1800   # с: шаг, собранный параллельным запуском не раньше этого, не повторяется
 _locks_guard = threading.Lock()
 _col_locks = {}                  # (магазин, сборщик) → замок
@@ -32,6 +43,20 @@ _runs = {}                       # run_id → коды магазинов, ид�
 _stops = {}                      # run_id → Event «остановить» (кнопка «Остановить», 1.18.0)
 CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
 _cur_lock = threading.Lock()
+_tl = threading.local()          # какой блок идёт в этом потоке (для ctx.step)
+
+
+def after_of(c):
+    deps = list(AFTER.get(c.name, ()))
+    if c.name != "products":
+        deps.append("products")
+    if c.api == "performance" and c.name != "ads_campaigns":
+        deps.append("ads_campaigns")         # остальные блоки рекламы читают список кампаний
+    return deps
+
+
+def lane_of(c):
+    return LANES.get(c.api)
 
 
 def _col_lock(code, name):
@@ -107,8 +132,9 @@ class Ctx:
     pkey: str = None           # ключ шкалы этого запуска («M1#12»): у магазина может идти несколько сборов
 
     def step(self, done=None, total=None, text=""):
-        """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись."""
-        progress.sub(self.pkey or self.code, done, total, text)
+        """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись.
+        Блоки идут параллельно — шаг шкалы берётся по потоку (какой блок в нём идёт)."""
+        progress.sub(self.pkey or self.code, done, total, text, step=getattr(_tl, "collector", None))
 
 
 def slot_of(dt_msk, every_hours):
@@ -162,10 +188,15 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     sig = json.dumps(extra or {}, sort_keys=True, default=str)     # «тот же сбор» — с теми же параметрами
     t_start = time.monotonic()
 
-    def run_one(shop, ctx, c, caps):
+    def run_one(shop, base, c, caps, made):
         code = shop["code"]
+        # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
+        ctx = dataclasses.replace(base, seller=SellerClient(shop, run_id, opener=opener, sleep=sleep),
+                                  perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep),
+                                  wb=WbClient(shop, run_id, opener=opener, sleep=sleep))
+        made.extend([ctx.seller, ctx.perf, ctx.wb])
         client = {"performance": ctx.perf, "wb_public": ctx.wb}.get(c.api, ctx.seller)
-        before = client.counter.n
+        _tl.collector = c.name
         t0 = time.monotonic()
         row = {"run_id": run_id, "shop": code, "collector": c.name,
                "started_at": config.iso(config.now_utc()), "rows": 0, "error": None}
@@ -193,9 +224,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             except Exception as e:  # сборщик упал — остальные продолжают
                 row.update(status="error", error=("%s: %s" % (type(e).__name__, e))[:1000])
                 log.error("%s/%s упал:\n%s", code, c.name, traceback.format_exc())
+            finally:
+                _tl.collector = None
         if row["status"] == "ok":
             _done_ok[(code, c.name)] = (time.monotonic(), run_id, sig)
-        row["requests"] = client.counter.n - before
+        row["requests"] = client.counter.n
         row["seconds"] = round(time.monotonic() - t0, 2)
         row["outcome"] = outcome_of(row)
         row.pop("parallel", None)
@@ -205,57 +238,115 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         db.upsert("run_methods", [row])
         if row["outcome"] not in ("parallel", "stopped"):   # параллельный — наблюдение записал тот запуск
             observe(ctx, c, row)
-        report[code].append(row)
+        with _cur_lock:
+            report[code].append(row)
+
+    def collect_shop(shop, ctx, pk, made):
+        """Блоки магазина — в WORKERS потоков: блок ждёт только те, без которых ему не на чем работать (after),
+        блоки рекламного API — друг за другом (lane), блок, занятый другим запуском этого магазина, — в конце."""
+        code = shop["code"]
+        caps = shop.get("caps") or {}
+        names = {c.name for c in chosen}
+        pending, finished, lanes = list(chosen), set(), set()
+        cond = threading.Condition()
+
+        def ready(c):
+            return (set(after_of(c)) & names) <= finished and not (lane_of(c) and lane_of(c) in lanes)
+
+        def worker():
+            while True:
+                with cond:
+                    while True:
+                        if ev.is_set() or not pending:
+                            return
+                        pick = None
+                        for c in pending:
+                            if ready(c):
+                                lk = _col_lock(code, c.name)
+                                if lk.acquire(blocking=False):
+                                    pick = (c, lk)
+                                    break
+                        if pick:
+                            break
+                        if any(ready(c) for c in pending) and not progress.running(pk):
+                            progress.note(pk, "Жду: этот блок сейчас собирает другой сбор магазина")
+                        cond.wait(1.0)       # ждём конца своего блока, чужого запуска или «Остановить»
+                    c, lk = pick
+                    pending.remove(c)
+                    if lane_of(c):
+                        lanes.add(lane_of(c))
+                progress.step_start(pk, c.name)
+                with _cur_lock:
+                    CURRENT["active"].setdefault(pk, [])
+                    CURRENT["active"][pk] = CURRENT["active"][pk] + [c.name]
+                    CURRENT.update(shop=code, collector=c.name)
+                try:
+                    run_one(shop, ctx, c, caps, made)
+                finally:
+                    lk.release()
+                    progress.step_end(pk, c.name)
+                    with _cur_lock:
+                        CURRENT["active"][pk] = [x for x in CURRENT["active"].get(pk, []) if x != c.name]
+                    with cond:
+                        finished.add(c.name)
+                        lanes.discard(lane_of(c))
+                        cond.notify_all()
+
+        n = max(1, min(WORKERS, len(chosen)))
+        if n == 1:
+            worker()
+        else:
+            ts = [threading.Thread(target=worker, daemon=True, name="collect-%s-%d" % (code, i)) for i in range(n)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+
+    def finish_shop(code, pk):
+        from . import mart
+        from . import rfbs
+        long_mart = _long_mart(mart_from.get(code), cfg)
+        with _fin_lock(code):       # два запуска одного магазина считают витрину и события по очереди
+            progress.step_start(pk, "rfbs")
+            try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
+                rfbs.refresh(code)
+                rfbs.purge(code)
+            except Exception:
+                log.error("%s: не удалось убрать данные rFBS:\n%s", code, traceback.format_exc())
+            progress.step_end(pk, "rfbs")
+            mk = "mart_long" if long_mart else "mart"
+            progress.step_start(pk, mk)
+            try:
+                mart.rebuild(code, mart_from.get(code))
+            except Exception:
+                log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
+            progress.step_end(pk, mk)
+            progress.step_start(pk, "derived")
+            derived(code)
+            progress.step_end(pk, "derived")
+        progress.end(pk)
 
     def one_shop(shop):
         code = shop["code"]
         pk = keys[code] = "%s#%s" % (code, run_id)
-        caps = shop.get("caps") or {}
-        seller = SellerClient(shop, run_id, opener=opener, sleep=sleep)
-        perf = PerformanceClient(shop, run_id, opener=opener, sleep=sleep)
-        ctx = Ctx(shop, code, run_id, seller, perf, slot, config.iso(config.now_utc()),
+        ctx = Ctx(shop, code, run_id, None, None, slot, config.iso(config.now_utc()),
                   now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
-        ctx.wb = WbClient(shop, run_id, opener=opener, sleep=sleep)
         ctx.pkey = pk
         ctxs[code] = ctx
+        made = []
         progress.begin(pk, [(c.name, c.title) for c in chosen],
-                       requests=lambda: seller.counter.n + perf.counter.n + ctx.wb.counter.n,
-                       shop=code, what=what, run_id=run_id)
-        pending = list(chosen)
-        while pending and not ev.is_set():
-            # сначала свободные сборщики; занятый другим запуском этого магазина — в конце, дождавшись его
-            c = lk = None
-            for x in pending:
-                xl = _col_lock(code, x.name)
-                if xl.acquire(blocking=False):
-                    c, lk = x, xl
-                    break
-            if c is None:
-                c, lk = pending[0], _col_lock(code, pending[0].name)
-                progress.step_start(pk, c.name)
-                progress.sub(pk, None, None, "жду: этот шаг сейчас идёт в другом сборе магазина")
-                got = False
-                while not ev.is_set():           # ждём, но кнопка «Остановить» прерывает и ожидание
-                    if lk.acquire(timeout=1.0):
-                        got = True
-                        break
-                if not got:
-                    break
-            pending.remove(c)
-            try:
-                progress.step_start(pk, c.name)
-                with _cur_lock:
-                    CURRENT["active"][pk] = c.name
-                    CURRENT.update(shop=code, collector=c.name)
-                run_one(shop, ctx, c, caps)
-            finally:
-                lk.release()
-            progress.step_end(pk, c.name)
-        with _cur_lock:
-            CURRENT["active"].pop(pk, None)
-        # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
-        mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
-        progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
+                       requests=lambda: sum(x.counter.n for x in list(made)),
+                       shop=code, what=what, run_id=run_id, workers=min(WORKERS, max(1, len(chosen))))
+        try:
+            collect_shop(shop, ctx, pk, made)
+        finally:
+            with _cur_lock:
+                CURRENT["active"].pop(pk, None)
+            # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
+            mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
+            progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
+        # витрина и расчёты магазина — сразу после его сбора, не дожидаясь других магазинов
+        finish_shop(code, pk)
 
     # пока идёт долгий сбор (догрузка года), графики заполняются по ходу: раз в LIVE_EVERY с
     # витрина пересчитывается за уже загруженные дни; в конце — как обычно, полностью
@@ -295,32 +386,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     finally:
         stop.set()
         live_t.join()
-    report = [r for s in targets for r in report[s["code"]]]
-    from . import mart
-    from . import rfbs
-    for shop in targets:
-        code = shop["code"]
-        pk = keys.get(code) or "%s#%s" % (code, run_id)
-        long_mart = _long_mart(mart_from.get(code), cfg)
-        with _fin_lock(code):       # два запуска одного магазина считают витрину и события по очереди
-            progress.step_start(pk, "rfbs")
-            try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
-                rfbs.refresh(code)
-                rfbs.purge(code)
-            except Exception:
-                log.error("%s: не удалось убрать данные rFBS:\n%s", code, traceback.format_exc())
-            progress.step_end(pk, "rfbs")
-            mk = "mart_long" if long_mart else "mart"
-            progress.step_start(pk, mk)
-            try:
-                mart.rebuild(code, mart_from.get(code))
-            except Exception:
-                log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
-            progress.step_end(pk, mk)
-            progress.step_start(pk, "derived")
-            derived(code)
-            progress.step_end(pk, "derived")
-        progress.end(pk)
+    # порядок строк отчёта — как у блоков, не как они закончили
+    order = {c.name: i for i, c in enumerate(chosen)}
+    report = [r for s in targets for r in sorted(report[s["code"]], key=lambda r: order.get(r["collector"], 0))]
     errors = [r for r in report if r["status"] == "error"]
     oks = [r for r in report if r["status"] == "ok"]
     status = "ok" if not errors else ("partial" if oks else "error")

@@ -135,7 +135,7 @@ function renderProgress() {
     $("#runNow").innerHTML = col.map(([key, p]) => {
       const code = p.shop || key.split("#")[0];
       const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || COLLECTOR_TITLES[p.what] || p.what)}</span>` : "";
-      const step = p.phase === "finish" ? esc(p.step) : `${esc(p.step)}${p.n ? ` <span class="muted">(${p.i} из ${p.n})</span>` : ""}`;
+      const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(готово ${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
       const stopping = (d.stopping || []).includes(p.run_id);
       const stop = p.run_id == null ? "" : stopping ? `<span class="muted small">останавливаю…</span>` : `<span class="link small prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Уже собранное останется, витрина пересчитается за собранное">Остановить</span>`;
@@ -197,7 +197,7 @@ function renderOverview() {
     `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
   const cur = S.current || {};
   const act = Object.entries(cur.active || {});
-  const what = act.length ? act.map(([s, c]) => esc(shopName(s.split("#")[0])) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
+  const what = act.length ? act.map(([s, cs]) => esc(shopName(s.split("#")[0])) + " / " + [].concat(cs).map((c) => esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(", ")).join(" · ")
     : cur.shop ? esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : "";
   if (S.busy && PROG.data && Object.keys(PROG.data.collect || {}).length) renderProgress();
   else $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");

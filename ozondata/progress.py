@@ -82,56 +82,67 @@ def _shop_of(key):
     return str(key).split("#", 1)[0]
 
 
-def begin(code, collectors, requests=None, shop=None, what=None, run_id=None):
+def begin(code, collectors, requests=None, shop=None, what=None, run_id=None, workers=1):
     """code — ключ шкалы: магазин или «магазин#запуск» (у магазина может идти несколько сборов сразу).
-    collectors — [(имя, название)] по порядку. requests — функция «сколько запросов к Озону уже сделано»."""
+    collectors — [(имя, название)] по порядку. requests — функция «сколько запросов к Озону уже сделано».
+    workers — сколько блоков идёт одновременно (с 1.19.0 сборщики магазина идут параллельно)."""
     shop = shop or _shop_of(code)
     hist = collector_times(shop, [n for n, _ in collectors])
     saved = _saved().get(shop) or {}
-    steps = [{"key": n, "title": t, "exp": hist[n][0], "known": hist[n][1], "kind": "collect"} for n, t in collectors]
+    steps = [{"key": n, "title": t, "exp": hist[n][0], "known": hist[n][1], "kind": "collect", "state": "todo"}
+             for n, t in collectors]
     with _lock:
-        _state[code] = {"steps": steps, "i": -1, "began": time.monotonic(), "step_began": time.monotonic(),
-                        "done_s": 0.0, "sub": None, "last_pct": 0.0, "requests": requests, "saved": saved,
-                        "finish": None, "started_at": config.iso(config.now_utc()),
-                        "shop": shop, "what": what, "run_id": run_id}
+        _state[code] = {"steps": steps, "began": time.monotonic(), "last_pct": 0.0, "requests": requests,
+                        "saved": saved, "started_at": config.iso(config.now_utc()), "workers": max(1, int(workers)),
+                        "shop": shop, "what": what, "run_id": run_id, "waiting": False, "last_sub": None}
+
+
+def _step(s, key):
+    for st in s["steps"]:
+        if st["key"] == key:
+            return st
+    return None
 
 
 def step_start(code, key):
-    """Начат шаг key (сборщик или шаг завершения)."""
+    """Начат шаг key (сборщик или шаг завершения). Шагов может идти несколько сразу."""
     with _lock:
         s = _state.get(code)
-        if not s:
+        st = s and _step(s, key)
+        if not st:
             return
-        now = time.monotonic()
-        for i, st in enumerate(s["steps"]):
-            if st["key"] == key:
-                s["i"], s["step_began"], s["sub"], s["waiting"] = i, now, None, False
-                return
+        st.update(state="run", began=time.monotonic(), sub=None)
+        s["waiting"] = False
 
 
 def step_end(code, key):
     with _lock:
         s = _state.get(code)
-        if not s or s["i"] < 0 or s["steps"][s["i"]]["key"] != key:
+        st = s and _step(s, key)
+        if not st or st["state"] != "run":
             return
-        st = s["steps"][s["i"]]
-        st["took"] = time.monotonic() - s["step_began"]
-        s["done_s"] += st["took"]
+        st["took"] = time.monotonic() - st["began"]
+        st["state"], st["sub"] = "done", None
         if st["kind"] == "finish":
             s.setdefault("measured", {})[key] = st["took"]
-        s["i"] += 1
-        s["step_began"], s["sub"] = time.monotonic(), None
 
 
-def sub(code, done=None, total=None, text=""):
-    """Ход внутри шага: done из total (дней, окон, страниц) и/или подпись «загружено 12 000 заказов»."""
+def sub(code, done=None, total=None, text="", step=None):
+    """Ход внутри шага: done из total (дней, окон, страниц) и/или подпись «загружено 12 000 заказов».
+    step — какой шаг (когда идут несколько); без него — единственный идущий."""
     with _lock:
         s = _state.get(code)
-        if s:
-            frac = None
-            if done is not None and total:
-                frac = max(0.0, min(1.0, float(done) / float(total)))
-            s["sub"] = {"frac": frac, "text": text or "", "at": time.monotonic()}
+        if not s:
+            return
+        run = [st for st in s["steps"] if st["state"] == "run"]
+        st = _step(s, step) if step else (run[0] if len(run) == 1 else None)
+        if not st or st["state"] != "run":
+            return
+        frac = None
+        if done is not None and total:
+            frac = max(0.0, min(1.0, float(done) / float(total)))
+        st["sub"] = {"frac": frac, "text": text or "", "at": time.monotonic()}
+        s["last_sub"] = st["key"]
 
 
 def to_finish(code, long_mart=False):
@@ -141,11 +152,11 @@ def to_finish(code, long_mart=False):
         if not s:
             return
         s["steps"] = [st for st in s["steps"] if st["kind"] == "collect"]
-        s["i"], s["sub"], s["waiting"] = len(s["steps"]), None, True
+        s["waiting"] = True
         for k in finish_keys(long_mart):
             exp = s["saved"].get(k)
             s["steps"].append({"key": k, "title": FINISH_TITLES[k], "exp": float(exp) if exp else DEFAULT_FINISH[k],
-                               "known": bool(exp), "kind": "finish"})
+                               "known": bool(exp), "kind": "finish", "state": "todo"})
 
 
 def end(code):
@@ -155,10 +166,10 @@ def end(code):
         _save_finish(s.get("shop") or _shop_of(code), s["measured"])
 
 
-def _remaining_current(s, now):
-    st = s["steps"][s["i"]]
-    el = now - s["step_began"]
-    frac = (s["sub"] or {}).get("frac")
+def _remaining_current(st, now):
+    """Идущий шаг: (прошло, осталось, доля). Доля известна — по скорости этого запуска, иначе — по прошлым."""
+    el = now - st["began"]
+    frac = (st.get("sub") or {}).get("frac")
     if frac is not None and frac >= 0.05 and el >= 3:
         rem = el * (1 - frac) / frac             # по скорости этого запуска
         if frac < 0.2:                           # мало сделано — скорость ещё неточна, смешиваем с прошлыми
@@ -170,45 +181,89 @@ def _remaining_current(s, now):
     return el, max(st["exp"] * 0.1, el * 0.25), None   # идёт дольше обычного — остаток не известен
 
 
+def _short(titles):
+    return titles[0] if len(titles) == 1 else "%s и ещё %d" % (titles[0], len(titles) - 1) if titles else ""
+
+
 def snapshot():
-    """Ход всех идущих сборов: {ключ: {shop, what, run_id, pct, step, i, n, detail, elapsed, left, …}}.
-    Ключ — «магазин#запуск»: у одного магазина может идти несколько сборов сразу."""
+    """Ход всех идущих сборов: {ключ: {shop, what, run_id, pct, step, i, n, detail, elapsed, left, running, …}}.
+    Ключ — «магазин#запуск»: у одного магазина может идти несколько сборов сразу.
+    Осталось: блоки сбора идут в workers потоков — не меньше самого долгого оставшегося блока и не меньше
+    «вся оставшаяся работа / workers»; шаги завершения — друг за другом."""
     now = time.monotonic()
     out = {}
     with _lock:
         for code, s in _state.items():
-            steps, i = s["steps"], s["i"]
-            if s.get("waiting"):      # свой сбор закончен, другие магазины ещё собираются
-                cur_el, cur_rem, frac, title = 0.0, 0.0, None, "Жду, пока соберутся другие магазины"
-            elif i < 0 or i >= len(steps):
-                cur_el, cur_rem, frac, title = 0.0, 0.0, None, "Подготовка"
-                if i >= len(steps) and steps:
-                    title = "Завершаю"
-            else:
-                cur_el, cur_rem, frac = _remaining_current(s, now)
-                title = steps[i]["title"]
-            rest = sum(st["exp"] for st in steps[(i if s.get("waiting") else i + 1) if i >= 0 else 0:]) if i < len(steps) else 0.0
-            spent = s["done_s"] + cur_el
-            left = cur_rem + rest
+            steps = s["steps"]
+            col = [st for st in steps if st["kind"] == "collect"]
+            fin = [st for st in steps if st["kind"] == "finish"]
+            run = [st for st in steps if st["state"] == "run"]
+            rems, frac, cur_el = [], None, 0.0
+            for st in run:
+                el, rem, fr = _remaining_current(st, now)
+                rems.append((st, rem, fr))
+            col_left = [r for st, r, _ in rems if st["kind"] == "collect"] + \
+                       [st["exp"] for st in col if st["state"] == "todo"]
+            left_c = max(max(col_left, default=0.0), sum(col_left) / s["workers"]) if col_left else 0.0
+            left_f = sum(r for st, r, _ in rems if st["kind"] == "finish") + \
+                sum(st["exp"] for st in fin if st["state"] == "todo")
+            if not fin:          # завершение ещё не началось — его время по прошлым сборам
+                left_f = sum(float(s["saved"].get(k) or DEFAULT_FINISH[k]) for k in finish_keys(False))
+            left = left_c + left_f
+            spent = now - s["began"]
             pct = 100.0 * spent / (spent + left) if spent + left > 0 else 0.0
             pct = max(s["last_pct"], min(99.0, pct))
             s["last_pct"] = pct
-            sb = s["sub"] or {}
-            n_collect = sum(1 for st in steps if st["kind"] == "collect")
-            phase = "finish" if 0 <= i < len(steps) and steps[i]["kind"] == "finish" else "collect"
+            n_collect = len(col)
+            done_c = sum(1 for st in col if st["state"] == "done")
+            phase = "finish" if any(st["kind"] == "finish" and st["state"] != "todo" for st in steps) else "collect"
+            if run:
+                title = _short([st["title"] for st in run])
+                last = _step(s, s.get("last_sub")) if s.get("last_sub") else None
+                pick = last if last in run else run[0]
+                sb = pick.get("sub") or {}
+                if len(run) == 1:
+                    frac = rems[0][2]
+                detail = sb.get("text") or ""
+                if detail and len(run) > 1:
+                    detail = pick["title"] + ": " + detail
+            elif s.get("note") and done_c < n_collect and not s.get("waiting"):
+                title, detail = s["note"], ""
+            elif s.get("waiting"):
+                title, detail = "Жду очереди на пересчёт витрины (его делает другой сбор этого магазина)", ""
+            elif done_c >= n_collect and n_collect:
+                title, detail = "Завершаю", ""
+            else:
+                title, detail = "Подготовка", ""
             try:
                 req = int(s["requests"]()) if s["requests"] else None
             except Exception:
                 req = None
+            slow = any(fr is None and st["kind"] == "collect" and now - st["began"] > 2 * st["exp"] + 30
+                       for st, _, fr in rems)
             out[code] = {
                 "pct": round(pct, 1), "step": title, "phase": phase,
-                "i": n_collect if phase == "finish" or i >= len(steps) else min(i + 1, n_collect) if i >= 0 else 0,
-                "n": n_collect,
-                "detail": sb.get("text") or "", "step_pct": round(100 * frac) if frac is not None else None,
-                "elapsed": round(now - s["began"]), "left": round(left),
-                "known": all(st["known"] for st in steps[max(i, 0):]) if steps else False,
-                "slow": frac is None and 0 <= i < len(steps) and cur_el > 2 * steps[i]["exp"] + 30,
-                "requests": req, "started_at": s["started_at"],
+                "i": done_c if phase == "collect" else n_collect, "n": n_collect,
+                "running": [st["title"] for st in run],
+                "detail": detail, "step_pct": round(100 * frac) if frac is not None else None,
+                "elapsed": round(spent), "left": round(left),
+                "known": all(st["known"] for st in steps if st["state"] != "done") if steps else False,
+                "slow": slow, "requests": req, "started_at": s["started_at"],
                 "shop": s.get("shop") or _shop_of(code), "what": s.get("what"), "run_id": s.get("run_id"),
             }
     return out
+
+
+def running(code):
+    """Идёт ли сейчас хоть один шаг у этой шкалы."""
+    with _lock:
+        s = _state.get(code)
+        return bool(s and any(st["state"] == "run" for st in s["steps"]))
+
+
+def note(code, text):
+    """Подпись, когда ни один шаг не идёт (например, блок ждёт другой сбор этого магазина)."""
+    with _lock:
+        s = _state.get(code)
+        if s:
+            s["note"] = text

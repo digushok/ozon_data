@@ -20,6 +20,7 @@ SELLER_METHOD_INTERVAL = {
 }
 
 _limiters = {}
+_perf_tokens = {}       # (client_id, secret, opener) → (токен, до когда)
 _limiters_lock = threading.Lock()
 _demo = None
 
@@ -119,6 +120,12 @@ class PerformanceClient:
     def _token(self):
         if self.token and time.time() < self.token_until:
             return self.token
+        key = (self.shop.get("perf_client_id"), self.shop.get("perf_client_secret"), id(self.opener))
+        with _limiters_lock:          # токен общий на аккаунт: у каждого блока свой клиент, токен — один
+            hit = _perf_tokens.get(key)
+        if hit and time.time() < hit[1]:
+            self.token, self.token_until = hit
+            return self.token
         if not self.configured:
             raise http.ApiError(0, "не заданы client_id и client_secret Performance API", "/api/client/token")
         self.counter.n += 1
@@ -129,6 +136,8 @@ class PerformanceClient:
             opener=self.opener, label="/api/client/token", sleep=self.sleep)
         self.token = parsed["access_token"]
         self.token_until = time.time() + int(parsed.get("expires_in") or 1800) - 120
+        with _limiters_lock:
+            _perf_tokens[key] = (self.token, self.token_until)
         return self.token
 
     def call(self, verb, path, params=None, body=None, raw_bytes=False):
