@@ -79,8 +79,11 @@ def decompose(lines, tp):
         log_ = p["delivery_total"] if "delivery_total" in p else svc.get(sku, 0)
         parts += [(sku, "revenue", rev), (sku, "commission", com), (sku, "logistics", log_),
                   (sku, "bonus", (p.get("bonus") or 0) + (p.get("coinvestment") or 0))]
-        sign = 1 if (rev or total) >= 0 else -1
-        qty[sku] = (p.get("_q") or 0) * sign
+        # штуки — только у продажи/возврата (есть цена товара). Отдельное начисление за логистику
+        # (доставка, обратная логистика, приём возврата) тоже несёт quantity, но товар не продан и не возвращён —
+        # раньше по знаку итога (минус) оно считалось возвратом и давало себестоимость с плюсом.
+        price = next((p[k] for k in ("seller_price", "sale_amount", "sale_price") if p.get(k)), 0)
+        qty[sku] = (p.get("_q") or 0) * (1 if price > 0 else -1) if price else 0
         weights[sku] = abs(rev)
     rest = round(total - sum(a for _, _, a in parts), 2)
     if abs(rest) >= 0.01:
