@@ -670,6 +670,7 @@ function openShop(code) {
   $("#sfKey").value = "";
   $("#sfPerfId").value = s.perf_client_id || "";
   $("#sfPerfSecret").value = "";
+  $("#keyHelp").open = !code;   // новый магазин — подсказка о ключах сразу открыта
   $("#sfEnabled").checked = code ? !!s.enabled : true;
   $("#sfDelete").classList.toggle("hidden", !code);
   $("#shopForm").classList.remove("hidden");
