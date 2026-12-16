@@ -13,7 +13,7 @@
 """
 import json
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 from .. import config, db
 from ..http import ApiError
@@ -63,11 +63,17 @@ def bundle(ctx, bundle_id):
 def accepted_qty(ctx, supply_id):
     """{sku: принято шт} по актам приёмки поставки (несколько актов — сумма). Актов с товарами ещё нет — None
     («неизвестно», а не «принято 0»): заявка не закрывается и акт запрашивается при следующем сборе."""
+    if ctx.extra.get("acts_paused"):           # Озон уже ответил «слишком часто» — остальные акты в следующий раз
+        return None
     try:
-        r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id})
+        r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id}, retries=2)
     except ApiError as e:
-        # лимит запросов или сбой у одного акта не останавливает сбор остальных заявок: акт спросим в следующий раз
+        # лимит запросов или сбой у одного акта не останавливает сбор остальных заявок: акт спросим в следующий раз.
+        # На лимит (429) Озон просит ждать по минуте на запрос — до конца сбора акты больше не спрашиваем (1.21.1)
         log.warning("акт поставки %s: %s", supply_id, e)
+        if e.status == 429:
+            ctx.extra["acts_paused"] = True
+            log.warning("%s: лимит актов приёмки — остальные акты в следующем сборе", ctx.code)
         return None
     out = {}
     for act in r.get("supply_acts") or []:
@@ -80,16 +86,18 @@ def accepted_qty(ctx, supply_id):
     return out or None
 
 
+ACT_WAIT_DAYS = 30    # акта нет столько дней после завершения заявки — больше не спрашиваем (у старых его нет вовсе)
 RECHECK_DAYS = 90     # до 1.16.1 пустой акт записывался как «принято 0» и заявка закрывалась — такие перепроверяем
 
 
 def _empty_acts(shop):
-    """Закрытые принятые заявки за RECHECK_DAYS дней, где по всем поставкам «принято 0»: акт, скорее всего, был пустой."""
+    """Закрытые принятые заявки за RECHECK_DAYS дней, где по всем поставкам записано «принято 0» (не пусто): акт, скорее
+    всего, был пустой. Закрытые без акта (пусто, 1.21.1) не перепроверяются."""
     since = (config.now_utc().date() - timedelta(days=RECHECK_DAYS)).isoformat()
     return {r["order_id"] for r in db.rows(
         f"""SELECT order_id FROM hist_supply_order WHERE shop=? AND is_closed=1 AND state IN ({",".join("?" * len(ACTS_AFTER))})
             AND COALESCE(created_date_msk, accepted_date, '9999') >= ?
-            GROUP BY order_id HAVING SUM(COALESCE(qty_declared, 0)) > 0 AND SUM(COALESCE(qty_accepted, 0)) = 0""",
+            GROUP BY order_id HAVING SUM(COALESCE(qty_declared, 0)) > 0 AND SUM(qty_accepted) = 0""",
         (shop, *sorted(ACTS_AFTER), since))}
 
 
@@ -196,6 +204,17 @@ def run(ctx):
     return n
 
 
+def _act_too_old(o):
+    """Заявка завершена больше ACT_WAIT_DAYS дней назад: акта уже не будет — закрываем с «принято» неизвестно."""
+    if o.get("state") != "COMPLETED":
+        return False
+    t = str(o.get("state_updated_date") or "")[:10]
+    try:
+        return bool(t) and (config.now_utc().date() - date.fromisoformat(t)).days > ACT_WAIT_DAYS
+    except ValueError:
+        return False
+
+
 def _save(ctx, o, names, now):
     shop = ctx.code
     rows = parse_order(shop, o, names)
@@ -213,7 +232,7 @@ def _save(ctx, o, names, now):
         acc = None
         if o.get("state") in ACTS_AFTER and r["supply_id"]:
             acc = accepted_qty(ctx, r["supply_id"])
-            if acc is None:
+            if acc is None and (ctx.extra.get("acts_paused") or not _act_too_old(o)):
                 done = False                       # акт пустой — спросим ещё раз
         elif o.get("state") == "COMPLETED":
             done = False
