@@ -286,6 +286,35 @@ def parse_cpo(shop, pairs, report):
     return list(out.values())
 
 
+def fix_cpo_rows():
+    """До 1.23.1 в JSON-отчёте «все товары» не узнавались adv_money_spent (расход), abs_bid (ставка, ₽) и
+    vendor_code (артикул) — они лежат в extra_json, а bid (ставка в %) записан как ставка в ₽. Расход «оплата за
+    заказ» из-за этого был 0. Перекладываем уже собранные строки (один раз: у исправленных расход заполнен)."""
+    import json
+    fixed = []
+    for r in db.rows("""SELECT * FROM hist_ad_cpo_order WHERE expense IS NULL
+                        AND (extra_json LIKE '%adv_money_spent%' OR extra_json LIKE '%abs_bid%')"""):
+        try:
+            extra = json.loads(r.get("extra_json") or "{}")
+        except ValueError:
+            continue
+        if not isinstance(extra, dict):
+            continue
+        r["expense"] = perfreport.ru_num(extra.pop("adv_money_spent", None))
+        if "abs_bid" in extra:
+            if r.get("bid_percent") is None:
+                r["bid_percent"] = r.get("bid_rub")
+            r["bid_rub"] = perfreport.ru_num(extra.pop("abs_bid"))
+        if extra.get("vendor_code") and not r.get("offer_id"):
+            r["offer_id"] = str(extra.pop("vendor_code")).strip()
+        r["extra_json"] = dumps(extra)
+        fixed.append(r)
+    if fixed:
+        db.upsert("hist_ad_cpo_order", fixed)
+        log.info("Оплата за заказ: исправлено строк — %d", len(fixed))
+    return len(fixed)
+
+
 @register(name="ads_cpo", title="Реклама «оплата за заказ» по заказам", group="ads", kind="history",
           schedule="daily", needs="ads_cpo", api="performance", order=62, tables=["hist_ad_cpo_order"])
 def run_cpo(ctx):

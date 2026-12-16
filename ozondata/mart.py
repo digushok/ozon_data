@@ -195,7 +195,8 @@ def rebuild(shop, date_from=None, date_to=None):
         a["ads_sales"] += r["s"] or 0
     _cpc_search(shop, date_from, date_to, ads)
     for r in db.rows("""SELECT COALESCE(adv_sku, sku) AS sku, date_msk, SUM(expense) e,
-                               SUM(COALESCE(quantity, 1)) q, SUM(COALESCE(price, sale_price)) s
+                               SUM(COALESCE(quantity, 1)) q,
+                               SUM(COALESCE(sale_price, price)) s
                         FROM hist_ad_cpo_order WHERE shop=? AND date_msk BETWEEN ? AND ?
                         GROUP BY 1, 2""", (shop, date_from, date_to)):
         a = ads[(r["sku"], r["date_msk"])]
