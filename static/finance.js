@@ -9,6 +9,11 @@ function fnRange(p) {
   const now = new Date(Date.now() + 3 * 3600e3);            // по Москве
   const y = new Date(now - 864e5), d = (x) => x.toISOString().slice(0, 10);
   if (p === "month") return [d(now).slice(0, 8) + "01", d(y)];
+  if (p.startsWith("m:")) {                                   // выбранный месяц «m:2026-10», текущий — по вчера
+    const [yy, mm] = p.slice(2).split("-").map(Number);
+    const a = new Date(Date.UTC(yy, mm - 1, 1)), b = new Date(Date.UTC(yy, mm, 0));
+    return [d(a), d(b < y ? b : y)];
+  }
   if (p === "prev") {
     const a = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const b = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
@@ -16,6 +21,23 @@ function fnRange(p) {
   }
   const n = p === "year" ? 365 : +p;
   return [d(new Date(y - (n - 1) * 864e5)), d(y)];
+}
+
+const FN_MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
+
+function fnMonthOptions(from) {   // месяцы с начала загруженных начислений (не больше 24) до текущего
+  const sel = $("#fnMonth"), now = new Date(Date.now() + 3 * 3600e3);
+  const first = from ? from.slice(0, 7) : "";
+  let y = now.getUTCFullYear(), m = now.getUTCMonth() + 1, h = `<option value="">Месяц…</option>`;
+  for (let k = 0; k < 24; k++) {
+    const key = `${y}-${String(m).padStart(2, "0")}`;
+    if (first && key < first) break;
+    h += `<option value="m:${key}">${FN_MONTHS[m - 1]} ${y}</option>`;
+    if (--m === 0) { m = 12; y--; }
+  }
+  if (sel.dataset.h !== h) { sel.innerHTML = h; sel.dataset.h = h; }
+  const v = [...sel.options].find((o) => o.value && fnRange(o.value).join() === [$("#fnFrom").value, $("#fnTo").value].join());
+  sel.value = v ? v.value : "";
 }
 
 async function loadFinance() {
@@ -35,6 +57,7 @@ async function loadFinance() {
 function renderFinance() {
   const s = FN.data.summary, t = s.tax_settings;
   $$("#fnPeriod [data-p]").forEach((b) => { const [a, z] = fnRange(b.dataset.p); b.classList.toggle("on", a === $("#fnFrom").value && z === $("#fnTo").value); });
+  fnMonthOptions(s.loaded_from);
   $("#fnLoaded").textContent = s.loaded_from ? `начисления загружены с ${fmtDate(s.loaded_from)} по ${fmtDate(s.loaded_to)}` : "";
   if (!s.loaded_from) {
     $("#fnKpi").innerHTML = "";
@@ -140,6 +163,13 @@ $("#fnPeriod").addEventListener("click", (e) => {
   const [a, b] = fnRange(p);
   $("#fnFrom").value = a; $("#fnTo").value = b;
   localStorage.setItem("fnP", p);
+  loadFinance().catch((err) => toast(err.message, true));
+});
+$("#fnMonth").addEventListener("change", (e) => {
+  const p = e.target.value;
+  if (!p) return;
+  const [a, b] = fnRange(p);
+  $("#fnFrom").value = a; $("#fnTo").value = b;
   loadFinance().catch((err) => toast(err.message, true));
 });
 ["#fnFrom", "#fnTo", "#fnLevel"].forEach((s) => $(s).addEventListener("change", () => loadFinance().catch((err) => toast(err.message, true))));
