@@ -18,6 +18,9 @@
   `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
+- Новые партии из «Характеристик Ozon» (1.23.0): `groups.apply_chars_requests` в начале `refresh_auto` читает чужой
+  `config.CHARS_GROUPS` (`/characteristics/stat_groups.json`, только чтение) → группа `manual` по product_id/артикулу
+  (магазин — код или Client-Id, заявки ≤ 60 дней, уже ручную не трогает). Тест — `tests/test_chars_groups.py`.
 - Резервная копия («Скачать всю базу») — `ozondata/backup.py` (`/download/backup?parts=…`, временные файлы
   `exports/backup_tmp_*`); новый файл в папке данных — новая часть в `backup.PARTS`.
 - Наблюдения источников — `source_observation` (пишет `runner.observe`; data/empty/missing/no_access), сводка —

@@ -43,6 +43,9 @@ DB_CACHE_MB = int(os.environ.get("OZON_DB_CACHE_MB") or 128)
 DB_MMAP_MB = int(os.environ.get("OZON_DB_MMAP_MB") or 1024)
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 SERVER_MODE = os.environ.get("OZON_DATA_SERVER") == "1"
+# Новые партии из «Характеристик Ozon» (1.23.0): их файл «артикул / ID товара → группа», только чтение.
+# На сервере папка данных «Характеристик» подключена к контейнеру как /characteristics (server/compose.yml).
+CHARS_GROUPS = os.environ.get("OZON_CHARS_GROUPS") or "/characteristics/stat_groups.json"
 
 SELLER_BASE = os.environ.get("OZON_SELLER_BASE", "https://api-seller.ozon.ru")
 PERF_BASE = os.environ.get("OZON_PERF_BASE", "https://api-performance.ozon.ru")

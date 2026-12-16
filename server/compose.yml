@@ -11,6 +11,8 @@ services:
       TZ: Europe/Moscow
     volumes:
       - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/ozon_data/data:/data
+      # «Характеристики Ozon»: файл stat_groups.json — карточки «+ Новая партия» сразу в свою группу. Только чтение.
+      - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/characteristics/data:/characteristics:ro
     # дать текущему запросу к Озону дописаться в базу при обновлении образа
     stop_grace_period: 60s
     logging:
