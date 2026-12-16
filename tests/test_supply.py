@@ -125,6 +125,28 @@ class SupplyTest(DataTest):
         self.run_()
         self.assertEqual(db.rows("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")[0]["qty_accepted"], 29)
 
+    def test_act_limit_pauses_acts_and_old_acts_given_up(self):
+        """1.21.1: на «слишком часто» (429) остальные акты — в следующем сборе; акта нет 30+ дней после завершения —
+        заявка закрывается с «принято» неизвестно и больше не запрашивается."""
+        o2 = self.oz.supply_orders[2]
+        self.oz.supply_orders[4] = dict(o2, order_id=4, order_number="2000000004",
+                                        supplies=[dict(o2["supplies"][0], supply_id=40, bundle_id="b-2-0")])
+        self.oz.fail["/v1/supply-order/act/product/get"] = 429
+        self.run_()
+        asked = [b for p, b in self.oz.bodies if p == "/v1/supply-order/act/product/get"]
+        self.assertEqual(len({b["supply_id"] for b in asked}), 1)              # после первого отказа — не спрашиваем
+        del self.oz.fail["/v1/supply-order/act/product/get"]
+        self.oz.supply_acts = {}
+        old = iso(T - timedelta(days=45))
+        for k in (2, 4):
+            self.oz.supply_orders[k] = dict(self.oz.supply_orders[k], state_updated_date=old)
+        self.run_()
+        o = {r["order_id"]: r for r in db.rows("SELECT * FROM hist_supply_order WHERE shop='M1'")}
+        self.assertEqual({(o[k]["qty_accepted"], o[k]["is_closed"]) for k in (2, 4)}, {(None, 1)})
+        self.oz.bodies.clear()
+        self.run_()
+        self.assertFalse([b for p, b in self.oz.bodies if p == "/v1/supply-order/act/product/get"])
+
     def test_read_only(self):
         """Сборщик ничего не создаёт и не меняет в Озоне: только методы чтения."""
         self.run_()
