@@ -21,11 +21,16 @@
       <button data-tab="analytics">Аналитика</button>
       <button data-tab="finance">Финансы</button>
       <button data-tab="data">Данные</button>
-      <button data-tab="groups">Группы SKU</button>
       <button data-tab="events">События</button>
       <button data-tab="discount">Скидка</button>
-      <button data-tab="journal">Журнал</button>
-      <button data-tab="settings">Настройки</button>
+      <div class="more" id="tabMore">
+        <button type="button" class="more-btn" id="tabMoreBtn" aria-expanded="false">Ещё ▾</button>
+        <div class="more-menu hidden" id="tabMoreMenu">
+          <button data-tab="groups">Группы SKU</button>
+          <button data-tab="journal">Журнал</button>
+          <button data-tab="settings">Настройки</button>
+        </div>
+      </div>
     </nav>
     <div class="shop"><select id="shopSel" title="Магазин"></select></div>
     <button class="burger" id="burger" aria-label="Разделы" aria-expanded="false"><span></span><span></span><span></span></button>

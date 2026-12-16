@@ -4,6 +4,9 @@
 
 const PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
 const HEAT = ["#cce3fd", "#a6cdfa", "#7cb3f4", "#5097ea", "#2f7bd6", "#1b5eaf", "#0e3d7e"];
+// есть и минус, и плюс (прибыль, изменения) — минус красным, плюс зелёным, ноль — светлый
+const HEAT_NEG = ["#fde4e1", "#f9c3bc", "#f09a90", "#e06a5e", "#c8443a", "#a3261f"];
+const HEAT_POS = ["#ddf3e4", "#b5e4c4", "#84cf9e", "#4fb477", "#2a9358", "#16703f"];
 const AN = { meta: null, data: null, datas: {}, metrics: [], tableMetric: null, sel: [], shown: [], showTotal: true, hl: null };
 const MAX_METRICS = 4;   // панелей на графике — до 4 показателей, у каждого своя шкала
 // разделы в меню показателей (порядок важен: первое совпадение)
@@ -335,9 +338,12 @@ function renderChart() {
       const prev = i > 0 && vs[dates[i - 1]] != null ? `<path d="M${x(i - 1).toFixed(1)} ${y(vs[dates[i - 1]]).toFixed(1)}L${x(i).toFixed(1)} ${y(vs[pd]).toFixed(1)}" fill="none" stroke="${c}" stroke-width="${w}" stroke-dasharray="3 4" stroke-linecap="round" opacity=".7"/>` : "";
       return prev + `<circle cx="${x(i)}" cy="${y(vs[pd])}" r="3.5" fill="#fff" stroke="${c}" stroke-width="2"/>`;
     };
+    const seen = new Set();   // одинаковая линия (например, у двух товаров нули) — пунктиром, чтобы было видно обе
     for (const s of series) {
-      const c = colorOf(s.key);
-      g += `<g class="sr" data-k="${esc(s.key)}"><path d="${line(s.values)}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+      const c = colorOf(s.key), sig = JSON.stringify(dates.map((dd) => s.values[dd] ?? null));
+      const dash = seen.has(sig) ? ` stroke-dasharray="7 6"` : "";
+      seen.add(sig);
+      g += `<g class="sr" data-k="${esc(s.key)}"><path d="${line(s.values)}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"${dash}/>`;
       // одиночные точки (день без соседей) видны всегда, остальные — если дней мало
       g += tail(s.values, c, 2.5);
       dates.forEach((dd, i) => {
@@ -409,6 +415,11 @@ function renderAnTable() {
   const cell = (v, d) => {
     if (v == null) return `<td class="hm none"></td>`;
     if (d === pd) return `<td class="hm part" title="${esc(partialNote())}">${esc(fmtV(v, unit))}</td>`;
+    if (lo < 0 && hi > 0) {
+      if (v === 0) return `<td class="hm" style="background:#f4f5f8">${esc(fmtV(v, unit))}</td>`;
+      const pal = v < 0 ? HEAT_NEG : HEAT_POS, k = Math.min(pal.length - 1, Math.round(Math.abs(v / (v < 0 ? lo : hi)) * (pal.length - 1)));
+      return `<td class="hm" style="background:${pal[k]};color:${k >= 3 ? "#fff" : "var(--ink)"}">${esc(fmtV(v, unit))}</td>`;
+    }
     const k = hi === lo ? 3 : Math.round(((v - lo) / (hi - lo)) * (HEAT.length - 1));
     return `<td class="hm" style="background:${HEAT[k]};color:${k >= 4 ? "#fff" : "var(--ink)"}">${esc(fmtV(v, unit))}</td>`;
   };

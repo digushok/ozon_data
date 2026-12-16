@@ -577,3 +577,22 @@ table.cmp .nowrap { white-space: nowrap; }
   #dsInfo { flex-wrap: wrap; }
   #dsInfo > span { white-space: normal; min-width: 0; }
 }
+
+/* Удобства интерфейса: закреплённая шапка таблицы и «?» у длинных пояснений */
+thead.stuck { position: relative; z-index: 4; }
+thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, #e6e8ef); }
+.fold-q { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0;
+  margin-left: 2px; border: 0; border-radius: 50%; background: var(--field, #eef0f5); color: var(--muted, #6b7280);
+  font: 600 11px/1 inherit; cursor: pointer; vertical-align: 1px; }
+.fold-q:hover { background: var(--line, #e2e5ec); color: var(--ink, #111); }
+
+/* меню «Ещё» для редких разделов */
+.tabs .more { position: relative; display: flex; }
+.tabs .more-menu { position: absolute; top: calc(100% + 8px); right: 0; min-width: 180px; z-index: 30; display: flex; flex-direction: column;
+  gap: 2px; padding: 6px; background: var(--card); border-radius: var(--r-md, 14px); box-shadow: 0 8px 28px rgba(20, 22, 31, .16); }
+.tabs .more-menu.hidden { display: none; }
+.tabs .more-menu button { text-align: left; border-radius: var(--r-sm, 10px); padding: 9px 14px; }
+.tabs .more-menu button.on { background: var(--field); box-shadow: none; }
+
+/* «Что собрать»: длинные названия не растягивают поле на полэкрана */
+@media (min-width: 701px) { #collectWhat { width: 300px; max-width: 300px; } }
