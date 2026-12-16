@@ -1150,6 +1150,16 @@ TABLES = [
         ("stock_median_days", "REAL", "Медиана дней от начала приёмки до дня, когда остаток вырос на привезённое"),
         ("stock_max_days", "REAL", "Самый долгий путь от начала приёмки до продажи, дней"),
     ]),
+    T("dim_cluster", "Кластеры Озона: кластер размещения (как в заявках) → кластер остатков и его склады", "dictionary",
+      "/v1/cluster/list", ["macrolocal_cluster_id"], [
+        ("macrolocal_cluster_id", "INTEGER", "Кластер размещения (hist_supply_order.cluster_id)"),
+        ("cluster_id", "INTEGER", "ID кластера в ответе Озона (id)"),
+        ("cluster_name", "TEXT", "Название кластера"),
+        ("cluster_type", "TEXT", "CLUSTER_TYPE_OZON — Россия, CLUSTER_TYPE_CIS — СНГ"),
+        ("warehouse_ids", "TEXT", "Склады кластера через запятую"),
+        COLLECTED,
+    ], note="Обновляется при сборе заявок на поставку (с 1.21.0). У кросс-докинга Озон не отдаёт склад хранения — "
+            "поставка привязывается к складам своего кластера по этой таблице."),
     T("supply_arrival", "Поставка на складе: начало приёмки и когда остаток вырос на привезённое", "derived",
       "программа (hist_supply_order, hist_supply_order_state, snap_stock_cluster, hist_posting)",
       ["shop", "order_id", "supply_id", "sku"], [
