@@ -18,7 +18,7 @@ from . import config, db, shops
 log = logging.getLogger("ozondata.finance")
 
 BUCKET_TITLES = [
-    ("revenue", "Продажи минус возвраты (цена продавца)"),
+    ("revenue", "Продажи минус возвраты (оплатил покупатель + баллы и партнёрские программы от Озона)"),
     ("commission", "Комиссия Озона"),
     ("logistics", "Логистика и доставка"),
     ("bonus", "Баллы, соинвестирование, партнёрские программы"),
@@ -45,8 +45,8 @@ def types():
 def _bucket(tp, type_id, fallback):
     from .collectors.finance import bucket_of
     t = tp.get(type_id)
-    if t:
-        return t.get("bucket") or bucket_of(t.get("name"))
+    if t:      # по названию заново: в старых базах bucket записан по английскому коду и весь ушёл в «прочее»
+        return bucket_of(t.get("name"), t.get("description"))
     return fallback
 
 
@@ -72,13 +72,20 @@ def decompose(lines, tp):
                           l["amount"] or 0))
     weights = {}
     for sku, p in prod.items():
-        rev = p.get("seller_price")
-        if rev is None:
-            rev = p.get("sale_amount") or 0
+        # Продажа = сколько реализовано: заплатил покупатель (sale_price) + баллы за скидки и партнёрские программы,
+        # которые доплатил Озон (bonus, coinvestment). seller_price — цена продавца до акций, она бывает в 1,5–3 раза
+        # выше (проверено на начислениях 11–12.2026: итог = sale_price + bonus + coinvestment + комиссия + логистика).
+        # Баллы отдельной статьёй больше не идут: они уже в продаже (раньше шли и в продажу по seller_price, и в
+        # «баллы», а разница уходила минусом в «прочее»).
+        if "sale_price" in p:
+            rev = p["sale_price"] + (p.get("bonus") or 0) + (p.get("coinvestment") or 0)
+        elif "sale_amount" in p:
+            rev = p["sale_amount"]
+        else:
+            rev = p.get("seller_price") or 0
         com = p["commission"] if "commission" in p else (p.get("sale_commission") or 0)
         log_ = p["delivery_total"] if "delivery_total" in p else svc.get(sku, 0)
-        parts += [(sku, "revenue", rev), (sku, "commission", com), (sku, "logistics", log_),
-                  (sku, "bonus", (p.get("bonus") or 0) + (p.get("coinvestment") or 0))]
+        parts += [(sku, "revenue", rev), (sku, "commission", com), (sku, "logistics", log_)]
         # штуки — только у продажи/возврата (есть цена товара). Отдельное начисление за логистику
         # (доставка, обратная логистика, приём возврата) тоже несёт quantity, но товар не продан и не возвращён —
         # раньше по знаку итога (минус) оно считалось возвратом и давало себестоимость с плюсом.

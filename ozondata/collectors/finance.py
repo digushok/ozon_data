@@ -20,17 +20,20 @@ FIRST_DAYS = 365          # первая загрузка — год
 REFETCH_DAYS = 14         # свежие начисления ещё меняются
 MAX_DAYS_PER_RUN = 400
 
-BUCKETS = [  # статья отчёта о прибыли по названию типа начисления (первое совпадение)
-    ("ads", r"реклам|продвиж|трафарет|вывод в топ|оплата за клик|оплата за заказ|бренд-?полк"),
+BUCKETS = [  # статья отчёта о прибыли по описанию типа начисления (первое совпадение).
+    # Озон отдаёт в name английский код (PayPerClick, Logistic…), русское название — в description: смотрим оба.
+    ("ads", r"реклам|оплата за клик|оплата за заказ|продвижение товара|продвижение в поиске|трафарет|вывод в топ|"
+            r"внешнее продвижение|подключение продвижения|бренд-?полк|брендовая полка|payperclick|^promotion$"),
     ("storage", r"хранен|размещен"),
     ("bonus", r"балл|бонус|соинвест|партн[её]рск"),
     ("commission", r"комисси|вознагражден"),
-    ("logistics", r"логист|доставк|магистрал|последн|обратн|возврат|сборк|обработк|кросс|достав|отгрузк|приемк|приёмк|перевоз"),
+    ("logistics", r"логист|доставк|магистрал|последн|обратн|возврат|сборк|обработк|кросс|достав|отгрузк|приемк|приёмк|"
+                  r"перевоз|вывоз"),
 ]
 
 
-def bucket_of(name):
-    n = (name or "").lower()
+def bucket_of(name, description=None):
+    n = " ".join(x for x in (description, name) if x).lower().strip()
     for b, rx in BUCKETS:
         if re.search(rx, n):
             return b
@@ -92,7 +95,7 @@ def parse_day(shop, day, accruals):
 def load_types(ctx):
     r = ctx.seller.post("/v1/finance/accrual/types", {})
     rows = [{"type_id": t.get("id"), "name": t.get("name"), "description": t.get("description"),
-             "bucket": bucket_of(t.get("name"))} for t in r.get("accrual_types") or [] if t.get("id") is not None]
+             "bucket": bucket_of(t.get("name"), t.get("description"))} for t in r.get("accrual_types") or [] if t.get("id") is not None]
     return db.upsert("dim_accrual_type", rows)
 
 

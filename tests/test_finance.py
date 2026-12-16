@@ -9,13 +9,26 @@ R = lambda v: {"amount": "%.2f" % v, "currency": "RUB"}  # noqa: E731
 
 
 def sale(aid, day, sku, price, sign=1, extra=0.0):
-    com, logi, bonus = -price * .2, -50.0, -10.0
+    """Продажа как у настоящего Озона: цена продавца выше реализованного, покупатель платит 70 %, баллы Озона — 30 %."""
+    com, logi = -price * .2, -50.0
+    paid, bonus = price * .7, price * .3
     return {"accrual_id": aid, "accrued_category": "POSTING", "date": day, "unit_number": "P-%d" % aid,
             "posting": {"delivery_schema": "FBO", "products": [{
                 "sku": sku, "quantity": 2,
-                "commission": {"seller_price": R(sign * price), "commission": R(sign * com), "bonus": R(sign * bonus)},
+                "commission": {"seller_price": R(sign * price * 1.5), "sale_price": R(sign * paid),
+                               "sale_amount": R(sign * price), "commission": R(sign * com), "bonus": R(sign * bonus),
+                               "coinvestment": R(0)},
                 "delivery": {"total_accrued": R(sign * logi), "services": [{"type_id": 2, "accrued": R(sign * logi)}]}}]},
-            "total_amount": R(sign * (price + com + logi + bonus) + extra)}
+            "total_amount": R(sign * (price + com + logi) + extra)}
+
+
+def posting(aid, c, delivery=None, total=0.0):
+    """Начисление по отправлению с полями commission как в ответе Озона (суммы — числа)."""
+    p = {"sku": 7001, "quantity": 1, "commission": {k: R(v) for k, v in c.items()}}
+    if delivery is not None:
+        p["delivery"] = {"total_accrued": R(delivery), "services": [{"type_id": 32, "accrued": R(delivery)}]}
+    return {"accrual_id": aid, "accrued_category": "POSTING", "date": "2026-12-01",
+            "posting": {"delivery_schema": "FBO", "products": [p]}, "total_amount": R(total)}
 
 
 class FinanceParseTest(DataTest):
@@ -40,7 +53,7 @@ class FinanceParseTest(DataTest):
         self.assertEqual((round(a["revenue"], 2), a["qty"]), (0, 0))          # продажа и возврат взаимно
         b = by[(9002, "2026-11-05")]
         self.assertEqual((b["revenue"], b["commission"], b["logistics"], b["bonus"], b["qty"]),
-                         (500, -100, -50 - 59, -10, 2))             # логистика без штук
+                         (500, -100, -50 - 59, 0, 2))               # логистика без штук; баллы — внутри продажи
         self.assertAlmostEqual(b["services"], -7)                             # «прочее» — то, что не разложилось
         s = finance.summary("M1", "2026-11-05", "2026-11-05")
         lines = {l["key"]: l["amount"] for l in s["lines"]}
@@ -48,6 +61,48 @@ class FinanceParseTest(DataTest):
         self.assertTrue(s["ads_in_accruals"])
         self.assertAlmostEqual(sum(lines.values()), s["payout"], places=2)   # статьи складываются в итог
         self.assertEqual(s["no_sku"], -150)
+
+    def test_real_accruals(self):
+        """Начисления с настоящего Озона (12.2026): продажа = sale_price + bonus + coinvestment, а не seller_price;
+        баллы бывают и внутри sale_amount, и снаружи; статьи складываются в итог без остатка в «прочем»."""
+        rows = fcol.parse_day("M1", "2026-12-01", [
+            # баллы внутри sale_amount: итог = sale_amount + комиссия + логистика
+            posting(1, {"seller_price": 1499, "sale_price": 523.52, "sale_amount": 1499, "bonus": 970.24,
+                        "coinvestment": 5.24, "commission": -704.53, "sale_commission": -704.53}, -80.51, 713.96),
+            # баллы снаружи, цена продавца до акции 777: итог = sale_amount + баллы + комиссия + логистика
+            posting(2, {"seller_price": 777, "sale_price": 262.54, "sale_amount": 262.54, "bonus": 152.92,
+                        "coinvestment": 0, "commission": -3.65}, -83.63, 328.18),
+            # возврат: соинвестирование внутри sale_amount, баллы снаружи
+            posting(3, {"seller_price": -1319, "sale_price": -549.52, "sale_amount": -555.02, "bonus": -763.98,
+                        "coinvestment": -5.5, "commission": 619.93}, None, -699.07)])
+        db.upsert("hist_accrual", rows)
+        a = finance.sku_days("M1", "2026-12-01", "2026-12-01")[(7001, "2026-12-01")]
+        self.assertAlmostEqual(a["revenue"], 1499 + 415.46 - 1319, places=2)
+        self.assertAlmostEqual(a["services"], 0, places=2)
+        self.assertAlmostEqual(a["bonus"], 0, places=2)
+        self.assertEqual(a["qty"], 1)
+        s = finance.summary("M1", "2026-12-01", "2026-12-01")
+        self.assertAlmostEqual(s["payout"], 713.96 + 328.18 - 699.07, places=2)
+
+    def test_buckets_by_description(self):
+        """Озон отдаёт в name английский код, статья — по русскому описанию; реклама не уходит в «прочее»."""
+        cases = {("PayPerClick", "Оплата за клик"): "ads", ("Promotion", "Продвижение товара"): "ads",
+                 ("Logistic", "Логистика"): "logistics", ("ReturnFlowLogistic", "Обратная логистика"): "logistics",
+                 ("Placement", "Размещение товаров на складах Ozon"): "storage",
+                 ("BrandCommission", "Продвижение бренда"): "services", ("Acquiring", "Эквайринг"): "services",
+                 ("CustomerReviews", "Подписка Управление отзывами"): "services"}
+        for (n, d), b in cases.items():
+            self.assertEqual(fcol.bucket_of(n, d), b, d)
+        # в базе тип уже записан со старой статьёй «прочее» — считаем по описанию заново
+        db.upsert("dim_accrual_type", [{"type_id": 41, "name": "PayPerClick", "description": "Оплата за клик",
+                                        "bucket": "services"}])
+        db.upsert("hist_accrual", fcol.parse_day("M1", "2026-12-02", [
+            {"accrual_id": 9, "accrued_category": "NON_ITEM", "date": "2026-12-02",
+             "non_item_fee": {"type_id": 41, "accrued": R(-500)}, "total_amount": R(-500)}]))
+        s = finance.summary("M1", "2026-12-02", "2026-12-02")
+        self.assertTrue(s["ads_in_accruals"])
+        self.assertEqual(s["perf_ads"], 0)          # реклама уже в начислениях — из кабинета второй раз не вычитаем
+        self.assertEqual({l["key"]: l["amount"] for l in s["lines"]}["ads"], -500)
 
 
 class FinanceRunTest(DataTest):

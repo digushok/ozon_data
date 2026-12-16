@@ -212,12 +212,14 @@ class MockOzon:
         return self._wb_detail(q)
 
     # ---- Seller API ----
-    ACCRUAL_TYPES = [(1, "Комиссия за продажу"), (2, "Логистика"), (3, "Последняя миля"),
-                     (10, "Хранение товара на складе"), (20, "Оплата рекламы: продвижение в поиске"),
-                     (30, "Подписка Premium Pro")]
+    # как у настоящего Озона: name — английский код, русское название — в description
+    ACCRUAL_TYPES = [(1, "Acquiring", "Эквайринг"), (32, "Logistic", "Логистика"),
+                     (29, "LastMileCourier", "Доставка до места выдачи"),
+                     (46, "Placement", "Размещение товаров на складах Ozon"), (41, "PayPerClick", "Оплата за клик"),
+                     (52, "Premium", "Подписка Premium")]
 
     def _v1_finance_accrual_types(self, b, q, r):
-        return {"accrual_types": [{"id": i, "name": n, "description": n} for i, n in self.ACCRUAL_TYPES]}
+        return {"accrual_types": [{"id": i, "name": n, "description": d} for i, n, d in self.ACCRUAL_TYPES]}
 
     def accruals_of(self, day):
         """Начисления за день: продажи (иногда возврат), хранение по товару, реклама и подписка по магазину."""
@@ -227,25 +229,30 @@ class MockOzon:
             rnd = random.Random("acc%s%s" % (sku, day))
             for k in range(rnd.randint(0, 2)):
                 sign = -1 if rnd.random() < .1 else 1             # возврат — всё с обратным знаком
-                price = round(rnd.uniform(700, 900), 2)
-                com, last, logi, bonus = -price * .19, -35.0, -60.0, -price * .02
-                total = price + com + last + logi + bonus
+                price = round(rnd.uniform(700, 900), 2)           # цена продавца (до акций)
+                paid = round(price * .6, 2)                        # заплатил покупатель
+                bonus = round(price * .3, 2)                       # баллы за скидки — доплатил Озон
+                sold = paid + bonus                                # реализовано
+                com, last, logi = round(-sold * .19, 2), -35.0, -60.0
+                inside = rnd.random() < .5                         # баллы внутри sale_amount или отдельно
+                total = sold + com + last + logi
                 n += 1
                 out.append({"accrual_id": int(day.replace("-", "")) * 100 + n, "accrued_category": "POSTING",
                             "date": day, "unit_number": "%s-%s-%d" % (sku, day, k),
                             "posting": {"delivery_schema": "FBO", "products": [{
                                 "sku": sku, "quantity": 1,
-                                "commission": {"seller_price": rub(sign * price), "sale_price": rub(sign * price * .85),
+                                "commission": {"seller_price": rub(sign * price), "sale_price": rub(sign * paid),
+                                               "sale_amount": rub(sign * (sold if inside else paid)),
                                                "commission": rub(sign * com), "sale_commission": rub(sign * com),
                                                "bonus": rub(sign * bonus), "coinvestment": rub(0), "commission_ratio": "0.19"},
                                 "delivery": {"total_accrued": rub(sign * (last + logi)), "services": [
-                                    {"type_id": 2, "accrued": rub(sign * logi)}, {"type_id": 3, "accrued": rub(sign * last)}]}}]},
+                                    {"type_id": 32, "accrued": rub(sign * logi)}, {"type_id": 29, "accrued": rub(sign * last)}]}}]},
                             "total_amount": rub(sign * total)})
             n += 1
             out.append({"accrual_id": int(day.replace("-", "")) * 100 + n, "accrued_category": "ITEM", "date": day,
-                        "item_fees": {"fees": [{"sku": sku, "quantity": 5, "fees": [{"type_id": 10, "accrued": rub(-4.5)}]}]},
+                        "item_fees": {"fees": [{"sku": sku, "quantity": 5, "fees": [{"type_id": 46, "accrued": rub(-4.5)}]}]},
                         "total_amount": rub(-4.5)})
-        for tid, amt in ((20, -150.0), (30, -33.0)):
+        for tid, amt in ((41, -150.0), (52, -33.0)):
             n += 1
             out.append({"accrual_id": int(day.replace("-", "")) * 100 + n, "accrued_category": "NON_ITEM", "date": day,
                         "unit_number": "ads-1", "non_item_fee": {"type_id": tid, "accrued": rub(amt)},
