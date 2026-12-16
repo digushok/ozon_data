@@ -37,6 +37,40 @@ class ReportParseTest(DataTest):
         self.assertEqual((r["order_key"], r["sku"], r["price"], r["bid_percent"], r["bid_rub"], r["expense"]),
                          ("0001-1", 9002, 900.0, 8.5, 76.5, 76.5))
 
+    # строка JSON-отчёта «все товары» в том виде, как её отдал Озон (16.12.2026)
+    ALL_SKU_JSON = ('{"rows": [{"date": "11.12.2026", "orderId": "41890937458", "orderNumber": "0266683391-0035", '
+                    '"sku": "6125037525", "advSku": "6125037525", "vendor_code": "9микро64", "title": "Карта", '
+                    '"quantity": "2", "price": "1216", "sale_price": "2432", "bid": "6", "abs_bid": "72,96", '
+                    '"adv_money_spent": "145,92"}]}')
+
+    def test_all_sku_json(self):
+        rows = ads.parse_cpo("M1", perfreport.decode(self.ALL_SKU_JSON.encode()), "all_sku")
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["date_msk"], r["sku"], r["offer_id"], r["quantity"], r["sale_price"]),
+                         ("2026-12-11", 6125037525, "9микро64", 2.0, 2432.0))
+        self.assertEqual((r["bid_percent"], r["bid_rub"], r["expense"]), (6.0, 72.96, 145.92))
+        self.assertNotIn("adv_money_spent", r["extra_json"] or "")
+
+    def test_fix_old_rows_and_mart(self):
+        """Строки, собранные до 1.23.1 (расход в extra_json), исправляются и попадают в витрину."""
+        self.add_shops(1)
+        db.upsert("hist_ad_cpo_order", [{
+            "shop": "M1", "report": "all_sku", "order_key": "41890937458", "date_msk": "2026-12-11",
+            "order_id": "41890937458", "sku": 6125037525, "adv_sku": 6125037525, "quantity": 2, "price": 1216,
+            "sale_price": 2432, "bid_rub": 6, "expense": None,
+            "extra_json": '{"vendor_code": "9микро64", "abs_bid": "72,96", "adv_money_spent": "145,92"}'}])
+        self.assertEqual(ads.fix_cpo_rows(), 1)
+        r = db.rows("SELECT * FROM hist_ad_cpo_order")[0]
+        self.assertEqual((r["expense"], r["bid_rub"], r["bid_percent"], r["offer_id"]),
+                         (145.92, 72.96, 6.0, "9микро64"))
+        self.assertEqual(ads.fix_cpo_rows(), 0)          # второй раз — нечего
+        mart.rebuild("M1", "2026-12-11", "2026-12-11")
+        m = db.rows("SELECT * FROM mart_daily_sku WHERE shop='M1' AND sku=6125037525")[0]
+        self.assertAlmostEqual(m["ads_expense_cpo"], 145.92)
+        self.assertAlmostEqual(m["ads_expense"], 145.92)
+        self.assertAlmostEqual(m["ads_sales"], 2432.0)
+
     def test_zip_report(self):
         import io
         import zipfile
