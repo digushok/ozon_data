@@ -202,6 +202,24 @@ class ArrivalTest(DataTest):
         lt = {r["cluster_id"]: r for r in d["lead_time"]}
         self.assertEqual((lt[154]["stock_supplies"], lt[154]["stock_median_days"]), (1, 2.0))
 
+    def test_crossdock_without_storage_warehouse_by_cluster(self):
+        """Кросс-докинг: Озон не даёт склад хранения (только кластер) — рост остатка по всему кластеру поставки."""
+        T3 = T - timedelta(days=3)
+        # кластер размещения 4039 (ID из заявок) ≠ ID кластера в снимке остатков (154): связь — /v1/cluster/list
+        self.oz.supply_orders = {1: supply_order(1, "ACCEPTANCE_AT_STORAGE_WAREHOUSE", iso(T - timedelta(days=6)), 4039,
+                                                 None, None, iso(T3, 7), iso(T3, 8), updated=iso(T3, 8))}
+        runner.run("M1", "supply_orders", opener=self.oz, sleep=NOSLEEP)
+        self.assertEqual(db.rows("SELECT cluster_id, warehouse_ids FROM dim_cluster WHERE macrolocal_cluster_id=4039")[0],
+                         {"cluster_id": 154, "warehouse_ids": "501"})
+        self.assertEqual(db.rows("SELECT cluster_name FROM hist_supply_order")[0]["cluster_name"],
+                         "Москва, МО и Дальние регионы")
+        a = {r["sku"]: r for r in db.rows("SELECT * FROM supply_arrival WHERE shop='M1'")}
+        r = a[9001]
+        self.assertIsNone(r["storage_warehouse_id"])
+        self.assertEqual((r["stock_before"], r["first_rise_date"], r["stocked_date"], r["sold_since"], r["status"]),
+                         (8, (T - timedelta(days=2)).isoformat(), (T - timedelta(days=1)).isoformat(), 3, "в продаже"))
+        self.assertEqual(a[9003]["status"], "приёмка, остаток не вырос")
+
     def test_no_snapshot_before(self):
         db.connect().execute("DELETE FROM snap_stock_cluster WHERE date_msk < ?",
                              ((T - timedelta(days=2)).isoformat(),))

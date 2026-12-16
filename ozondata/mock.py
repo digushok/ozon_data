@@ -343,6 +343,16 @@ class MockOzon:
                                               "self_wb_min_competitor_price": [{"amount": "990", "currency": "RUB"}]}]})
         return {"prices": out}
 
+    def _v1_cluster_list(self, b, q, r):
+        if b.get("cluster_type") not in ("CLUSTER_TYPE_OZON", "CLUSTER_TYPE_CIS"):
+            return _err(r, 400, "cluster_type: invalid value")
+        if b["cluster_type"] == "CLUSTER_TYPE_CIS":
+            return {"clusters": []}
+        return {"clusters": [{"id": 154, "macrolocal_cluster_id": 4039, "name": "Москва, МО и Дальние регионы",
+                              "type": "CLUSTER_TYPE_OZON",
+                              "logistic_clusters": [{"warehouses": [{"warehouse_id": 501, "name": "ХОРУГВИНО_РФЦ",
+                                                                     "type": "FULL_FILLMENT"}]}]}]}
+
     def _v1_warehouse_ozon_list(self, b, q, r):
         if not b.get("warehouse_types"):
             return _err(r, 400, "invalid WarehouseOZONListRequest.WarehouseTypes: value must contain at least 1 item(s)")

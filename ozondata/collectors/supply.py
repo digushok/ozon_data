@@ -94,9 +94,34 @@ def _empty_acts(shop):
 
 
 def _cluster_names(shop):
-    return {r["cluster_id"]: r["cluster_name"] for r in db.rows(
+    """Название кластера размещения: из справочника /v1/cluster/list (dim_cluster), иначе — из снимка остатков
+    (там свои ID кластеров, совпадают редко)."""
+    out = {r["cluster_id"]: r["cluster_name"] for r in db.rows(
         """SELECT cluster_id, cluster_name FROM snap_stock_cluster WHERE shop=? AND cluster_name IS NOT NULL
            ORDER BY date_msk""", (shop,))}
+    out.update({r["macrolocal_cluster_id"]: r["cluster_name"] for r in db.rows(
+        "SELECT macrolocal_cluster_id, cluster_name FROM dim_cluster WHERE cluster_name IS NOT NULL")})
+    return out
+
+
+def clusters(ctx):
+    """Справочник кластеров → dim_cluster. Ошибка — не беда: останется прошлый справочник."""
+    rows = []
+    for kind in ("CLUSTER_TYPE_OZON", "CLUSTER_TYPE_CIS"):
+        try:
+            r = ctx.seller.post("/v1/cluster/list", {"cluster_type": kind})
+        except ApiError as e:                       # справочник необязателен; «Остановить» (BaseException) — дальше
+            log.warning("%s: /v1/cluster/list %s — %s", ctx.code, kind, e)
+            continue
+        for c in r.get("clusters") or []:
+            mid = intv(c.get("macrolocal_cluster_id"))
+            if not mid:
+                continue
+            whs = sorted({intv(w.get("warehouse_id")) for lc in c.get("logistic_clusters") or []
+                          for w in lc.get("warehouses") or [] if intv(w.get("warehouse_id"))})
+            rows.append({"macrolocal_cluster_id": mid, "cluster_id": intv(c.get("id")), "cluster_name": c.get("name"),
+                         "cluster_type": c.get("type") or kind, "warehouse_ids": ",".join(str(w) for w in whs)})
+    return db.upsert("dim_cluster", rows)
 
 
 def parse_order(shop, o, names):
@@ -148,7 +173,7 @@ def _accepted(shop, oid):
 
 
 @register(name="supply_orders", title="Заявки на поставку FBO", group="supply", kind="history", schedule="daily",
-          order=55, tables=["hist_supply_order", "hist_supply_order_item", "hist_supply_order_state",
+          order=55, tables=["hist_supply_order", "hist_supply_order_item", "hist_supply_order_state", "dim_cluster",
                             "mart_supply_eta", "supply_lead_time", "supply_arrival"])
 def run(ctx):
     from .. import supply
@@ -158,6 +183,7 @@ def run(ctx):
         "SELECT DISTINCT order_id FROM hist_supply_order WHERE shop=? AND is_closed=1", (shop,))}
     closed -= _empty_acts(shop)
     ids = [i for i in list_ids(ctx) if i not in closed]
+    clusters(ctx)
     names = _cluster_names(shop)
     n = 0
     for part in chunks(ids, GET_PAGE):
