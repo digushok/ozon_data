@@ -389,9 +389,13 @@ def api_settings(b):
     return {"settings": s}
 
 
+# поднять, когда меняется расчёт витрины (а не только колонки) — после обновления она пересчитается за всё собранное
+MART_LOGIC = 1   # 1 — штуки и себестоимость без отдельных начислений за логистику (1.21.x)
+
+
 def _mart_signature():
     t = next(t for t in db.TABLES if t["name"] == "mart_daily_sku")
-    return ",".join(sorted(c[0] for c in t["columns"]))
+    return ",".join(sorted(c[0] for c in t["columns"])) + "|logic=%d" % MART_LOGIC
 
 
 def _rebuild_if_new_metrics():

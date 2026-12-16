@@ -25,7 +25,12 @@ class FinanceParseTest(DataTest):
             sale(2, "2026-11-05", 9001, 1000, sign=-1),                 # возврат
             sale(3, "2026-11-05", 9002, 500, extra=-7),                 # 7 ₽ не разложились по строкам
             {"accrual_id": 4, "accrued_category": "NON_ITEM", "date": "2026-11-05",
-             "non_item_fee": {"type_id": 20, "accrued": R(-150)}, "total_amount": R(-150)}])
+             "non_item_fee": {"type_id": 20, "accrued": R(-150)}, "total_amount": R(-150)},
+            # отдельное начисление за логистику (обратная логистика, приём возврата): не продажа и не возврат
+            {"accrual_id": 5, "accrued_category": "POSTING", "date": "2026-11-05",
+             "posting": {"delivery_schema": "FBO", "products": [{"sku": 9002, "quantity": 1,
+                         "delivery": {"total_accrued": R(-59), "services": [{"type_id": 59, "accrued": R(-59)}]}}]},
+             "total_amount": R(-59)}])
         db.upsert("hist_accrual", rows)
         db.upsert("dim_accrual_type", [{"type_id": 20, "name": "Оплата рекламы", "bucket": fcol.bucket_of("Оплата рекламы")}])
         self.assertEqual(fcol.bucket_of("Логистика"), "logistics")
@@ -35,7 +40,7 @@ class FinanceParseTest(DataTest):
         self.assertEqual((round(a["revenue"], 2), a["qty"]), (0, 0))          # продажа и возврат взаимно
         b = by[(9002, "2026-11-05")]
         self.assertEqual((b["revenue"], b["commission"], b["logistics"], b["bonus"], b["qty"]),
-                         (500, -100, -50, -10, 2))
+                         (500, -100, -50 - 59, -10, 2))             # логистика без штук
         self.assertAlmostEqual(b["services"], -7)                             # «прочее» — то, что не разложилось
         s = finance.summary("M1", "2026-11-05", "2026-11-05")
         lines = {l["key"]: l["amount"] for l in s["lines"]}
