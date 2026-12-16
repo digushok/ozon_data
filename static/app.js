@@ -47,7 +47,14 @@ const COLLECTOR_TITLES = { price_details: "Цена покупателя", posti
 const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB", reviews: "Отзывы и вопросы покупателей (подписка «Управление отзывами» / Premium Pro / Premium Plus)" };
 
 // ---------------- вкладки ----------------
-$$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
+$$(".tabs button[data-tab], .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); moreMenu(false); showTab(b.dataset.tab); }));
+// редкие разделы — в меню «Ещё» (на компьютере)
+function moreMenu(open) {
+  $("#tabMoreMenu").classList.toggle("hidden", !open);
+  $("#tabMoreBtn").setAttribute("aria-expanded", open ? "true" : "false");
+}
+$("#tabMoreBtn").addEventListener("click", (e) => { e.stopPropagation(); moreMenu($("#tabMoreMenu").classList.contains("hidden")); });
+document.addEventListener("click", (e) => { if (!e.target.closest("#tabMore")) moreMenu(false); });
 // телефон: разделы — в меню под кнопкой ☰
 function openMenu(open) {
   $("#mnav").classList.toggle("hidden", !open);
@@ -57,7 +64,10 @@ function openMenu(open) {
 $("#burger").addEventListener("click", (e) => { e.stopPropagation(); openMenu($("#mnav").classList.contains("hidden")); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#mnav")) openMenu(false); });
 function showTab(name) {
-  $$(".tabs button, .mnav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $$(".tabs button[data-tab], .mnav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  const extra = $(`#tabMoreMenu button[data-tab="${name}"]`);
+  $("#tabMoreBtn").classList.toggle("on", !!extra);
+  $("#tabMoreBtn").textContent = (extra ? extra.textContent : "Ещё") + " ▾";
   $("#curTab").textContent = ($(`.tabs button[data-tab="${name}"]`) || {}).textContent || "";
   window.scrollTo(0, 0);
   if (name === "overview") loadYesterday();
@@ -807,3 +817,85 @@ document.addEventListener("click", async (e) => {
 });
 loadAdAlerts();
 setInterval(loadAdAlerts, 120000);
+
+/* ── Удобства интерфейса (общие для программ Ozon) ──
+   1) шапка длинной таблицы остаётся на экране при прокрутке страницы;
+   2) длинное пояснение под заголовком карточки — первая фраза и «?» (по нажатию — весь текст). */
+(function () {
+  const topH = () => {
+    let h = 0;
+    for (const el of document.querySelectorAll(window.UIX_BARS || ".top, header.top, .topbar")) {
+      const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+      // закреплённая полоса считается, только когда она и правда прижата к верху экрана
+      if ((cs.position === "sticky" || cs.position === "fixed") && r.height && r.top <= (parseFloat(cs.top) || 0) + 1) h = Math.max(h, r.bottom);
+    }
+    return Math.max(0, h);
+  };
+  let queued = false;
+  function stick() {
+    queued = false;
+    const off = topH();
+    for (const t of document.querySelectorAll(window.UIX_TABLES || "table.grid")) {
+      const head = t.tHead;
+      if (!head || !t.offsetParent) continue;
+      const box = t.parentElement;      // таблица в своей прокрутке по высоте — там шапка уже своя
+      if (box && box.clientHeight + 2 < t.offsetHeight && getComputedStyle(box).overflowY !== "visible") continue;
+      const r = t.getBoundingClientRect(), hh = head.getBoundingClientRect().height;
+      const tall = r.height > hh * 6 && r.height > 320;
+      const y = tall ? Math.min(Math.max(0, off - r.top), r.height - hh * 3) : 0;
+      if (y > 0) {
+        head.classList.add("stuck");
+        head.style.transform = "translateY(" + y + "px)";
+      } else if (head.classList.contains("stuck")) {
+        head.classList.remove("stuck");
+        head.style.transform = "";
+      }
+    }
+  }
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(stick); } };
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  document.addEventListener("click", () => setTimeout(later, 50), true);
+
+  const LIMIT = 120;
+  function firstSentence(s) {
+    const m = s.match(/^(.{20,}?[.!?])\s+(?=[А-ЯЁA-Z«(])/);
+    return m && m[1].length < s.length - 15 ? m[1] : null;
+  }
+  function fold(p) {
+    if (p.dataset.fold || p.id || p.children.length) return;
+    const full = p.textContent.trim();
+    if (full.length <= LIMIT) return;
+    const first = firstSentence(full);
+    if (!first) return;
+    p.dataset.fold = "1";
+    p.textContent = "";
+    const short = document.createElement("span");
+    short.textContent = first;
+    const rest = document.createElement("span");
+    rest.className = "fold-rest";
+    rest.textContent = " " + full.slice(first.length).trim();
+    rest.hidden = true;
+    const q = document.createElement("button");
+    q.type = "button";
+    q.className = "fold-q";
+    q.textContent = "?";
+    q.title = "Подробнее";
+    q.setAttribute("aria-expanded", "false");
+    q.onclick = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      rest.hidden = !rest.hidden;
+      q.textContent = rest.hidden ? "?" : "×";
+      q.title = rest.hidden ? "Подробнее" : "Свернуть";
+      q.setAttribute("aria-expanded", String(!rest.hidden));
+    };
+    p.append(short, rest, " ", q);
+  }
+  function foldAll() { document.querySelectorAll(window.UIX_FOLD || "p.sub, .card-h p").forEach(fold); }
+  let foldQueued = false;
+  const foldLater = () => { if (!foldQueued) { foldQueued = true; setTimeout(() => { foldQueued = false; foldAll(); later(); }, 60); } };
+  function start() { foldAll(); new MutationObserver(foldLater).observe(document.body, { childList: true, subtree: true }); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  window.uixFold = foldAll;
+  window.uixStick = later;
+})();
