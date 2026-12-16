@@ -303,7 +303,7 @@
         <div class="shops" id="shopList"></div>
       </div>
       <div class="card hidden" id="shopForm">
-        <div class="card-h"><div><h2 id="sfTitle">Магазин</h2><p class="sub">Seller API: Настройки → Seller API в кабинете продавца. Performance API: Настройки → API-ключи → сервисный аккаунт рекламы.</p></div></div>
+        <div class="card-h"><div><h2 id="sfTitle">Магазин</h2><p class="sub">Seller API: Настройки → Seller API в кабинете продавца, роль «Admin read only». Performance API (реклама): Настройки → Performance API. Подробно — «Как получить ключи».</p></div></div>
         <div class="form2">
           <label class="fld">Название<input id="sfName" placeholder="Discon"></label>
           <input id="sfCode" type="hidden">
@@ -313,6 +313,23 @@
           <label class="fld">client_secret (Performance API)<input id="sfPerfSecret" type="password" autocomplete="off" placeholder="не меняется, если пусто"></label>
           <label class="switch"><input type="checkbox" id="sfEnabled" checked><span class="sw"></span>Собирать данные этого магазина</label>
         </div>
+        <details class="changes keyhelp" id="keyHelp"><summary>Как получить ключи и какие роли выбрать</summary>
+          <p><b>Seller API</b> (обязательно) — заказы, остатки, цены, акции, финансы, отчёты, поставки:</p>
+          <ol>
+            <li>Кабинет Ozon → <b>Настройки → Seller API</b> (<a href="https://seller.ozon.ru/app/settings/api-keys" target="_blank" rel="noopener">открыть</a>) → «Сгенерировать ключ».</li>
+            <li>Название любое, например «Статистика». Роль — <b>Admin read only</b> (только чтение: программа ничего в магазине не меняет). Других ролей не нужно.</li>
+            <li>Цель — «для личного пользования» → «Сгенерировать».</li>
+            <li>Скопируйте ключ сразу: Озон показывает его один раз. Client-Id — на той же странице, над списком ключей.</li>
+            <li>Ключ действует 3 месяца, потом нужен новый (дата видна в «Проверке доступа»).</li>
+          </ol>
+          <p><b>Performance API</b> (необязательно) — расходы и статистика рекламы:</p>
+          <ol>
+            <li>Кабинет Ozon → <b>Настройки → Performance API</b> (<a href="https://seller.ozon.ru/app/settings/performance-api" target="_blank" rel="noopener">открыть</a>).</li>
+            <li>Создайте аккаунт, если его ещё нет, откройте его → «Добавить ключ».</li>
+            <li>Сохраните <b>Client ID</b> (вида …@advertising.performance.ozon.ru) и <b>Client Secret</b>. Ролей выбирать не нужно; ключ действует 6 месяцев.</li>
+          </ol>
+          <p class="muted small">Отзывы Озон отдаёт только с подпиской «Управление отзывами» или Premium Pro, вопросы — с Premium Plus. Без подписки «Проверка доступа» покажет «нет доступа», это не ошибка ключа.</p>
+        </details>
         <div class="row"><button class="btn primary" id="sfSave">Сохранить и проверить доступ</button><button class="btn ghost" id="sfCancel">Отмена</button><button class="btn danger" id="sfDelete" style="margin-left:auto">Удалить магазин</button></div>
       </div>
       <div class="card">
