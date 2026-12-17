@@ -526,11 +526,30 @@ def api_derived_rebuild(b):
 
 
 def api_finance(b):
-    from . import finance
-    shop = b["shop"]
-    return {"summary": finance.summary(shop, b["from"], b["to"]),
-            "items": finance.by_items(shop, b["from"], b["to"], b.get("level") or "group"),
-            "tax_modes": finance.TAX_MODES}
+    from . import finance, finance_precompute
+    shop, start, end = b["shop"], b["from"], b["to"]
+    with _fin_guard:
+        if "fin-" + shop in _fin_active:
+            return {"waiting": "Обновляем себестоимость и налоги…"}
+    c = db.connect()
+    with c:
+        c.execute("BEGIN")
+        args = shop, start, end
+        info = db.rows("""SELECT count(*) n, MAX(mart_pending) pending FROM fin_days
+                          WHERE shop=? AND date_msk BETWEEN ? AND ?""", args)[0]
+        if info["pending"] or not info["n"]:
+            if shop in runner.busy_shops():
+                return {"waiting": "Идёт сбор данных…"}
+            if info["pending"]:
+                return {"notice": "Сбор прерван. Запустите сбор финансов для завершения расчёта."}
+            return {"notice": "За выбранный период начисления ещё не загружены."}
+        amounts, pending = finance_precompute.read(*args)
+        if pending:
+            return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending}
+        days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
+        return {"summary": finance.summary(*args, prepared=amounts),
+                "items": finance.by_items(*args, b.get("level") or "group"),
+                "missing": max(0, days - info["n"]), "tax_modes": finance.TAX_MODES}
 
 
 def api_finance_costs(b):
@@ -750,6 +769,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
 
 
+_finance_stop = threading.Event()
+
+
 def _stop(signum, _frame):
     """docker stop / compose up: быстро и аккуратно выйти, не дожидаясь принудительной остановки через 60 с.
 
@@ -757,6 +779,7 @@ def _stop(signum, _frame):
     журнал базы (WAL) сбрасывается в файл — следующий запуск открывает базу сразу.
     Прерванный сбор безопасен: следующий доберёт то, что не успел (заказы за год, витрину).
     """
+    _finance_stop.set()
     log.info("Получен сигнал остановки (%s) — завершаю работу", signum)
     t0 = time.monotonic()
     try:
@@ -797,7 +820,9 @@ def main():
         db.connect().execute("""UPDATE runs SET status='interrupted', summary=COALESCE(summary,
                                 'Прерван: программа была остановлена') WHERE status='running'""")
     shops.sync_dim()            # dim_shop заполняется сразу после обновления, не дожидаясь сбора
+    from . import finance_precompute
     _bg("mart-upgrade", _guarded_rebuild)
+    _bg("finance-days", lambda: finance_precompute.run(_finance_stop))
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()
     log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s (запуск %.1f с)", version.VERSION,
@@ -806,4 +831,5 @@ def main():
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:
-        pass
+        _finance_stop.set()
+        finance_precompute.wake.set()

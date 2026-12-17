@@ -247,10 +247,12 @@ def mart_values(shop, date_from, date_to, ads_by_key):
     return out
 
 
-def summary(shop, date_from, date_to):
+def summary(shop, date_from, date_to, prepared=None):
     """Отчёт о прибыли магазина за период (по датам начислений)."""
-    with _summary_lock:
-        b = _totals(shop,date_from,date_to,types())
+    b = prepared
+    if b is None:
+        with _summary_lock:
+            b = _totals(shop,date_from,date_to,types())
     total, no_sku = b["_total"], b["_no_sku"]
     m = db.rows("""SELECT SUM(cogs) cogs, SUM(cogs_missing_qty) miss, SUM(ads_expense) ads, SUM(fin_qty) q
                    FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to))[0]

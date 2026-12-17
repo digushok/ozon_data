@@ -799,6 +799,8 @@ TABLES = [
         ("date_msk", "TEXT", "Дата"),
         ("accruals", "INTEGER", "Начислений за день"),
         ("revision", "TEXT", "Версия загрузки для проверки дневных итогов"),
+        ("totals_key", "TEXT", "Версия дневных итогов"),
+        ("totals_json", "TEXT", "Суммы начислений по статьям за день"),
         ("mart_pending", "INTEGER", "День ещё не учтён в витрине"),
         COLLECTED,
     ], period="date_msk"),

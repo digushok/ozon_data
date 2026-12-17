@@ -187,6 +187,8 @@ def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, 
                 _active[c] = _active.get(c, 1) - 1
                 if _active[c] <= 0:
                     _active.pop(c, None)
+        from . import finance_precompute
+        finance_precompute.wake.set()
         if owned:
             db.close_all()
 
