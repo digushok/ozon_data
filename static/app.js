@@ -149,7 +149,7 @@ function renderProgress() {
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
       const stopping = (d.stopping || []).includes(p.run_id);
       const stop = p.run_id == null ? "" : stopping ? `<span class="muted small">останавливаю…</span>` : `<span class="link small prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Записанные данные сохранятся. Пересчёт продолжится при следующем сборе">Остановить</span>`;
-      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю: дописываю уже собранное" : step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b>${stop}</div>
+      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю сбор…" : step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b>${stop}</div>
         ${pbar(p.pct)}
         <div class="muted small">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
     }).join("");

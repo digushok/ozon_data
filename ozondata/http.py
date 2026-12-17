@@ -302,6 +302,7 @@ def request(url, method="POST", headers=None, body=None, timeout=90, retries=6,
                 err = e
         check_stop(sleep)
         parsed = _parse(raw) if status is not None else None
+        check_stop(sleep)
         if on_response and status is not None:
             on_response(status, parsed, raw, rh)
         retry_after = None
