@@ -4,6 +4,7 @@
 Снимки: «на конец дня» = последний снимок этой даты по Москве.
 """
 from collections import defaultdict
+from itertools import groupby
 from datetime import date, datetime, timedelta
 
 from . import competitors, config, db
@@ -123,18 +124,41 @@ def rebuild(shop, date_from=None, date_to=None):
     today = config.now_msk().date()
     date_to = date_to or today.isoformat()
     date_from = date_from or (today - timedelta(days=int(config.settings()["history_days"]))).isoformat()
+    # Длинная догрузка: не держим в памяти заказы и снимки за год.
+    start, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
+    n = 0
+    while start <= end:
+        first = max(start, end - timedelta(days=13))
+        with db.heavy():
+            bounds = (shop, first.isoformat(), end.isoformat())
+            pending = db.rows("""SELECT date_msk, revision FROM fin_days WHERE shop=?
+                                AND date_msk BETWEEN ? AND ? AND mart_pending=1""", bounds)
+            n += _period(*bounds)
+            if pending:  # одновременно мог прийти новый вариант дня
+                c = db.connect()
+                with db.transaction(c):
+                    c.executemany("UPDATE fin_days SET mart_pending=0 WHERE shop=? AND date_msk=? AND revision=?",
+                                  ((shop, r["date_msk"], r["revision"]) for r in pending))
+        end = first - timedelta(days=1)
+    return n
+
+
+def _period(shop, date_from, date_to):
     names = {r["sku"]: r for r in db.rows(
         """SELECT s.sku, s.product_id, s.offer_id, p.name, g.group_key FROM dim_sku s
            LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
            LEFT JOIN sku_groups g ON g.shop=s.shop AND g.sku=s.sku WHERE s.shop=?""", (shop,))}
     rows = defaultdict(dict)
 
-    prices = db.rows("""SELECT * FROM snap_price WHERE shop=? AND date_msk BETWEEN ? AND ? AND sku IS NOT NULL
-                        ORDER BY slot""", (shop, date_from, date_to))
-    by = defaultdict(list)
-    for r in prices:
-        by[(r["sku"], r["date_msk"])].append(r)
-    for (sku, d), lst in by.items():
+    prices = db.stream("""SELECT sku, date_msk, slot, price, old_price, min_price, marketing_seller_price,
+                                 color_index, idx_ozon_value, idx_external_value, auto_action_enabled, seller_actions_count
+                          FROM snap_price WHERE shop=? AND date_msk BETWEEN ? AND ? AND sku IS NOT NULL
+                          ORDER BY date_msk, sku, slot""", (shop, date_from, date_to))
+    seller_at = {}
+    for (sku, d), group in groupby(prices, lambda r: (r["sku"], r["date_msk"])):
+        lst = list(group)
+        for r in lst:
+            seller_at[sku,r["slot"]] = r["marketing_seller_price"]
         last = lst[-1]
         sp = [x["marketing_seller_price"] for x in lst if x["marketing_seller_price"] is not None]
         changes = sum(1 for a, b in zip(sp, sp[1:]) if a != b)
@@ -151,13 +175,11 @@ def rebuild(shop, date_from=None, date_to=None):
         })
 
     # цена покупателя — сопоставляем со снимком цены продавца того же слота
-    seller_at = {(r["sku"], r["slot"]): r["marketing_seller_price"] for r in prices}
-    det = db.rows("""SELECT * FROM snap_price_details WHERE shop=? AND date_msk BETWEEN ? AND ? ORDER BY slot""",
-                  (shop, date_from, date_to))
-    byd = defaultdict(list)
-    for r in det:
-        byd[(r["sku"], r["date_msk"])].append(r)
-    for (sku, d), lst in byd.items():
+    det = db.stream("""SELECT sku, date_msk, slot, customer_price, ozon_discount_percent FROM snap_price_details
+                       WHERE shop=? AND date_msk BETWEEN ? AND ? ORDER BY date_msk, sku, slot""",
+                    (shop, date_from, date_to))
+    for (sku, d), group in groupby(det, lambda r: (r["sku"], r["date_msk"])):
+        lst = list(group)
         last = lst[-1]
         cps = [x["customer_price"] for x in lst if x["customer_price"] is not None]
         shares = []
@@ -174,6 +196,7 @@ def rebuild(shop, date_from=None, date_to=None):
             "ozon_discount_pct_eod": last["ozon_discount_percent"],
         })
 
+    del seller_at
     # ---- аналитика продаж ----
     for r in db.rows("""SELECT * FROM hist_analytics_sku_day WHERE shop=? AND date_msk BETWEEN ? AND ?""",
                      (shop, date_from, date_to)):
@@ -537,41 +560,37 @@ def _orders_extra(shop, date_from, date_to, rows, schemes):
     акции и кластер известны в момент заказа, а отмена — позже."""
     ph = ",".join("?" * len(schemes))
     since = (date.fromisoformat(date_from) - timedelta(days=28)).isoformat()
-    items = db.rows("""SELECT i.sku, i.date_msk, i.posting_number, i.quantity q, i.actions, i.customer_price cp,
+    items = db.stream("""SELECT i.sku, i.date_msk, i.posting_number, i.quantity q, i.actions, i.customer_price cp,
                               COALESCE(i.status,'') LIKE 'cancelled%%' AS c,
                               COALESCE(h.order_number, i.order_number, i.posting_number) AS ord, h.items, h.cluster_to
                        FROM hist_posting_item i
                        LEFT JOIN hist_posting h ON h.shop=i.shop AND h.posting_number=i.posting_number
-                       WHERE i.shop=? AND i.scheme IN (%s) AND i.date_msk BETWEEN ? AND ?""" % ph,
+                       WHERE i.shop=? AND i.scheme IN (%s) AND i.date_msk BETWEEN ? AND ? ORDER BY ord""" % ph,
                     [shop] + list(schemes) + [since, date_to])
-    if not items:
-        return
-    # заказ целиком: штук по строкам и по hist_posting.items (по всем его отправлениям)
-    by_rows, by_head, seen_post = defaultdict(float), defaultdict(float), set()
-    for it in items:
-        by_rows[it["ord"]] += float(it["q"] or 1)
-        if it["posting_number"] not in seen_post:
-            seen_post.add(it["posting_number"])
-            by_head[it["ord"]] += float(it["items"] or 0)
     day = defaultdict(lambda: defaultdict(float))
-    clusters = defaultdict(lambda: defaultdict(float))       # (sku, день) → кластер → штук
-    for it in items:
-        q = float(it["q"] or 1)
-        k = (it["sku"], it["date_msk"])
-        if it["cluster_to"]:
-            clusters[k][it["cluster_to"]] += q
-        if it["date_msk"] < date_from:
-            continue
-        a = day[k]
-        a["all"] += q
-        if is_real_action(it["actions"]):           # «Округление» — не акция
-            a["act"] += q
-        if max(by_rows[it["ord"]], by_head[it["ord"]]) > 1:
-            a["multi"] += q
-        if not it["c"]:
-            a["live"] += q
-            if it["cp"] and it["cp"] > 0:
-                a["paid"] += q
+    clusters = defaultdict(lambda: defaultdict(float))
+    # Считаем все отправления одного заказа вместе. В памяти только этот заказ.
+    for _, group in groupby(items, lambda r: r["ord"]):
+        order = list(group)
+        heads = {r["posting_number"]: float(r["items"] or 0) for r in order}
+        multi = max(sum(float(r["q"] or 1) for r in order), sum(heads.values())) > 1
+        for it in order:
+            q = float(it["q"] or 1)
+            k = (it["sku"], it["date_msk"])
+            if it["cluster_to"]:
+                clusters[k][it["cluster_to"]] += q
+            if it["date_msk"] < date_from:
+                continue
+            a = day[k]
+            a["all"] += q
+            if is_real_action(it["actions"]):
+                a["act"] += q
+            if multi:
+                a["multi"] += q
+            if not it["c"]:
+                a["live"] += q
+                if it["cp"] and it["cp"] > 0:
+                    a["paid"] += q
     hist = defaultdict(list)                                  # sku → дни с кластерами (для окна 28 дней)
     for (sku, d) in clusters:
         hist[sku].append(d)

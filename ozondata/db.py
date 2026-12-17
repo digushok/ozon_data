@@ -3,6 +3,7 @@
 Каждая таблица описана один раз в TABLES: из описания строятся CREATE TABLE, уникальный ключ
 для upsert, фильтр периода при выгрузке и docs/03_data_dictionary.md.
 """
+from contextlib import contextmanager
 import sqlite3
 import threading
 
@@ -797,6 +798,8 @@ TABLES = [
         SHOP,
         ("date_msk", "TEXT", "Дата"),
         ("accruals", "INTEGER", "Начислений за день"),
+        ("revision", "TEXT", "Версия загрузки для проверки дневных итогов"),
+        ("mart_pending", "INTEGER", "День ещё не учтён в витрине"),
         COLLECTED,
     ], period="date_msk"),
     T("dim_cost", "Себестоимость товаров (вносится вручную во вкладке «Финансы»)", "manual", "пользователь",
@@ -1219,13 +1222,96 @@ def connect(path=None):
         # память: кэш страниц на соединение и чтение файла базы через mmap (общий кэш ОС для всех потоков)
         c.execute("PRAGMA cache_size=%d" % -(config.DB_CACHE_MB * 1024))
         c.execute("PRAGMA mmap_size=%d" % (config.DB_MMAP_MB * 1024 * 1024))
-        c.execute("PRAGMA temp_store=MEMORY")
+        c.execute("PRAGMA temp_store=FILE")
         conns[path] = c
         with _init_lock:
             if path not in _initialized:
                 init(c)
                 _initialized.add(path)
+        _watch(c)
     return c
+
+
+def _watch(c):
+    ev = getattr(_local, "cancel", None)
+    c.set_progress_handler(ev.is_set if ev is not None else None, 5000)
+
+
+def checkpoint():
+    ev = getattr(_local, "cancel", None)
+    if ev is not None and ev.is_set():
+        from .http import Stopped
+        raise Stopped()
+
+
+@contextmanager
+def cancellable(event):
+    """Только соединения потока. Запись итогового статуса идёт вне этого блока."""
+    prev = getattr(_local, "cancel", None)
+    _local.cancel = event
+    for c in getattr(_local, "conns", {}).values():
+        _watch(c)
+    try:
+        checkpoint()
+        yield
+        checkpoint()
+    except sqlite3.OperationalError:
+        checkpoint()
+        raise
+    finally:
+        _local.cancel = prev
+        for c in getattr(_local, "conns", {}).values():
+            _watch(c)
+            if event.is_set() and c.in_transaction:
+                c.rollback()
+
+
+_heavy = threading.RLock()
+
+
+@contextmanager
+def heavy(lock=None):
+    """Один тяжёлый расчёт за раз. Ожидание можно отменить."""
+    lock = lock or _heavy
+    checkpoint()
+    while not lock.acquire(timeout=.05):
+        checkpoint()
+    try:
+        checkpoint()
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def transaction(c):
+    if c.in_transaction:
+        yield
+        return
+    if getattr(_local, "cancel", None) is None:
+        c.execute("BEGIN IMMEDIATE")
+    else:
+        # SQLite не вызывает progress_handler, пока ждёт другой записи.
+        c.execute("PRAGMA busy_timeout=100")
+        try:
+            for attempt in range(600):
+                checkpoint()
+                try:
+                    c.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as err:
+                    if (getattr(err, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY or attempt == 599:
+                        raise
+        finally:
+            c.execute("PRAGMA busy_timeout=60000")
+    try:
+        yield
+        checkpoint()
+        c.execute("COMMIT")
+    except BaseException:
+        if c.in_transaction:
+            c.rollback()
+        raise
 
 
 def close_all():
@@ -1284,13 +1370,13 @@ def upsert(table, rows, c=None):
         table, ", ".join(cols), ", ".join("?" * len(cols)), ", ".join(t["key"]),
         ("UPDATE SET " + ", ".join(("%s=COALESCE(%s.%s, excluded.%s)" % (n, table, n, n)) if n in KEEP_FIRST_SET
                                    else "%s=excluded.%s" % (n, n) for n in upd)) if upd else "NOTHING")
-    c.execute("BEGIN IMMEDIATE")      # сразу берём запись: магазины пишут параллельно
-    try:
-        c.executemany(sql, [tuple(r.get(n) for n in cols) for r in rows])
-        c.execute("COMMIT")
-    except Exception:
-        c.execute("ROLLBACK")
-        raise
+    def values():
+        for i, r in enumerate(rows):
+            if i % 256 == 0:
+                checkpoint()
+            yield tuple(r.get(n) for n in cols)
+    with transaction(c):
+        c.executemany(sql, values())
     return len(rows)
 
 
@@ -1309,9 +1395,19 @@ def update(table, key, values, c=None):
     c.execute("UPDATE %s SET %s WHERE %s" % (table, sets, where), tuple(values.values()) + tuple(key.values()))
 
 
+def stream(sql, args=(), c=None):
+    cursor = (c or connect()).execute(sql, args)
+    try:
+        for i, r in enumerate(cursor):
+            if i % 256 == 0:
+                checkpoint()
+            yield dict(r)
+    finally:
+        cursor.close()
+
+
 def rows(sql, args=(), c=None):
-    c = c or connect()
-    return [dict(r) for r in c.execute(sql, args)]
+    return list(stream(sql, args, c))
 
 
 def counts(c=None):

@@ -91,7 +91,10 @@ def purge(shop):
         nonlocal n
         c.execute("BEGIN IMMEDIATE")
         try:
-            n += c.execute(sql, args).rowcount
+            removed = c.execute(sql, args).rowcount
+            n += removed
+            if removed and sql.startswith("DELETE FROM hist_accrual "):
+                c.execute("UPDATE fin_days SET revision=lower(hex(randomblob(16))) WHERE shop=?", (shop,))
             c.execute("COMMIT")
         except Exception:
             c.execute("ROLLBACK")

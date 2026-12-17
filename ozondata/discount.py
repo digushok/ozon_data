@@ -167,6 +167,7 @@ def start_of(orders, drop_pct, manual=None, rule="action", snap_days=None, snap_
 
 
 def rebuild(shop):
+    from itertools import groupby
     cfg = config.settings()
     drop = float(cfg["promo_drop_pct"])
     manual = cfg.get("launch_dates") or {}
@@ -176,27 +177,22 @@ def rebuild(shop):
                      (shop,)):
         snap.setdefault(r["sku"], set()).add(r["date_msk"])
     snap_first = db.rows("SELECT MIN(date_msk) d FROM snap_action WHERE shop=?", (shop,))[0]["d"]
-    groups = {r["sku"]: r["group_key"] for r in db.rows(
-        "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-    # оплата: customer_price > 0 — известна; отчёт ЛК показал «Оплачено покупателем» 0 — явный ноль (cp = 0);
-    # иначе неизвестна (cp = None). В API заказов 0 значит «не отдано», поэтому ноль берём только из отчёта.
-    rows = db.rows("""SELECT i.sku, i.created_at, i.date_msk, i.quantity q, i.price, i.actions,
-                             CASE WHEN i.customer_price > 0 THEN i.customer_price
-                                  WHEN r.paid_total = 0 THEN 0.0 END cp
-                      FROM hist_posting_item i
-                      LEFT JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
-                      WHERE i.shop=? AND i.scheme='FBO' AND COALESCE(i.status,'') NOT LIKE 'cancelled%'
-                      AND i.date_msk IS NOT NULL ORDER BY i.created_at""", (shop,))
+    # Сортировка в SQLite. В Python хранится одна партия, а не все строки заказов.
+    sql = """SELECT g.group_key, i.sku, i.created_at, i.date_msk, i.quantity q, i.price, i.actions,
+                    CASE WHEN i.customer_price > 0 THEN i.customer_price WHEN r.paid_total = 0 THEN 0.0 END cp
+             FROM hist_posting_item i
+             LEFT JOIN sku_groups g ON g.shop=i.shop AND g.sku=i.sku
+             LEFT JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
+             WHERE i.shop=? AND i.scheme='FBO' AND COALESCE(i.status,'') NOT LIKE 'cancelled%'
+             AND i.date_msk IS NOT NULL """
+    rows = db.stream(sql + " AND g.group_key IS NOT NULL ORDER BY g.group_key, i.created_at", (shop,))
     cats = _category(shop)
-    by_group = {}
-    for r in rows:
-        g = groups.get(r["sku"])
-        if g is not None:
-            by_group.setdefault(g, []).append(r)
     batches, curve, starts = [], [], []
     shop_days = {}
     stamp = config.iso(config.now_utc())
-    for g, lst in by_group.items():
+    for g, group in groupby(rows, lambda r: r["group_key"]):
+        db.checkpoint()
+        lst = list(group)
         orders = [(r["created_at"], r["date_msk"], r["sku"], r["price"], float(r["q"] or 1), _has_action(r["actions"]))
                   for r in lst]
         core = core_skus(orders)
@@ -216,7 +212,9 @@ def rebuild(shop):
                         "action_start_date": act, "presale_days": presale, "collected_at": stamp})
         d0 = date.fromisoformat(start)
         per_day, per_sku = {}, {}
-        for r in lst:
+        for i, r in enumerate(lst):
+            if i % 256 == 0:
+                db.checkpoint()
             n = (date.fromisoformat(r["date_msk"]) - d0).days
             if n > MAX_DAY:
                 continue
@@ -245,7 +243,9 @@ def rebuild(shop):
     y = config.now_msk().date() - timedelta(days=1)
     for days in (14, 28):
         a0 = (y - timedelta(days=days - 1)).isoformat()
-        a = _agg([(float(r["q"] or 1), r["price"], r["cp"]) for r in rows if a0 <= r["date_msk"] <= y.isoformat()])
+        recent_rows = db.stream(sql + " AND i.date_msk BETWEEN ? AND ? ORDER BY i.created_at",
+                                (shop, a0, y.isoformat()))
+        a = _agg([(float(r["q"] or 1), r["price"], r["cp"]) for r in recent_rows])
         if a and a["units"]:
             recent.append({"shop": shop, "days": days, "date_from": a0, "date_to": y.isoformat(),
                            "units": a["units"], "paid_share_median": a["paid_share_median"],
@@ -268,20 +268,15 @@ def rebuild(shop):
                         "disc_change_p75": round(wquant(ch, 0.75), 2),
                         "orders_change_median": round(median(oc), 1) if oc else None, "collected_at": stamp})
     c = db.connect()
-    c.execute("BEGIN IMMEDIATE")
-    try:
+    with db.transaction(c):
         for t in ("discount_batch", "discount_curve", "discount_recent", "discount_event_effect"):
             c.execute("DELETE FROM %s WHERE shop=?" % t, (shop,))
-        c.execute("COMMIT")
-    except Exception:
-        c.execute("ROLLBACK")
-        raise
-    db.upsert("discount_batch", batches)
-    _save_starts(shop, starts)
-    for i in range(0, len(curve), 5000):
-        db.upsert("discount_curve", curve[i:i + 5000])
-    db.upsert("discount_recent", recent)
-    db.upsert("discount_event_effect", effects)
+        db.upsert("discount_batch", batches)
+        _save_starts(shop, starts)
+        for i in range(0, len(curve), 5000):
+            db.upsert("discount_curve", curve[i:i + 5000])
+        db.upsert("discount_recent", recent)
+        db.upsert("discount_event_effect", effects)
     log.info("%s: скидка Озона — партий %d, точек кривой %d", shop, len(batches), len(curve))
     return len(batches)
 

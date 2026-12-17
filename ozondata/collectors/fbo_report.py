@@ -106,11 +106,12 @@ def apply_to_orders(shop, date_from=None):
     if date_from:
         cond = " AND i.date_msk >= ?"
         args.append(date_from)
-    rows = db.rows("""SELECT i.posting_number, i.sku, i.date_msk, i.price, i.old_price, i.customer_price AS cur,
+    rows = db.stream("""SELECT i.posting_number, i.sku, i.date_msk, i.price, i.old_price, i.customer_price AS cur,
                              r.customer_price AS cp
                       FROM hist_posting_item i
                       JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
-                      WHERE i.shop=? AND r.customer_price > 0""" + cond, args)
+                      WHERE i.shop=? AND r.customer_price > 0
+                            AND (i.customer_price IS NULL OR ABS(i.customer_price-r.customer_price)>=0.005)""" + cond, args)
     upd, first, postings = [], None, set()
     for r in rows:
         if r["cur"] is not None and abs(r["cur"] - r["cp"]) < 0.005:
@@ -123,8 +124,7 @@ def apply_to_orders(shop, date_from=None):
     if not upd:
         return None
     con = db.connect()
-    con.execute("BEGIN")
-    try:
+    with db.transaction(con):
         con.executemany("""UPDATE hist_posting_item SET customer_price=?, ozon_discount_pct=?, buyer_discount_pct=?,
                            customer_price_source='fbo_report' WHERE shop=? AND posting_number=? AND sku=?""", upd)
         # итог по отправлению: сколько заплатил покупатель и скидка Озона от цены продавца
@@ -137,10 +137,6 @@ def apply_to_orders(shop, date_from=None):
                              [shop] + part):
                 con.execute("UPDATE hist_posting SET customer_amount=?, ozon_discount_pct=? WHERE shop=? AND posting_number=?",
                             (round(p["paid"], 2), _pct(p["base"], p["paid"]), shop, p["posting_number"]))
-        con.execute("COMMIT")
-    except Exception:
-        con.execute("ROLLBACK")
-        raise
     log.info("%s: цена покупателя из отчёта ЛК — %d позиций заказов", shop, len(upd))
     return first
 

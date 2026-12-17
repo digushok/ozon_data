@@ -11,7 +11,9 @@
   расходы», с минимальным налогом min_rate % от выручки); vat — ставка НДС, % (выделяется из выручки).
 """
 import logging
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from itertools import groupby
+import threading
 
 from . import config, db, shops
 
@@ -106,18 +108,61 @@ def decompose(lines, tp):
 
 
 def _accruals(shop, date_from, date_to):
-    by = defaultdict(list)
-    for l in db.rows("""SELECT accrual_id, date_msk, sku, quantity, kind, type_id, amount FROM hist_accrual
-                        WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to)):
-        by[l["accrual_id"]].append(l)
-    return by
+    # Индекс (shop,date_msk). Сортировка внутри дня, не за весь период в Python.
+    rows = db.stream("""SELECT accrual_id, date_msk, sku, quantity, kind, type_id, amount
+                        FROM hist_accrual WHERE shop=? AND date_msk BETWEEN ? AND ?
+                        ORDER BY date_msk, accrual_id, rowid""", (shop, date_from, date_to))
+    for _, lines in groupby(rows, key=lambda r: (r["date_msk"], r["accrual_id"])):
+        yield list(lines)
+
+
+# Храним только суммы, без позиций и SKU. Дневные версии меняются в той же
+# транзакции, что и начисления. Дни без отметки загрузки считаем заново.
+_cache = OrderedDict()
+_summary_lock = threading.Lock()
+
+
+def _totals(shop, start, end, tp):
+    signature = tuple(sorted((str(i), t.get("name"), t.get("description")) for i,t in tp.items()))
+    versions = {r["date_msk"]: (r["revision"] or r["collected_at"]) for r in db.stream(
+        "SELECT date_msk,revision,collected_at FROM fin_days WHERE shop=? AND date_msk BETWEEN ? AND ?",
+        (shop,start,end))}
+    result = {}
+    # Не перечисляем даты в Python на основании непроверенных границ запроса.
+    days = db.stream("""SELECT DISTINCT date_msk FROM hist_accrual
+                        WHERE shop=? AND date_msk BETWEEN ? AND ? ORDER BY date_msk""", (shop,start,end))
+    for row in days:
+        d = row["date_msk"]
+        key = (config.DB_PATH,shop,d)
+        tag = versions.get(d)
+        cached = _cache.get(key)
+        if tag and cached and cached[:2] == (tag,signature):
+            _cache.move_to_end(key)
+            amounts = cached[2]
+        else:
+            amounts = defaultdict(float)
+            for lines in _accruals(shop,d,d):
+                parts, _ = decompose(lines,tp)
+                amounts["_total"] += next((l["amount"] for l in lines if l["kind"]=="total"),0) or 0
+                for sku,k,v in parts:
+                    amounts[k] += v
+                    if sku is None:
+                        amounts["_no_sku"] += v
+            if tag:
+                _cache[key] = (tag,signature,amounts)
+                _cache.move_to_end(key)
+                if len(_cache)>1024:
+                    _cache.popitem(last=False)
+        for k,v in amounts.items():
+            result[k] = result.get(k,0.) + v
+    return defaultdict(float,result)
 
 
 def sku_days(shop, date_from, date_to):
     """(sku, дата) → суммы по статьям для витрины (без начислений без товара)."""
     tp = types()
     out = defaultdict(lambda: defaultdict(float))
-    for lines in _accruals(shop, date_from, date_to).values():
+    for lines in _accruals(shop, date_from, date_to):
         d = lines[0]["date_msk"]
         parts, qty = decompose(lines, tp)
         for sku, b, a in parts:
@@ -204,17 +249,9 @@ def mart_values(shop, date_from, date_to, ads_by_key):
 
 def summary(shop, date_from, date_to):
     """Отчёт о прибыли магазина за период (по датам начислений)."""
-    tp = types()
-    b = defaultdict(float)
-    total = 0.0
-    no_sku = 0.0
-    for lines in _accruals(shop, date_from, date_to).values():
-        parts, _ = decompose(lines, tp)
-        total += next((l["amount"] for l in lines if l["kind"] == "total"), 0.0) or 0.0
-        for sku, k, a in parts:
-            b[k] += a
-            if sku is None:
-                no_sku += a
+    with _summary_lock:
+        b = _totals(shop,date_from,date_to,types())
+    total, no_sku = b["_total"], b["_no_sku"]
     m = db.rows("""SELECT SUM(cogs) cogs, SUM(cogs_missing_qty) miss, SUM(ads_expense) ads, SUM(fin_qty) q
                    FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to))[0]
     ads_in_acc = abs(b["ads"]) >= 0.01

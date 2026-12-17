@@ -6,6 +6,7 @@
 (какие дни загружены — в fin_days). Справочник типов начислений — /v1/finance/accrual/types.
 """
 import logging
+import uuid
 import re
 from datetime import date, timedelta
 
@@ -156,10 +157,17 @@ def run(ctx):
                 break
             continue
         c = db.connect()
-        c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))   # начисление могли пересчитать
-        n += db.upsert("hist_accrual", rfbs.keep(ctx.code, rows, excluded=ex))    # без товаров «только rFBS»
-        db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": cnt}])
+        with db.transaction(c):
+            c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))
+            n += db.upsert("hist_accrual", rfbs.keep(ctx.code, rows, excluded=ex))
+            db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": cnt,
+                                    "revision": uuid.uuid4().hex, "mart_pending": 1}])
+        del rows
         earliest = day
+    # После остановки не пропустить ранее записанные дни за пределами обычного окна.
+    pending = db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=? AND mart_pending=1", (ctx.code,))[0]["d"]
+    if pending:
+        earliest = min(pending, earliest or pending)
     if earliest:
         ctx.extra["mart_from"] = min(earliest, ctx.extra.get("mart_from") or earliest)
     if errors and not n:

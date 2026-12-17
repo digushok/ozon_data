@@ -124,7 +124,7 @@ class Orders:
     def __init__(self, shop):
         self.groups = {r["sku"]: r["group_key"] for r in db.rows(
             "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-        rows = db.rows("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
+        rows = db.stream("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
                           WHERE shop=? AND scheme='FBO' AND COALESCE(status,'') NOT LIKE 'cancelled%'
                           AND created_at IS NOT NULL""", (shop,))
         items = []
@@ -236,7 +236,7 @@ def detect_prices(f, cfg):
     shop, o = f.shop, f.o
     pct, bpct = float(cfg["event_price_pct"]), float(cfg["event_buyer_pct"])
     snaps = {}
-    for r in db.rows("""SELECT sku, snapshot_at, marketing_seller_price m, price p, auto_action_enabled a,
+    for r in db.stream("""SELECT sku, snapshot_at, marketing_seller_price m, price p, auto_action_enabled a,
                                color_index c FROM snap_price WHERE shop=? AND sku IS NOT NULL ORDER BY snapshot_at""",
                      (shop,)):
         snaps.setdefault(r["sku"], []).append(r)
@@ -249,6 +249,7 @@ def detect_prices(f, cfg):
     skus = {it[1] for it in o.items} | set(snaps)
     seller_days = set()
     for sku in skus:
+        db.checkpoint()
         items = o.window("sku", sku, 0, 1e12)
         sn = snaps.get(sku) or []
         first_snap = msk(ts(sn[0]["snapshot_at"]))[:10] if sn else "9999"
@@ -526,16 +527,19 @@ def refresh_windows(shop, keys=None, orders=None):
         keys = set(keys)
         evs = [e for e in evs if e["event_key"] in keys]
     rows = []
+    saved = 0
     for e in evs:
+        db.checkpoint()
         rows.extend(windows_for(o, e, hours))
+        if len(rows) >= 2000:
+            saved += db.upsert("event_windows", rows)
+            rows.clear()
     c = db.connect()
     if keys is None:
         c.execute("DELETE FROM event_windows WHERE shop=? AND (hours NOT IN (%s) OR event_key NOT IN "
                   "(SELECT event_key FROM events WHERE shop=?))" % ",".join("?" * len(hours)),
                   [shop] + list(hours) + [shop])
-    for i in range(0, len(rows), 2000):
-        db.upsert("event_windows", rows[i:i + 2000])
-    return len(rows)
+    return saved + db.upsert("event_windows", rows)
 
 
 # ---------------- пересчёт ----------------
@@ -547,6 +551,7 @@ def rebuild(shop):
     f = _Found(shop, o)
     for fn in (lambda: detect_prices(f, cfg), lambda: detect_actions(f), lambda: detect_stock(f, cfg),
                lambda: detect_ads(f), lambda: detect_competitor_price(f, cfg), lambda: detect_competitor_stock(f)):
+        db.checkpoint()
         try:
             fn()
         except Exception:

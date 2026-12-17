@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from . import collectors, config, db, progress, shops
 from .clients import PerformanceClient, SellerClient, WbClient
-from .http import ApiError, Stopped, stoppable
+from .http import ApiError, Stopped, stoppable, interruptible_io
 
 log = logging.getLogger("ozondata.runner")
 
@@ -23,6 +23,7 @@ LIVE_EVERY = 300   # с: пока идёт сбор, витрина (графи�
 # параллельные запуски вместе не чаще лимита. Один и тот же сборщик магазина одновременно идёт только в одном
 # запуске (замок магазин × сборщик): другой запуск сначала делает остальное, потом ждёт; если тот запуск этот
 # сборщик уже собрал — не повторяет. Витрина и расчёты после сбора у магазина — по очереди (замок завершения).
+_slots = threading.BoundedSemaphore(8)  # общий предел для пересекающихся ручных и плановых сборов
 WORKERS = 4             # сколько блоков одного магазина собирается одновременно (1.19.0)
 # блок → блоки, которые должны закончиться раньше (если они в этом же сборе): им нужны их таблицы.
 # Все, кроме «Товаров», ждут «Товары» (dim_product/dim_sku — список SKU для запросов).
@@ -82,8 +83,8 @@ def is_busy(shop_arg="all"):
 
 
 def stop(run_id=None, shop=None):
-    """Остановить идущие сборы: один запуск, все запуски магазина или все. Сборщик прерывается перед следующим
-    запросом к Озону (или в паузе между ними); уже записанное остаётся, витрина пересчитывается за собранное.
+    """Остановить идущие сборы: один запуск, все запуски магазина или все. Уже записанное остаётся.
+    После остановки не запускать пересчёты. Текущая транзакция завершится или откатится.
     Возвращает номера запусков, которым отправлена остановка."""
     out = []
     with _cur_lock:
@@ -99,7 +100,7 @@ def stop(run_id=None, shop=None):
 
 
 def stopping():
-    """Запуски, которым нажали «Остановить», но они ещё дописывают витрину."""
+    """Запуски, которым нажали «Остановить», которые завершают работу."""
     with _cur_lock:
         return sorted(rid for rid, ev in _stops.items() if ev.is_set())
 
@@ -134,6 +135,7 @@ class Ctx:
     def step(self, done=None, total=None, text=""):
         """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись.
         Блоки идут параллельно — шаг шкалы берётся по потоку (какой блок в нём идёт)."""
+        db.checkpoint()
         progress.sub(self.pkey or self.code, done, total, text, step=getattr(_tl, "collector", None))
 
 
@@ -188,6 +190,8 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     sig = json.dumps(extra or {}, sort_keys=True, default=str)     # «тот же сбор» — с теми же параметрами
     t_start = time.monotonic()
 
+    owner = threading.current_thread()
+
     def run_one(shop, base, c, caps, made):
         code = shop["code"]
         # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
@@ -212,7 +216,8 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                        no_access=True)
         else:
             try:
-                row["rows"] = int(c.run(ctx) or 0)
+                with db.cancellable(ev), db.heavy(_slots), interruptible_io(ev):
+                    row["rows"] = int(c.run(ctx) or 0)
                 row["status"] = "ok"
             except Stopped:
                 row.update(status="skipped", stopped=True, error="остановлено кнопкой")
@@ -254,6 +259,13 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             return (set(after_of(c)) & names) <= finished and not (lane_of(c) and lane_of(c) in lanes)
 
         def worker():
+            try:
+                work()
+            finally:
+                if threading.current_thread() is not owner:
+                    db.close_all()
+
+        def work():
             while True:
                 with cond:
                     while True:
@@ -270,7 +282,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                             break
                         if any(ready(c) for c in pending) and not progress.running(pk):
                             progress.note(pk, "Жду: этот блок сейчас собирает другой сбор магазина")
-                        cond.wait(1.0)       # ждём конца своего блока, чужого запуска или «Остановить»
+                        cond.wait(.05)       # ждём конца своего блока, чужого запуска или «Остановить»
                     c, lk = pick
                     pending.remove(c)
                     if lane_of(c):
@@ -306,27 +318,43 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         from . import mart
         from . import rfbs
         long_mart = _long_mart(mart_from.get(code), cfg)
-        with _fin_lock(code):       # два запуска одного магазина считают витрину и события по очереди
+        with db.heavy(_fin_lock(code)):       # два запуска одного магазина считают витрину и события по очереди
+            db.checkpoint()
             progress.step_start(pk, "rfbs")
             try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
                 rfbs.refresh(code)
                 rfbs.purge(code)
             except Exception:
+                db.checkpoint()
                 log.error("%s: не удалось убрать данные rFBS:\n%s", code, traceback.format_exc())
+            db.checkpoint()
             progress.step_end(pk, "rfbs")
             mk = "mart_long" if long_mart else "mart"
             progress.step_start(pk, mk)
             try:
                 mart.rebuild(code, mart_from.get(code))
             except Exception:
+                db.checkpoint()
                 log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
+            db.checkpoint()
             progress.step_end(pk, mk)
             progress.step_start(pk, "derived")
-            derived(code)
+            if schedule == "prices":
+                derived(code, prices_only=True)
+            else:
+                derived(code)
             progress.step_end(pk, "derived")
-        progress.end(pk)
 
     def one_shop(shop):
+        try:
+            collect_and_finish(shop)
+        except Stopped:
+            pass
+        finally:
+            if threading.current_thread() is not owner:
+                db.close_all()
+
+    def collect_and_finish(shop):
         code = shop["code"]
         pk = keys[code] = "%s#%s" % (code, run_id)
         ctx = Ctx(shop, code, run_id, None, None, slot, config.iso(config.now_utc()),
@@ -344,28 +372,50 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                 CURRENT["active"].pop(pk, None)
             # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
             mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
-            progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
+            if not ev.is_set():
+                if schedule == "prices" and not mart_from[code]:
+                    from datetime import timedelta
+                    mart_from[code] = (now_msk.date() - timedelta(days=1)).isoformat()
+                progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
         # витрина и расчёты магазина — сразу после его сбора, не дожидаясь других магазинов
-        finish_shop(code, pk)
+        try:
+            with db.cancellable(ev):
+                finish_shop(code, pk)
+        finally:
+            progress.end(pk)
 
     # пока идёт долгий сбор (догрузка года), графики заполняются по ходу: раз в LIVE_EVERY с
     # витрина пересчитывается за уже загруженные дни; в конце — как обычно, полностью
     stop = threading.Event()
 
     def live():
+        try:
+            with db.cancellable(ev):
+                refresh_live()
+        except Stopped:
+            pass
+        finally:
+            db.close_all()
+
+    def refresh_live():
+        from datetime import timedelta
         from . import mart
         while not stop.wait(LIVE_EVERY):
             for code, ctx in list(ctxs.items()):
-                if stop.is_set():
+                if stop.is_set() or ev.is_set():
                     return
+                if not _long_mart(ctx.extra.get("mart_from") or extra.get("date_from"), cfg):
+                    continue
                 fl = _fin_lock(code)
                 if not fl.acquire(blocking=False):      # витрину этого магазина сейчас считает другой запуск
                     continue
                 try:
                     t0 = time.monotonic()
-                    mart.rebuild(code, ctx.extra.get("mart_from") or extra.get("date_from"))
+                    # Во время годовой догрузки обновляем только свежие дни.
+                    mart.rebuild(code, (now_msk.date()-timedelta(days=1)).isoformat())
                     log.info("%s: витрина пересчитана по ходу сбора (%.0f с)", code, time.monotonic() - t0)
                 except Exception:
+                    db.checkpoint()
                     log.warning("%s: витрина по ходу сбора не пересчиталась:\n%s", code, traceback.format_exc())
                 finally:
                     fl.release()
@@ -397,7 +447,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         done_names = {(r["shop"], r["collector"]) for r in report}
         left = [c.title for c in chosen for s_ in targets if (s_["code"], c.name) not in done_names]
     summary = summarize(report)
-    if ev.is_set():
+    if status == "stopped":
         summary += "\n■ Сбор остановлен кнопкой" + (": не собиралось — %s" % ", ".join(dict.fromkeys(left))
                                                      if left else "")
     db.update("runs", {"run_id": run_id}, {"finished_at": config.iso(config.now_utc()), "status": status,
@@ -460,20 +510,31 @@ def _long_mart(mart_from, cfg):
     return days > int(cfg.get("history_days") or 30) + 10
 
 
-def derived(code):
+def derived(code, prices_only=False):
+    with db.heavy():
+        _derived(code, prices_only)
+
+
+def _derived(code, prices_only):
     """Журнал событий, скидка Озона, поставки (остаток после приёмки), уведомления о рекламе — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
     from . import adalert, discount, events, finance, supply
     try:      # себестоимость из ЛК (net_price в снимке цен) поменялась — пересчитать прибыль за все дни
+        db.checkpoint()
         if finance.sync_cabinet_costs(code):
             finance.rebuild_mart(code)
     except Exception:
+        db.checkpoint()
         log.error("%s: себестоимость из ЛК не обновилась:\n%s", code, traceback.format_exc())
     for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild),
                      ("поставки: приёмка и остаток", supply.rebuild),
                      ("реклама: резкий рост расхода", adalert.rebuild)):
+        db.checkpoint()
+        if prices_only and fn in (discount.rebuild, supply.rebuild):
+            continue  # расписание цен не меняет заказы, акции или приёмку
         try:
             fn(code)
         except Exception:
+            db.checkpoint()
             log.error("%s: %s не пересчитался:\n%s", code, name, traceback.format_exc())
 
 

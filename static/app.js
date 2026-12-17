@@ -148,7 +148,7 @@ function renderProgress() {
       const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(готово ${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
       const stopping = (d.stopping || []).includes(p.run_id);
-      const stop = p.run_id == null ? "" : stopping ? `<span class="muted small">останавливаю…</span>` : `<span class="link small prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Уже собранное останется, витрина пересчитается за собранное">Остановить</span>`;
+      const stop = p.run_id == null ? "" : stopping ? `<span class="muted small">останавливаю…</span>` : `<span class="link small prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Записанные данные сохранятся. Пересчёт продолжится при следующем сборе">Остановить</span>`;
       return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю: дописываю уже собранное" : step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b>${stop}</div>
         ${pbar(p.pct)}
         <div class="muted small">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
@@ -260,7 +260,7 @@ $("#runNow").addEventListener("click", async (e) => {
   b.outerHTML = `<span class="muted small">останавливаю…</span>`;
   try {
     const r = await api("/api/collect/stop", { run_id: +b.dataset.run });
-    toast(r.stopped.length ? "Сбор останавливается: текущий запрос к Озону закончится, дальше не пойдёт" : "Этот сбор уже закончился");
+    toast(r.stopped.length ? "Остановка запрошена. Записанные данные сохранятся" : "Этот сбор уже закончился");
   } catch (err) { toast(err.message, true); }
 });
 $("#collectBtn").addEventListener("click", async () => {
