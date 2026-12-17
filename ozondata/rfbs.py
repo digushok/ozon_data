@@ -79,7 +79,7 @@ def active_skus(shop, sql="SELECT DISTINCT sku FROM dim_sku WHERE shop=?"):
 PURGE_KEEP = {"dim_product", "dim_sku", "dim_cost"}
 
 
-def purge(shop):
+def purge(shop, tables=None):
     """Убрать уже собранное по rFBS: отправления и возвраты rFBS, все строки товаров «только rFBS».
 
     Вызывается в конце каждого сбора (до пересчёта витрины). Возвращает число удалённых строк.
@@ -94,12 +94,16 @@ def purge(shop):
             n += removed
             if removed and sql.startswith("DELETE FROM hist_accrual "):
                 c.execute("UPDATE fin_days SET revision=lower(hex(randomblob(16))) WHERE shop=?", (shop,))
-    run("DELETE FROM hist_posting_item WHERE shop=? AND scheme='rFBS'", (shop,))
-    run("DELETE FROM hist_posting WHERE shop=? AND scheme='rFBS'", (shop,))
-    run("DELETE FROM hist_return WHERE shop=? AND UPPER(COALESCE(schema,''))='RFBS'", (shop,))
+    if tables is None:
+        run("DELETE FROM hist_posting_item WHERE shop=? AND scheme='rFBS'", (shop,))
+        run("DELETE FROM hist_posting WHERE shop=? AND scheme='rFBS'", (shop,))
+    if tables is None or "hist_return" in tables:
+        run("DELETE FROM hist_return WHERE shop=? AND UPPER(COALESCE(schema,''))='RFBS'", (shop,))
     ex, pids = sorted(skus(shop)), sorted(product_ids(shop))
     if ex or pids:
         for t in db.TABLES:
+            if tables is not None and t["name"] not in tables:
+                continue
             cols = [x[0] for x in t["columns"]]
             if t["name"] in PURGE_KEEP or "shop" not in cols:
                 continue

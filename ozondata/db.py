@@ -194,7 +194,7 @@ TABLES = [
         ("acquiring", "REAL", "Максимальная комиссия за эквайринг, ₽"),
         ("volume_weight", "REAL", "Объёмный вес"),
         COLLECTED,
-    ], period="date_msk"),
+    ], period="date_msk", indexes=[("shop", "product_id", "slot")]),
     T("snap_price_details", "Снимки цены покупателя (Premium Pro)", "snapshot", "/v1/product/prices/details",
       ["shop", "slot", "sku"], [
         SHOP,
@@ -371,7 +371,7 @@ TABLES = [
         ("turnover_grade", "TEXT", "Статус ликвидности (все кластеры)"),
         ("turnover_grade_cluster", "TEXT", "Статус ликвидности в кластере"),
         COLLECTED,
-    ], period="date_msk", note="Остатки в реальном времени на момент сбора; один снимок в день (повторный сбор "
+    ], period="date_msk", indexes=[("shop", "sku", "warehouse_id", "date_msk")], note="Остатки в реальном времени на момент сбора; один снимок в день (повторный сбор "
                                "в тот же день его обновляет)."),
     T("hist_local_sale", "Локальность продаж по товарам и кластерам доставки, по дням", "history",
       "/v1/analytics/local-sale/items-clusters/info", ["shop", "date_msk", "sku", "cluster_to_id"], [

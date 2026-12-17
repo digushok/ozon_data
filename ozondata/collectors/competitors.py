@@ -23,7 +23,7 @@ _cache_lock = threading.Lock()
 def fetch(wb, run_id, nms, prefetch=()):
     """Карточки WB по nm_id с общим на запуск кэшем. → {nm: товар | None | ApiError}."""
     run_id = (config.DB_PATH, run_id)       # номер запуска — в пределах своей базы
-    with _cache_lock:       # магазины собираются параллельно — один запрос за раз и без повторов
+    with db.heavy(_cache_lock):       # магазины собираются параллельно — один запрос за раз и без повторов
         for old in [k for k in _cache if k != run_id]:
             _cache.pop(old, None)
         got = _cache.setdefault(run_id, {})

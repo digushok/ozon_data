@@ -127,13 +127,14 @@ def rebuild(shop, date_from=None, date_to=None):
     # Длинная догрузка: не держим в памяти заказы и снимки за год.
     start, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
     n = 0
+    history = {}
     while start <= end:
         first = max(start, end - timedelta(days=13))
         with db.heavy():
             bounds = (shop, first.isoformat(), end.isoformat())
             pending = db.rows("""SELECT date_msk, revision FROM fin_days WHERE shop=?
                                 AND date_msk BETWEEN ? AND ? AND mart_pending=1""", bounds)
-            n += _period(*bounds)
+            n += _period(*bounds, history)
             if pending:  # одновременно мог прийти новый вариант дня
                 c = db.connect()
                 with db.transaction(c):
@@ -143,7 +144,7 @@ def rebuild(shop, date_from=None, date_to=None):
     return n
 
 
-def _period(shop, date_from, date_to):
+def _period(shop, date_from, date_to, history):
     names = {r["sku"]: r for r in db.rows(
         """SELECT s.sku, s.product_id, s.offer_id, p.name, g.group_key FROM dim_sku s
            LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
@@ -380,15 +381,15 @@ def _period(shop, date_from, date_to):
     # ---- финансы: начисления Озона, себестоимость, налог, чистая прибыль (на дату начисления) ----
     from . import finance
     fin = finance.mart_values(shop, date_from, date_to,
-                              {k: (rows[k].get("ads_expense") if k in rows else None) for k in set(rows) | set(ads)})
+                              {k: r["ads_expense"] for k, r in rows.items() if r.get("ads_expense")})
     for k, v in fin.items():
         rows[k].update(v)
 
-    _reviews(shop, date_to, rows)
-    _questions(shop, date_to, rows)
+    _reviews(shop, date_to, rows, history)
+    _questions(shop, date_to, rows, history)
     _orders_extra(shop, date_from, date_to, rows, schemes)
     _fin_points(shop, date_from, date_to, rows)
-    _card(shop, rows)
+    _card(shop, rows, history)
     _strategy(shop, date_from, date_to, rows)
 
     missed = {r["d"] for r in db.rows("""SELECT DISTINCT substr(slot,1,10) AS d FROM snapshot_slots
@@ -404,19 +405,12 @@ def _period(shop, date_from, date_to):
         r = {"shop": shop, "sku": sku, "date_msk": d, "product_id": n.get("product_id"),
              "offer_id": n.get("offer_id"), "name": n.get("name"), "group_key": n.get("group_key"),
              "snapshot_missed": 1 if d in missed else 0}
-        r.update(vals)
-        out.append(r)
+        vals.update(r)
+        out.append(vals)
     return db.upsert("mart_daily_sku", out)
 
 
-def _reviews(shop, date_to, rows):
-    """Оценка товара покупателями на конец каждого дня — накопительно по дате публикации отзыва (по Москве).
-
-    Отзывы, опубликованные позже дня, в его значения не попадают. Средняя — по отзывам, которые участвуют
-    в рейтинге (is_rating_participant; неизвестно — считается участвующим). Отзывы не собираются (нет подписки) —
-    колонки пустые; собираются, но у товара их нет — product_reviews = 0.
-    """
-    import bisect
+def _reviews_history(shop, date_to):
     collected = db.rows("""SELECT 1 FROM run_methods WHERE shop=? AND collector='reviews' AND status='ok' LIMIT 1""",
                         (shop,)) or db.rows("SELECT 1 FROM hist_review WHERE shop=? LIMIT 1", (shop,))
     if not collected:
@@ -424,7 +418,7 @@ def _reviews(shop, date_to, rows):
     days, cum = defaultdict(list), defaultdict(list)     # sku → дни; sku → (всего, сумма оценок, их число)
     tot = s = k = 0
     prev = None
-    for r in db.rows("""SELECT sku, date_msk, COUNT(*) n,
+    for r in db.stream("""SELECT sku, date_msk, COUNT(*) n,
                                SUM(CASE WHEN rating BETWEEN 1 AND 5 AND COALESCE(is_rating_participant, 1)=1
                                         THEN rating END) s,
                                SUM(CASE WHEN rating BETWEEN 1 AND 5 AND COALESCE(is_rating_participant, 1)=1
@@ -437,6 +431,22 @@ def _reviews(shop, date_to, rows):
         tot, s, k = tot + r["n"], s + (r["s"] or 0), k + (r["k"] or 0)
         days[r["sku"]].append(r["date_msk"])
         cum[r["sku"]].append((tot, s, k, r["n"]))
+    return days, cum
+
+
+def _reviews(shop, date_to, rows, history):
+    """Оценка товара покупателями на конец каждого дня — накопительно по дате публикации отзыва (по Москве).
+
+    Отзывы, опубликованные позже дня, в его значения не попадают. Средняя — по отзывам, которые участвуют
+    в рейтинге (is_rating_participant; неизвестно — считается участвующим). Отзывы не собираются (нет подписки) —
+    колонки пустые; собираются, но у товара их нет — product_reviews = 0.
+    """
+    import bisect
+    if "_reviews" not in history:
+        history["_reviews"] = _reviews_history(shop, date_to)
+    if history["_reviews"] is None:
+        return
+    days, cum = history["_reviews"]
     for (sku, d), r in rows.items():
         lst = days.get(sku) or []
         i = bisect.bisect_right(lst, d) - 1
@@ -518,6 +528,7 @@ def _cpc_search(shop, date_from, date_to, ads):
         camps[r["campaign_id"]].append((r["date_msk"], r["placement"] or ""))
     if not camps:
         return
+    dates = {k: [x[0] for x in lst] for k, lst in camps.items()}
     import bisect
     for r in db.rows("""SELECT sku, date_msk, campaign_id, SUM(expense) e FROM hist_ad_sku_day
                         WHERE shop=? AND date_msk BETWEEN ? AND ? GROUP BY sku, date_msk, campaign_id""",
@@ -525,26 +536,35 @@ def _cpc_search(shop, date_from, date_to, ads):
         lst = camps.get(r["campaign_id"])
         if not lst or not r["e"]:
             continue
-        i = bisect.bisect_right([x[0] for x in lst], r["date_msk"]) - 1
+        i = bisect.bisect_right(dates[r["campaign_id"]], r["date_msk"]) - 1
         placement = lst[max(i, 0)][1]
         if "TOP_PROMOTION" in placement.upper():
             ads[(r["sku"], r["date_msk"])]["cpc_search"] += r["e"]
 
 
-def _questions(shop, date_to, rows):
-    """Вопросы покупателей на конец дня и новые за день — накопительно по дате публикации (как отзывы)."""
-    import bisect
+def _questions_history(shop, date_to):
     collected = db.rows("""SELECT 1 FROM run_methods WHERE shop=? AND collector='questions' AND status='ok' LIMIT 1""",
                         (shop,)) or db.rows("SELECT 1 FROM hist_question WHERE shop=? LIMIT 1", (shop,))
     if not collected:
         return
     days, cum = defaultdict(list), defaultdict(list)
-    for r in db.rows("""SELECT sku, date_msk, COUNT(*) n FROM hist_question
+    for r in db.stream("""SELECT sku, date_msk, COUNT(*) n FROM hist_question
                         WHERE shop=? AND sku IS NOT NULL AND date_msk IS NOT NULL AND date_msk<=?
                         GROUP BY sku, date_msk ORDER BY sku, date_msk""", (shop, date_to)):
         prev = cum[r["sku"]][-1][0] if cum[r["sku"]] else 0
         days[r["sku"]].append(r["date_msk"])
         cum[r["sku"]].append((prev + r["n"], r["n"]))
+    return days, cum
+
+
+def _questions(shop, date_to, rows, history):
+    """Вопросы покупателей на конец дня и новые за день — накопительно по дате публикации (как отзывы)."""
+    import bisect
+    if "_questions" not in history:
+        history["_questions"] = _questions_history(shop, date_to)
+    if history["_questions"] is None:
+        return
+    days, cum = history["_questions"]
     for (sku, d), r in rows.items():
         lst = days.get(sku) or []
         i = bisect.bisect_right(lst, d) - 1
@@ -629,8 +649,7 @@ def _fin_points(shop, date_from, date_to, rows):
         rows[(sku, r["date_msk"])].update(fin_points=round(r["b"] or 0, 2), fin_partner=round(r["c"] or 0, 2))
 
 
-def _card(shop, rows):
-    """card_age_days — от даты создания карточки; in_stock_since — первый остаток FBO или заказ FBO (не позже дня)."""
+def _card_history(shop):
     from .perfreport import ru_date
     created = {}
     for r in db.rows("""SELECT s.sku, p.created_at FROM dim_sku s JOIN dim_product p
@@ -647,6 +666,14 @@ def _card(shop, rows):
                           AND date_msk IS NOT NULL GROUP BY sku""", (shop, shop)):
         if r["d"] and (r["sku"] not in first or r["d"] < first[r["sku"]]):
             first[r["sku"]] = r["d"]
+    return created, first
+
+
+def _card(shop, rows, history):
+    """card_age_days — от даты создания карточки; in_stock_since — первый остаток FBO или заказ FBO (не позже дня)."""
+    if "_card" not in history:
+        history["_card"] = _card_history(shop)
+    created, first = history["_card"]
     for (sku, d), r in rows.items():
         c = created.get(sku)
         if c and c <= d:
@@ -712,16 +739,13 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
     fsql, fargs, no_data = scheme_filter(schemes)
     q += fsql
     args += fargs
-    rows = db.rows(q + " ORDER BY shop, sku, date_msk", args)
+    rows = db.stream(q + " ORDER BY shop, sku, date_msk", args)
     # сегодняшний день (по Москве) ещё не закончен: расход на рекламу идёт и ночью, а заказов ночью мало,
     # поэтому ДРР и доли за неполный день завышены. У отношений (ДРР, доли, средние цены) его не берём в «итого
     # за период», если есть полные дни; суммы (₽, шт) считают его как есть — «на сейчас». Отметка partial —
     # интерфейс рисует день отдельно.
     today = config.now_msk().strftime("%Y-%m-%d")
-    partial = None
-    if date_from <= today <= date_to and any(r["date_msk"] == today for r in rows):
-        partial = {"date": today, "until": _data_until(shop, today)}
-    skip = today if partial and ratio and any(r["date_msk"] != today for r in rows) else None
+    today_parts = []
     items = {}
     day_parts = defaultdict(list)
     grp_parts = defaultdict(lambda: defaultdict(list))   # (магазин, группа) → дата → части
@@ -733,13 +757,20 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
         if r["v"] is not None:
             it["values"][r["date_msk"]] = r["v"]
         part = (r["n"], r["d"]) if ratio else r["v"]
-        if r["date_msk"] != skip:
+        if ratio and r["date_msk"] == today:
+            today_parts.append((it, part))
+        else:
             it["_p"].append(part)
         day_parts[r["date_msk"]].append(part)
         if r["group_key"]:
             grp_parts[(r["shop"], r["group_key"])][r["date_msk"]].append(part)
             grp_skus[(r["shop"], r["group_key"])].add(r["sku"])
 
+    partial = {"date": today, "until": _data_until(shop, today)} if today in day_parts else None
+    skip = today if partial and ratio and len(day_parts) > 1 else None
+    if not skip:
+        for it, part in today_parts:
+            it["_p"].append(part)
     level = agg == "level"
 
     def day_total(parts):
@@ -753,17 +784,23 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
             vals = [day_total(ps) for d, ps in by_day.items() if d != skip]
             vals = [v for v in vals if v is not None]
             return sum(vals) / len(vals) if vals else None
-        return total([p for d, ps in by_day.items() if d != skip for p in ps])
+        return total(p for d, ps in by_day.items() if d != skip for p in ps)
 
     def total(parts):
         if ratio:
-            n = sum(p[0] or 0 for p in parts)
-            d = sum(p[1] or 0 for p in parts)
+            n = d = 0
+            for num, den in parts:
+                n += num or 0
+                d += den or 0
             return round(n / d * (agg[3] if len(agg) > 3 else 100), 2) if d else None
-        vals = [p for p in parts if p is not None]
-        if not vals:
+        value = count = 0
+        for part in parts:
+            if part is not None:
+                value += part
+                count += 1
+        if not count:
             return None
-        return sum(vals) if agg == "sum" else sum(vals) / len(vals)
+        return value if agg == "sum" else value / count
 
     out = []
     for it in items.values():

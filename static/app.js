@@ -125,7 +125,10 @@ function pbar(pct, cls = "") { return `<div class="pbar ${cls}" role="progressba
 function pollProgress() {
   if (PROG.timer) return;
   const tick = async () => {
+    if (PROG.loading || document.hidden) return;
+    PROG.loading = true;
     try { PROG.data = await api("/api/progress"); } catch (e) { return; }
+    finally { PROG.loading = false; }
     renderProgress();
     const d = PROG.data;
     if (!Object.keys(d.collect || {}).length && !Object.keys(d.probe || {}).length && !(d.busy_shops || []).length) {
@@ -777,9 +780,13 @@ function renderFoot() {
 }
 
 async function tick() {
-  await refresh();
-  if ((localStorage.getItem("tab") || "overview") === "overview") loadSlots();
-  else if (TAB.failed && S && !TAB.busy) loadTab(TAB.name);
+  if (tick.pending || document.hidden) return;
+  tick.pending = true;
+  try {
+    await refresh();
+    if ((localStorage.getItem("tab") || "overview") === "overview") await loadSlots();
+    else if (TAB.failed && S && !TAB.busy) await loadTab(TAB.name);
+  } finally { tick.pending = false; }
 }
 
 (async function init() {
@@ -790,6 +797,7 @@ async function tick() {
   }
   showTab(localStorage.getItem("tab") || "overview");
   loadSlots();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
   setInterval(tick, 10000);
 })();
 
@@ -817,7 +825,7 @@ document.addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 loadAdAlerts();
-setInterval(loadAdAlerts, 120000);
+setInterval(() => { if (!document.hidden) loadAdAlerts(); }, 120000);
 
 /* ── Удобства интерфейса (общие для программ Ozon) ──
    1) шапка длинной таблицы остаётся на экране при прокрутке страницы;

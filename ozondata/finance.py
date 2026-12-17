@@ -327,8 +327,26 @@ def set_costs(shop, items):
 
 
 def rebuild_mart(shop):
-    """Себестоимость или налог поменялись — пересчитать витрину за все дни с начислениями."""
-    from . import mart
-    r = db.rows("SELECT MIN(date_msk) d FROM hist_accrual WHERE shop=?", (shop,))
-    if r and r[0]["d"]:
-        mart.rebuild(shop, r[0]["d"])
+    """При правке налога и себестоимости меняются только финансовые колонки.
+    Считаем из исходных сумм без промежуточного округления, как при обычном сборе."""
+    from datetime import date, timedelta
+    from . import mart, rfbs
+    first = db.rows("SELECT MIN(date_msk) d FROM hist_accrual WHERE shop=?", (shop,))[0]["d"]
+    if not first:
+        return
+    start, end = date.fromisoformat(first), config.now_msk().date()
+    excluded = rfbs.skus(shop)
+    while end >= start:
+        lo = max(start, end - timedelta(days=13))
+        bounds = shop, lo.isoformat(), end.isoformat()
+        with db.heavy():
+            ads = {(r["sku"], r["date_msk"]): r["ads_expense"] for r in db.stream(
+                """SELECT sku, date_msk, ads_expense FROM mart_daily_sku
+                   WHERE shop=? AND date_msk BETWEEN ? AND ?""", bounds)}
+            values = mart_values(*bounds, ads)
+            if any(k not in ads and k[0] not in excluded for k in values):
+                mart.rebuild(*bounds)  # пропуск после прерванной загрузки
+            else:
+                db.upsert("mart_daily_sku", [dict(v, shop=shop, sku=sku, date_msk=d)
+                                             for (sku, d), v in values.items() if sku not in excluded])
+        end = lo - timedelta(days=1)

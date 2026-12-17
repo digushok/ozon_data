@@ -145,6 +145,29 @@ def slot_of(dt_msk, every_hours):
     return dt_msk.replace(hour=h, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M")
 
 
+def _work_for(chosen, schedule=None):
+    """Что пересчитать после выбранных источников. Незнакомые блоки обрабатываем полностью."""
+    names = {c.name for c in chosen}
+    if schedule == "daily" or not names or names & {"products", "postings", "stocks_cluster"}:
+        return None
+    sources = {
+        "mart": {"prices", "price_details", "fbo_report", "returns", "analytics", "local_sale",
+                 "ads_campaigns", "ads_cpc_sku", "ads_cpo", "ozon_actions", "pricing_strategy",
+                 "seller_rating", "finance", "content_rating", "reviews", "questions", "competitors_wb"},
+        "cost": {"prices"},
+        "events": {"prices", "fbo_report", "ozon_actions", "ads_campaigns", "ads_bids",
+                   "ads_cpo", "ads_cpc_sku", "competitors_wb"},
+        "supply": {"supply_orders"},
+        "alerts": {"ads_campaigns", "ads_today", "ads_bids", "ads_cpc_sku", "ads_cpo"},
+    }
+    if names - set().union(*sources.values(), {"ad_control"}):
+        return None
+    work = {target for target, inputs in sources.items() if names & inputs}
+    if "events" in work and schedule != "prices":
+        work.add("discount")
+    return work
+
+
 def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, opener=None, sleep=time.sleep,
         extra=None):
     """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily' — только сборщики этого расписания."""
@@ -173,6 +196,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     shops.sync_dim()            # код → название для соседних программ (и для старых установок после обновления)
     targets = shops.resolve(shop_arg)
     chosen = collectors.select(what, schedule)
+    required = _work_for(chosen, schedule)
     started = config.now_utc()
     now_msk = config.now_msk()
     slot = slot or slot_of(now_msk, cfg["price_every_hours"])
@@ -325,8 +349,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             db.checkpoint()
             progress.step_start(pk, "rfbs")
             try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
-                rfbs.refresh(code)
-                rfbs.purge(code)
+                if required is None:
+                    rfbs.refresh(code)
+                    rfbs.purge(code)
+                else:
+                    rfbs.purge(code, tables={t for c in chosen for t in c.tables})
             except Exception:
                 db.checkpoint()
                 log.error("%s: не удалось убрать данные rFBS:\n%s", code, traceback.format_exc())
@@ -335,17 +362,18 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             mk = "mart_long" if long_mart else "mart"
             progress.step_start(pk, mk)
             try:
-                mart.rebuild(code, mart_from.get(code))
+                if required is None or "mart" in required:
+                    mart.rebuild(code, mart_from.get(code))
             except Exception:
                 db.checkpoint()
                 log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
             db.checkpoint()
             progress.step_end(pk, mk)
             progress.step_start(pk, "derived")
-            if schedule == "prices":
-                derived(code, prices_only=True)
-            else:
+            if required is None:
                 derived(code)
+            elif required - {"mart"}:
+                derived(code, work=required)
             progress.step_end(pk, "derived")
 
     def one_shop(shop):
@@ -376,7 +404,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
             mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
             if not ev.is_set():
-                if schedule == "prices" and not mart_from[code]:
+                if not mart_from[code] and chosen and all(c.schedule == "prices" for c in chosen):
                     from datetime import timedelta
                     mart_from[code] = (now_msk.date() - timedelta(days=1)).isoformat()
                 progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
@@ -523,27 +551,30 @@ def _long_mart(mart_from, cfg):
     return days > int(cfg.get("history_days") or 30) + 10
 
 
-def derived(code, prices_only=False):
+def derived(code, work=None):
+    if work is None:
+        work = {"cost", "events", "discount", "supply", "alerts"}
     with db.heavy():
-        _derived(code, prices_only)
+        _derived(code, work)
 
 
-def _derived(code, prices_only):
+def _derived(code, work):
     """Журнал событий, скидка Озона, поставки (остаток после приёмки), уведомления о рекламе — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
     from . import adalert, discount, events, finance, supply
     try:      # себестоимость из ЛК (net_price в снимке цен) поменялась — пересчитать прибыль за все дни
         db.checkpoint()
-        if finance.sync_cabinet_costs(code):
+        if "cost" in work and finance.sync_cabinet_costs(code):
             finance.rebuild_mart(code)
     except Exception:
         db.checkpoint()
         log.error("%s: себестоимость из ЛК не обновилась:\n%s", code, traceback.format_exc())
-    for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild),
-                     ("поставки: приёмка и остаток", supply.rebuild),
-                     ("реклама: резкий рост расхода", adalert.rebuild)):
+    for key, name, fn in (("events", "журнал событий", events.rebuild),
+                          ("discount", "скидка Озона", discount.rebuild),
+                          ("supply", "поставки: приёмка и остаток", supply.rebuild),
+                          ("alerts", "реклама: резкий рост расхода", adalert.rebuild)):
         db.checkpoint()
-        if prices_only and fn in (discount.rebuild, supply.rebuild):
-            continue  # расписание цен не меняет заказы, акции или приёмку
+        if key not in work:
+            continue
         try:
             fn(code)
         except Exception:
