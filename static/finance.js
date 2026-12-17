@@ -65,6 +65,22 @@ async function fetchFinance(seq) {
     FN.costs ? null : loadCosts(),
   ]);
   if (seq !== financeSeq) return;
+  if (d.waiting || d.notice) {
+    FN.data = null;
+    fnMonthOptions(null);
+    $$("#fnPeriod [data-p]").forEach((b) => { const [a, z] = fnRange(b.dataset.p); b.classList.toggle("on", a === $("#fnFrom").value && z === $("#fnTo").value); });
+    for (const id of ["#fnLoaded", "#fnKpi", "#fnItems"]) $(id).textContent = "";
+    $("#fnPL").textContent = d.waiting || d.notice;
+    if (d.waiting) {
+      const retry = () => {
+        if (seq !== financeSeq) return;
+        if (document.hidden) { setTimeout(retry, 4000); return; }
+        if ($("#fnFrom").getClientRects().length) loadFinance().catch(err => toast(err.message, true));
+      };
+      setTimeout(retry, 4000);
+    }
+    return;
+  }
   FN.data = d;
   renderFinance();
 }
@@ -74,6 +90,7 @@ function renderFinance() {
   $$("#fnPeriod [data-p]").forEach((b) => { const [a, z] = fnRange(b.dataset.p); b.classList.toggle("on", a === $("#fnFrom").value && z === $("#fnTo").value); });
   fnMonthOptions(s.loaded_from);
   $("#fnLoaded").textContent = s.loaded_from ? `начисления загружены с ${fmtDate(s.loaded_from)} по ${fmtDate(s.loaded_to)}` : "";
+  if (FN.data.missing) $("#fnLoaded").textContent += " · Дней без загрузки за период — " + FN.data.missing;
   if (!s.loaded_from) {
     $("#fnKpi").innerHTML = "";
     $("#fnPL").innerHTML = `<div class="empty-note">Начислений ещё нет. «Обзор → Собрать сейчас → Финансы (начисления)»: первый раз загружается год, по одному запросу на день.</div>`;
