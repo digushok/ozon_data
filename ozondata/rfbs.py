@@ -89,13 +89,11 @@ def purge(shop):
 
     def run(sql, args):
         nonlocal n
-        c.execute("BEGIN IMMEDIATE")
-        try:
-            n += c.execute(sql, args).rowcount
-            c.execute("COMMIT")
-        except Exception:
-            c.execute("ROLLBACK")
-            raise
+        with db.transaction(c):
+            removed = c.execute(sql, args).rowcount
+            n += removed
+            if removed and sql.startswith("DELETE FROM hist_accrual "):
+                c.execute("UPDATE fin_days SET revision=lower(hex(randomblob(16))) WHERE shop=?", (shop,))
     run("DELETE FROM hist_posting_item WHERE shop=? AND scheme='rFBS'", (shop,))
     run("DELETE FROM hist_posting WHERE shop=? AND scheme='rFBS'", (shop,))
     run("DELETE FROM hist_return WHERE shop=? AND UPPER(COALESCE(schema,''))='RFBS'", (shop,))

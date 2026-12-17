@@ -8,6 +8,7 @@
 (N=12 → за сутки до, N=24 → за сутки до, N=36 → за двое) — чтобы не сравнивать ночь с днём.
 """
 import bisect
+from itertools import groupby
 import logging
 import math
 from datetime import date, datetime, timedelta, timezone
@@ -124,7 +125,7 @@ class Orders:
     def __init__(self, shop):
         self.groups = {r["sku"]: r["group_key"] for r in db.rows(
             "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-        rows = db.rows("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
+        rows = db.stream("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
                           WHERE shop=? AND scheme='FBO' AND COALESCE(status,'') NOT LIKE 'cancelled%'
                           AND created_at IS NOT NULL""", (shop,))
         items = []
@@ -136,7 +137,9 @@ class Orders:
         items.sort()
         self.items = items
         self.by = {}
-        for it in items:
+        for i, it in enumerate(items):
+            if i % 1024 == 0:
+                db.checkpoint()
             for k in (("sku", it[1]), ("group", self.groups.get(it[1])), ("shop", "")):
                 if k[1] is None:
                     continue
@@ -235,22 +238,25 @@ def _by_day(items, field):
 def detect_prices(f, cfg):
     shop, o = f.shop, f.o
     pct, bpct = float(cfg["event_price_pct"]), float(cfg["event_buyer_pct"])
-    snaps = {}
-    for r in db.rows("""SELECT sku, snapshot_at, marketing_seller_price m, price p, auto_action_enabled a,
-                               color_index c FROM snap_price WHERE shop=? AND sku IS NOT NULL ORDER BY snapshot_at""",
-                     (shop,)):
-        snaps.setdefault(r["sku"], []).append(r)
-    # настройка в кабинете — одно поле на товар: цена с акциями продавца, а если её нет ни в одном снимке — цена
-    # без акций. Раньше пропуск marketing_seller_price в одном снимке подменялся price и давал ложное изменение.
-    field = {sku: ("m" if any(r["m"] is not None for r in lst) else "p") for sku, lst in snaps.items()}
-    for sku, lst in snaps.items():
-        for r in lst:
-            r["v"] = r[field[sku]]
-    skus = {it[1] for it in o.items} | set(snaps)
-    seller_days = set()
-    for sku in skus:
+    def snapshots():
+        remaining = {it[1] for it in o.items}
+        rows = db.stream("""SELECT sku, snapshot_at, marketing_seller_price m, price p, auto_action_enabled a,
+                                   color_index c FROM snap_price WHERE shop=? AND sku IS NOT NULL
+                            ORDER BY sku, snapshot_at""", (shop,))
+        for sku, group in groupby(rows, lambda r: r["sku"]):
+            remaining.discard(sku)
+            yield sku, list(group)
+        for sku in remaining:
+            yield sku, []
+
+    for sku, sn in snapshots():
+        db.checkpoint()
+        # Одно поле на весь товар, чтобы пропуск цены с акциями не давал ложное событие.
+        field = "m" if any(r["m"] is not None for r in sn) else "p"
+        for r in sn:
+            r["v"] = r[field]
+        seller_days = set()
         items = o.window("sku", sku, 0, 1e12)
-        sn = snaps.get(sku) or []
         first_snap = msk(ts(sn[0]["snapshot_at"]))[:10] if sn else "9999"
         # цена продавца по заказам — за дни, когда снимков цен ещё не было
         days = [x for x in _by_day(items, 3) if x[0] < first_snap]
@@ -263,7 +269,7 @@ def detect_prices(f, cfg):
             seller_days.add((sku, d))
         # цена продавца, автоприменение, индекс цены — по снимкам
         cur = prev = None
-        src = "cabinet_marketing_seller_price" if field.get(sku) == "m" else "cabinet_price"
+        src = "cabinet_marketing_seller_price" if field == "m" else "cabinet_price"
         for r in sn:
             t1 = ts(r["snapshot_at"])
             if prev is not None:
@@ -296,18 +302,18 @@ def detect_prices(f, cfg):
                   value_source="order_customer_price")
 
 
-def _consecutive(rows, date_key="date_msk"):
-    """Строки по датам снимков → [(дата, строки)] по порядку."""
-    by = {}
-    for r in rows:
-        by.setdefault(r[date_key], []).append(r)
-    return sorted(by.items())
+def _consecutive(rows):
+    """На входе ORDER BY date_msk, в памяти остаётся один день."""
+    for day, group in groupby(rows, lambda r: r["date_msk"]):
+        db.checkpoint()
+        yield day, list(group)
 
 
 def detect_actions(f):
     titles = {r["action_id"]: r["title"] for r in db.rows(
         "SELECT action_id, title FROM snap_action WHERE shop=? ORDER BY date_msk", (f.shop,))}
-    rows = db.rows("SELECT date_msk, action_id, sku, collected_at FROM snap_action_product WHERE shop=? AND sku IS NOT NULL",
+    rows = db.stream("""SELECT date_msk, action_id, sku, collected_at FROM snap_action_product
+                        WHERE shop=? AND sku IS NOT NULL ORDER BY date_msk""",
                    (f.shop,))
     days = _consecutive(rows)
     prev = None
@@ -329,8 +335,8 @@ def detect_actions(f):
 
 def detect_stock(f, cfg):
     o = f.o
-    rows = db.rows("""SELECT date_msk, sku, cluster_name, SUM(available) a, MIN(snapshot_at) s
-                      FROM snap_stock_cluster WHERE shop=? GROUP BY date_msk, sku, cluster_name""", (f.shop,))
+    rows = db.stream("""SELECT date_msk, sku, cluster_name, SUM(available) a, MIN(snapshot_at) s
+                      FROM snap_stock_cluster WHERE shop=? GROUP BY date_msk, sku, cluster_name ORDER BY date_msk""", (f.shop,))
     days = _consecutive(rows)
     # средние продажи в день за 14 дней до даты
     sold, first = {}, {}
@@ -375,7 +381,7 @@ def detect_stock(f, cfg):
 
 
 def detect_ads(f):
-    rows = db.rows("""SELECT date_msk, campaign_id, title, state, strategy, daily_budget, weekly_budget, budget,
+    rows = db.stream("""SELECT date_msk, campaign_id, title, state, strategy, daily_budget, weekly_budget, budget,
                              collected_at FROM ad_campaigns WHERE shop=? ORDER BY date_msk""", (f.shop,))
     last = {}
     states = {"CAMPAIGN_STATE_RUNNING": "работает", "CAMPAIGN_STATE_STOPPED": "остановлена",
@@ -395,7 +401,7 @@ def detect_ads(f):
                           a, b, scope="shop", precision="day", key_time=r["date_msk"])
         last[r["campaign_id"]] = r
     # ставки по товарам (снимок раз в день)
-    bids = db.rows("""SELECT * FROM snap_ad_bid WHERE shop=? ORDER BY snapshot_at""", (f.shop,))
+    bids = db.stream("""SELECT * FROM snap_ad_bid WHERE shop=? ORDER BY snapshot_at""", (f.shop,))
     last = {}
     for r in bids:
         k = (r["campaign_id"], r["sku"])
@@ -526,16 +532,19 @@ def refresh_windows(shop, keys=None, orders=None):
         keys = set(keys)
         evs = [e for e in evs if e["event_key"] in keys]
     rows = []
+    saved = 0
     for e in evs:
+        db.checkpoint()
         rows.extend(windows_for(o, e, hours))
+        if len(rows) >= 2000:
+            saved += db.upsert("event_windows", rows)
+            rows.clear()
     c = db.connect()
     if keys is None:
         c.execute("DELETE FROM event_windows WHERE shop=? AND (hours NOT IN (%s) OR event_key NOT IN "
                   "(SELECT event_key FROM events WHERE shop=?))" % ",".join("?" * len(hours)),
                   [shop] + list(hours) + [shop])
-    for i in range(0, len(rows), 2000):
-        db.upsert("event_windows", rows[i:i + 2000])
-    return len(rows)
+    return saved + db.upsert("event_windows", rows)
 
 
 # ---------------- пересчёт ----------------
@@ -547,10 +556,13 @@ def rebuild(shop):
     f = _Found(shop, o)
     for fn in (lambda: detect_prices(f, cfg), lambda: detect_actions(f), lambda: detect_stock(f, cfg),
                lambda: detect_ads(f), lambda: detect_competitor_price(f, cfg), lambda: detect_competitor_stock(f)):
+        db.checkpoint()
         try:
             fn()
         except Exception:
+            db.checkpoint()
             log.exception("%s: часть журнала событий не посчиталась", shop)
+    db.checkpoint()
     new = list(f.rows.values())
     old = {r["event_key"] for r in db.rows("SELECT event_key FROM events WHERE shop=? AND source='auto'", (shop,))}
     gone = list(old - set(f.rows))

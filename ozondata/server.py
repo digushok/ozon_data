@@ -33,6 +33,8 @@ def _bg(name, fn):
             fn()
         except Exception:
             log.exception("Фоновая задача %s упала", name)
+        finally:
+            db.close_all()
     threading.Thread(target=wrap, daemon=True, name=name).start()
 
 
@@ -533,9 +535,29 @@ def api_finance_costs(b):
     return {"items": finance.cost_list(b["shop"])}
 
 
+_fin_guard = threading.Lock()
+_fin_active = set()
+_fin_pending = set()
+
+
 def _fin_rebuild(code):
     from . import finance
-    threading.Thread(target=lambda: _safe(finance.rebuild_mart, code), daemon=True, name="fin-" + code).start()
+    with _fin_guard:
+        if code in _fin_active:
+            _fin_pending.add(code)
+            return
+        _fin_active.add(code)
+
+    def refresh():
+        while True:
+            _safe(finance.rebuild_mart, code)
+            with _fin_guard:
+                if code not in _fin_pending:
+                    _fin_active.discard(code)
+                    return
+                _fin_pending.remove(code)
+
+    threading.Thread(target=refresh, daemon=True, name="fin-" + code).start()
 
 
 def _safe(fn, *a):
@@ -543,6 +565,8 @@ def _safe(fn, *a):
         fn(*a)
     except Exception:
         log.exception("Пересчёт не удался")
+    finally:
+        db.close_all()
 
 
 def api_finance_costs_save(b):
@@ -595,6 +619,12 @@ def api_backup_info(_):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ozon-data"
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            db.close_all()  # не ждать сборщика мусора для SQLite-кэша потока запроса
 
     def log_message(self, *a):
         pass

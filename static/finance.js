@@ -40,7 +40,21 @@ function fnMonthOptions(from) {   // месяцы с начала загруже
   sel.value = v ? v.value : "";
 }
 
+// Один запрос на вкладку. При быстром выборе нескольких дат нужен только последний период.
+let financeSeq = 0, financePending = null;
 async function loadFinance() {
+  const seq = ++financeSeq;
+  await new Promise(resolve => setTimeout(resolve, 180));
+  if (seq !== financeSeq) return;
+  if (financePending) await financePending.catch(() => {});
+  if (seq !== financeSeq) return;
+  financePending = fetchFinance(seq);
+  try { await financePending; }
+  catch (err) { if (seq === financeSeq) throw err; }
+  finally { if (seq === financeSeq) financePending = null; }
+}
+
+async function fetchFinance(seq) {
   const code = shopPicker("#fnShop");
   if (!code) { $("#fnPL").innerHTML = `<div class="muted small">Нет магазинов</div>`; return; }
   if (!$("#fnFrom").value) { const [a, b] = fnRange(localStorage.getItem("fnP") || "30"); $("#fnFrom").value = a; $("#fnTo").value = b; }
@@ -50,6 +64,7 @@ async function loadFinance() {
     api("/api/finance", { shop: code, from: $("#fnFrom").value, to: $("#fnTo").value, level: $("#fnLevel").value }),
     FN.costs ? null : loadCosts(),
   ]);
+  if (seq !== financeSeq) return;
   FN.data = d;
   renderFinance();
 }
@@ -97,7 +112,9 @@ function renderFnItems() {
 
 // ---------------- себестоимость ----------------
 async function loadCosts() {
-  const d = await api("/api/finance/costs", { shop: FN.shop });
+  const shop = FN.shop;
+  const d = await api("/api/finance/costs", { shop });
+  if (FN.shop !== shop) return;
   FN.costs = d.items;
   renderCosts();
 }
