@@ -106,38 +106,41 @@ def apply_to_orders(shop, date_from=None):
     if date_from:
         cond = " AND i.date_msk >= ?"
         args.append(date_from)
-    rows = db.stream("""SELECT i.posting_number, i.sku, i.date_msk, i.price, i.old_price, i.customer_price AS cur,
-                             r.customer_price AS cp
-                      FROM hist_posting_item i
-                      JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
-                      WHERE i.shop=? AND r.customer_price > 0
-                            AND (i.customer_price IS NULL OR ABS(i.customer_price-r.customer_price)>=0.005)""" + cond, args)
-    upd, first, postings = [], None, set()
-    for r in rows:
-        if r["cur"] is not None and abs(r["cur"] - r["cp"]) < 0.005:
-            continue
-        upd.append((r["cp"], _pct(r["price"], r["cp"]), _pct(r["old_price"], r["cp"]),
-                    shop, r["posting_number"], r["sku"]))
-        postings.add(r["posting_number"])
-        if r["date_msk"] and (first is None or r["date_msk"] < first):
-            first = r["date_msk"]
-    if not upd:
-        return None
     con = db.connect()
+    first, count = None, 0
+    # Временная таблица фиксирует список до обновления исходных строк.
+    # SQLite при необходимости выгружает её на диск. Память Python ограничена одной пачкой.
     with db.transaction(con):
-        con.executemany("""UPDATE hist_posting_item SET customer_price=?, ozon_discount_pct=?, buyer_discount_pct=?,
-                           customer_price_source='fbo_report' WHERE shop=? AND posting_number=? AND sku=?""", upd)
-        # итог по отправлению: сколько заплатил покупатель и скидка Озона от цены продавца
-        pl = list(postings)
-        for i in range(0, len(pl), 500):
-            part = pl[i:i + 500]
-            for p in db.rows("""SELECT posting_number, SUM(customer_price*quantity) paid, SUM(price*quantity) base
+        con.execute("DROP TABLE IF EXISTS temp.fbo_changes")
+        con.execute("""CREATE TEMP TABLE fbo_changes AS
+                       SELECT i.posting_number, i.sku, i.date_msk, i.price, i.old_price, r.customer_price AS cp
+                       FROM hist_posting_item i JOIN hist_fbo_report r
+                         ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
+                       WHERE i.shop=? AND r.customer_price > 0
+                       AND (i.customer_price IS NULL OR ABS(i.customer_price-r.customer_price)>=0.005)""" + cond, args)
+        cur = con.execute("SELECT * FROM fbo_changes ORDER BY posting_number")
+        while True:
+            db.checkpoint()
+            batch = cur.fetchmany(500)
+            if not batch:
+                break
+            for r in batch:
+                if r["date_msk"] and (first is None or r["date_msk"] < first):
+                    first = r["date_msk"]
+            con.executemany("""UPDATE hist_posting_item SET customer_price=?, ozon_discount_pct=?, buyer_discount_pct=?,
+                               customer_price_source='fbo_report' WHERE shop=? AND posting_number=? AND sku=?""",
+                            ((r["cp"], _pct(r["price"], r["cp"]), _pct(r["old_price"], r["cp"]),
+                              shop, r["posting_number"], r["sku"]) for r in batch))
+            count += len(batch)
+            part = list({r["posting_number"] for r in batch})
+            totals = db.rows("""SELECT posting_number, SUM(customer_price*quantity) paid, SUM(price*quantity) base
                                 FROM hist_posting_item WHERE shop=? AND customer_price>0 AND price>0
                                 AND posting_number IN (%s) GROUP BY posting_number""" % ",".join("?" * len(part)),
-                             [shop] + part):
-                con.execute("UPDATE hist_posting SET customer_amount=?, ozon_discount_pct=? WHERE shop=? AND posting_number=?",
-                            (round(p["paid"], 2), _pct(p["base"], p["paid"]), shop, p["posting_number"]))
-    log.info("%s: цена покупателя из отчёта ЛК — %d позиций заказов", shop, len(upd))
+                             [shop] + part)
+            con.executemany("UPDATE hist_posting SET customer_amount=?, ozon_discount_pct=? WHERE shop=? AND posting_number=?",
+                            ((round(p["paid"], 2), _pct(p["base"], p["paid"]), shop, p["posting_number"]) for p in totals))
+        con.execute("DROP TABLE temp.fbo_changes")
+    log.info("%s: цена покупателя из отчёта ЛК — %d позиций заказов", shop, count)
     return first
 
 

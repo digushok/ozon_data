@@ -52,7 +52,7 @@ def iter_files(shop=None, method=None):
     if method:
         q += " AND method=?"
         args.append(method)
-    for r in db.rows(q + " ORDER BY id", args):
+    for r in db.stream(q + " ORDER BY id", args):
         try:
             yield r, load(r["file"])
         except OSError:

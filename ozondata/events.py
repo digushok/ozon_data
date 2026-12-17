@@ -489,7 +489,7 @@ def _drr_note(shop, sku, d):
 
 # ---------------- окна «до/после» ----------------
 
-def windows_for(o, ev, hours, now=None):
+def windows_for(o, ev, hours, now=None, stats=None):
     t = ts(ev["at"])
     now = now or config.now_utc().timestamp()
     out = []
@@ -507,7 +507,10 @@ def windows_for(o, ev, hours, now=None):
         if key is None:
             out.append(row)
             continue
-        bf, af = _stats(o.window(scope, key, b0, b1)), _stats(o.window(scope, key, a0, a1))
+        if stats is None:
+            bf, af = _stats(o.window(scope, key, b0, b1)), _stats(o.window(scope, key, a0, a1))
+        else:
+            bf, af = stats(scope, key, b0, b1), stats(scope, key, a0, a1)
         row.update(orders_before=bf["q"], orders_after=af["q"], orders_change_pct=rnd(_pct(bf["q"], af["q"]), 1),
                    seller_price_before=rnd(bf["seller"]), seller_price_after=rnd(af["seller"]),
                    buyer_price_before=rnd(bf["buyer"]), buyer_price_after=rnd(af["buyer"]),
@@ -515,8 +518,12 @@ def windows_for(o, ev, hours, now=None):
                    ozon_disc_change=rnd(af["disc"] - bf["disc"]) if None not in (af["disc"], bf["disc"]) else None)
         g = o.groups.get(ev.get("sku")) if scope == "sku" else None
         if g is not None:
-            gb = sum(i[2] for i in o.window("group", g, b0, b1))
-            ga = sum(i[2] for i in o.window("group", g, a0, a1))
+            if stats is None:
+                gb = sum(i[2] for i in o.window("group", g, b0, b1))
+                ga = sum(i[2] for i in o.window("group", g, a0, a1))
+            else:
+                gb = stats("quantity", g, b0, b1)
+                ga = stats("quantity", g, a0, a1)
             row.update(group_share_before=rnd(bf["q"] / gb * 100, 1) if gb else None,
                        group_share_after=rnd(af["q"] / ga * 100, 1) if ga else None)
         out.append(row)
@@ -527,15 +534,36 @@ def refresh_windows(shop, keys=None, orders=None):
     cfg = config.settings()
     hours = cfg["event_windows_hours"]
     o = orders or Orders(shop)
-    evs = db.rows("SELECT * FROM events WHERE shop=?", (shop,))
-    if keys is not None:
-        keys = set(keys)
-        evs = [e for e in evs if e["event_key"] in keys]
+    from functools import lru_cache
+
+    @lru_cache(maxsize=2048)
+    def stats(scope, key, start, end):
+        if scope == "quantity":
+            return sum(i[2] for i in o.window("group", key, start, end))
+        return _stats(o.window(scope, key, start, end))
+
+    def pages():
+        # Завершаем чтение до записи окон, чтобы не держать снимок WAL.
+        last = ""
+        while True:
+            batch = db.rows("""SELECT event_key, shop, at, type, scope, sku, group_key, date_msk
+                               FROM events WHERE shop=? AND event_key>? ORDER BY event_key LIMIT 500""",
+                            (shop, last))
+            if not batch:
+                return
+            yield from batch
+            last = batch[-1]["event_key"]
+
+    if keys is None:
+        evs = pages()
+    else:
+        evs = (r for key in set(keys) for r in db.rows(
+            "SELECT * FROM events WHERE shop=? AND event_key=?", (shop, key)))
     rows = []
     saved = 0
     for e in evs:
         db.checkpoint()
-        rows.extend(windows_for(o, e, hours))
+        rows.extend(windows_for(o, e, hours, stats=stats))
         if len(rows) >= 2000:
             saved += db.upsert("event_windows", rows)
             rows.clear()

@@ -102,7 +102,7 @@ class FinanceCache(DataTest):
         db.upsert("fin_days", [dict(shop=shop, date_msk=d, revision="v1", mart_pending=1)
                                for d in (old, recent)])
 
-        def rebuild(code, start, end):
+        def rebuild(code, start, end, history):
             if start <= recent <= end:
                 db.upsert("fin_days", [dict(shop=code, date_msk=recent, revision="v2", mart_pending=1)])
             return 0
@@ -128,3 +128,67 @@ class FinanceCache(DataTest):
                 db.upsert("fin_days",[dict(shop=shop,date_msk=b,revision="v2")])
             self.assertEqual(finance.summary(shop,a,b)["payout"],65)
             self.assertEqual(splits.call_count,1)
+
+
+class Workload(DataTest):
+    def test_separate_and_combined(self):
+        """Каждый блок отдельно на заполненной базе и оба магазина вместе. Только демо-ответы."""
+        from ozondata import competitors, shops
+        from ozondata.mock import MockOzon
+        codes = self.add_shops(2, perf=True)
+        for code in codes:
+            shops.set_caps(code, dict(seller=True, premium_pro=True, ads=True, ads_cpc=True,
+                                      ads_cpo=True, reviews=True, questions=True))
+            competitors.save(code, "test", "100001", marketplace="wb")
+
+        def check(shop, expected, schedule=None):
+            result = runner.run(shop, "all", opener=MockOzon(reviews=True), sleep=lambda _: None, schedule=schedule)
+            self.assertEqual(result["status"], "ok", result["summary"])
+            self.assertEqual(len(result["items"]), expected)
+            self.assertTrue(all(row["status"] == "ok" for row in result["items"]), result["summary"])
+
+        blocks = collectors.select()
+        check("all", 2 * len(blocks))
+        with patch.object(mart, "_card_history", wraps=mart._card_history) as card:
+            for block in blocks:
+                with self.subTest(collector=block.name), patch.object(collectors, "select", return_value=[block]):
+                    card.reset_mock()
+                    check(codes[0], 1)
+                    self.assertLessEqual(card.call_count, 1)
+        for plan in ("prices", "daily"):
+            check("all", 2 * len(collectors.select(schedule=plan)), plan)
+        check("all", 2 * len(blocks))
+        self.assertFalse(runner.busy_shops())
+
+    def test_skip_unrelated_work(self):
+        from ozondata import discount, events, supply
+        from ozondata.mock import MockOzon
+        code = self.add_shops(1)[0]
+        with patch.object(events, "rebuild") as ev, patch.object(discount, "rebuild") as disc, \
+                patch.object(supply, "rebuild") as deliveries, patch.object(mart, "rebuild") as rebuild:
+            r = runner.run(code, "finance", opener=MockOzon(), sleep=lambda _: None)
+            self.assertEqual(r["status"], "ok", r["summary"])
+            ev.assert_not_called()
+            disc.assert_not_called()
+            deliveries.assert_not_called()
+            rebuild.assert_called_once()
+
+    def test_finance_pages_and_repeated_cursor(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from ozondata.collectors import finance as fc
+        ctx = SimpleNamespace(code=self.add_shops(1)[0], seller=Mock())
+        day = "2026-12-15"
+
+        def page(i, cursor):
+            return {"last_id": cursor, "accruals": [{"accrual_id": i, "date": day,
+                    "total_amount": {"amount": "20.00", "currency": "RUB"}}]}
+
+        ctx.seller.post.side_effect = [page(1, "a"), page(2, "")]
+        fc._load_day(ctx, day, set())
+        self.assertEqual(db.rows("SELECT accruals FROM fin_days"), [{"accruals": 2}])
+        ctx.seller.post.side_effect = [page(3, "b"), page(4, "b")]
+        with self.assertRaises(http.ApiError):
+            fc._load_day(ctx, day, set())
+        self.assertEqual(db.rows("SELECT DISTINCT accrual_id FROM hist_accrual ORDER BY 1"),
+                         [{"accrual_id": 1}, {"accrual_id": 2}])

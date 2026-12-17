@@ -246,7 +246,15 @@ def api_preview(b):
     return {"columns": cols, "rows": rows}
 
 
+_archive_lock = threading.Lock()
+
+
 def api_export(b):
+    with _archive_lock:
+        return _export(b)
+
+
+def _export(b):
     res = export.export(b.get("tables") or ["all"], b.get("format") or "csv", b.get("from") or None,
                         b.get("to") or None, b.get("shops") or None, b.get("decimal") or ",")
     res["download"] = "/exports/" + os.path.basename(res["zip"])
@@ -286,7 +294,8 @@ def api_backup_start(b):
 
     def go():
         try:
-            job["path"], job["name"], job["ctype"] = backup.make(parts, on_step=on_step)
+            with _archive_lock:
+                job["path"], job["name"], job["ctype"] = backup.make(parts, on_step=on_step)
             job.update(state="done", done=job["total"])
         except Exception as e:
             log.error("Ошибка резервной копии:\n%s", traceback.format_exc())
@@ -379,15 +388,15 @@ def api_analytics(b):
 
 
 def api_settings(b):
-    old = config.settings().get("schemes")
+    old = config.settings().copy()
     s = config.save_settings(b)
-    if any(k in b for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
+    if any(old.get(k) != s.get(k) for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
                             "promo_drop_pct", "event_competitor_pct", "start_rule", "ads_alert_on",
                             "ads_alert_factor", "ads_alert_min_rub", "ads_alert_days")):
         from . import runner
-        threading.Thread(target=lambda: [runner.derived(x["code"]) for x in shops.all_shops()], daemon=True).start()
-    if s.get("schemes") != old:
-        threading.Thread(target=_rebuild_all_marts, daemon=True).start()
+        _queue_rebuild("events", lambda: [runner.derived(x["code"]) for x in shops.all_shops()])
+    if s.get("schemes") != old.get("schemes"):
+        _queue_rebuild("schemes", _rebuild_all_marts)
     return {"settings": s}
 
 
@@ -460,7 +469,7 @@ def _guarded_rebuild():
 def _rebuild_all_marts():
     """Схемы поменялись или в витрине новые показатели — пересчитать за всё, что собрано.
 
-    По месяцам, начиная с последнего: свежие дни в «Аналитике» готовы через секунды, а между месяцами
+    По две недели, начиная с последних дней: свежие дни в «Аналитике» готовы через секунды, а между частями
     база свободна для сбора и страницы (пересчёт года одним куском держал память и запись минутами).
     """
     from . import mart
@@ -475,13 +484,7 @@ def _rebuild_all_marts():
             if not first:
                 mart.rebuild(s["code"])
                 continue
-            start = datetime.date.fromisoformat(first)
-            end = today
-            while end >= start:
-                frm = max(start, end.replace(day=1))
-                mart.rebuild(s["code"], frm.isoformat(), end.isoformat())
-                end = frm - timedelta(days=1)
-                time.sleep(0.2)
+            mart.rebuild(s["code"], first, today.isoformat())
             log.info("%s: витрина пересчитана с %s за %.0f с", s["code"], first, time.monotonic() - t0)
         except Exception:
             log.exception("Витрина %s не пересчиталась", s["code"])
@@ -542,6 +545,11 @@ _fin_pending = set()
 
 def _fin_rebuild(code):
     from . import finance
+    _queue_rebuild("fin-" + code, lambda: finance.rebuild_mart(code))
+
+
+def _queue_rebuild(code, fn):
+    """При нескольких правках оставляем один повтор с последними настройками."""
     with _fin_guard:
         if code in _fin_active:
             _fin_pending.add(code)
@@ -550,14 +558,14 @@ def _fin_rebuild(code):
 
     def refresh():
         while True:
-            _safe(finance.rebuild_mart, code)
+            _safe(fn)
             with _fin_guard:
                 if code not in _fin_pending:
                     _fin_active.discard(code)
                     return
                 _fin_pending.remove(code)
 
-    threading.Thread(target=refresh, daemon=True, name="fin-" + code).start()
+    threading.Thread(target=refresh, daemon=True, name=code).start()
 
 
 def _safe(fn, *a):
@@ -789,7 +797,7 @@ def main():
         db.connect().execute("""UPDATE runs SET status='interrupted', summary=COALESCE(summary,
                                 'Прерван: программа была остановлена') WHERE status='running'""")
     shops.sync_dim()            # dim_shop заполняется сразу после обновления, не дожидаясь сбора
-    threading.Thread(target=_guarded_rebuild, daemon=True, name="mart-upgrade").start()
+    _bg("mart-upgrade", _guarded_rebuild)
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()
     log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s (запуск %.1f с)", version.VERSION,

@@ -100,20 +100,45 @@ def load_types(ctx):
     return db.upsert("dim_accrual_type", rows)
 
 
-def _fetch_day(ctx, day):
-    rows, last, n = [], "", 0
-    for _ in range(1000):
-        body = {"date": day}
-        if last:
-            body["last_id"] = last
-        r = ctx.seller.post("/v1/finance/accrual/by-day", body)
-        acc = r.get("accruals") or []
-        n += len(acc)
-        rows.extend(parse_day(ctx.code, day, acc))
-        last = r.get("last_id") or ""
-        if not last or not acc:
-            break
-    return rows, n
+def _load_day(ctx, day, excluded):
+    """Не держать в памяти все страницы дня и не занимать запись в БД в ожидании сети."""
+    import json
+    import tempfile
+    from .. import rfbs
+    last, seen, count = "", set(), 0
+    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as tmp:
+        for _ in range(1000):
+            db.checkpoint()
+            body = {"date": day}
+            if last:
+                body["last_id"] = last
+            result = ctx.seller.post("/v1/finance/accrual/by-day", body)
+            acc = result.get("accruals") or []
+            count += len(acc)
+            last = result.get("last_id") or ""
+            rows = rfbs.keep(ctx.code, parse_day(ctx.code, day, acc), excluded=excluded)
+            if not last or not acc:
+                break
+            if last in seen:
+                raise ApiError(0, "Повтор страницы начислений", "/v1/finance/accrual/by-day")
+            seen.add(last)
+            tmp.write(json.dumps(rows, ensure_ascii=False).encode("utf-8") + b"\n")
+            del rows, acc, result
+        else:
+            raise ApiError(0, "Слишком много страниц начислений", "/v1/finance/accrual/by-day")
+
+        tmp.seek(0)
+        c = db.connect()
+        n = 0
+        with db.transaction(c):
+            c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))
+            for page in tmp:
+                db.checkpoint()
+                n += db.upsert("hist_accrual", json.loads(page))
+            n += db.upsert("hist_accrual", rows)
+            db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": count,
+                                    "revision": uuid.uuid4().hex, "mart_pending": 1}])
+        return n
 
 
 def days_to_load(shop, today, settings, date_from=None):
@@ -147,7 +172,7 @@ def run(ctx):
     for k, day in enumerate(days):
         step(ctx, k, len(days), "день %s (%d из %d)" % (day, k + 1, len(days)))
         try:
-            rows, cnt = _fetch_day(ctx, day)
+            n += _load_day(ctx, day, ex)
         except ApiError as e:
             if e.no_access:
                 raise
@@ -156,13 +181,6 @@ def run(ctx):
             if len(errors) >= 5 and not n:
                 break
             continue
-        c = db.connect()
-        with db.transaction(c):
-            c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))
-            n += db.upsert("hist_accrual", rfbs.keep(ctx.code, rows, excluded=ex))
-            db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": cnt,
-                                    "revision": uuid.uuid4().hex, "mart_pending": 1}])
-        del rows
         earliest = day
     # После остановки не пропустить ранее записанные дни за пределами обычного окна.
     pending = db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=? AND mart_pending=1", (ctx.code,))[0]["d"]
