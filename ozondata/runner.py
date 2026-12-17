@@ -148,6 +148,7 @@ def slot_of(dt_msk, every_hours):
 def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, opener=None, sleep=time.sleep,
         extra=None):
     """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily' — только сборщики этого расписания."""
+    owned = not db.connected()
     codes = sorted({s["code"] for s in shops.resolve(shop_arg)})
     with _locks_guard:
         for c in codes:
@@ -163,6 +164,8 @@ def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, 
                 _active[c] = _active.get(c, 1) - 1
                 if _active[c] <= 0:
                     _active.pop(c, None)
+        if owned:
+            db.close_all()
 
 
 def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
@@ -216,7 +219,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                        no_access=True)
         else:
             try:
-                with db.cancellable(ev), db.heavy(_slots), interruptible_io(ev):
+                with db.cancellable(ev), db.heavy(_slots), interruptible_io(ev, _tl):
                     row["rows"] = int(c.run(ctx) or 0)
                 row["status"] = "ok"
             except Stopped:
@@ -398,13 +401,15 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             db.close_all()
 
     def refresh_live():
-        from datetime import timedelta
+        from datetime import date, timedelta
         from . import mart
+        cursors = {}
         while not stop.wait(LIVE_EVERY):
             for code, ctx in list(ctxs.items()):
                 if stop.is_set() or ev.is_set():
                     return
-                if not _long_mart(ctx.extra.get("mart_from") or extra.get("date_from"), cfg):
+                earliest = ctx.extra.get("mart_from") or extra.get("date_from")
+                if not _long_mart(earliest, cfg):
                     continue
                 fl = _fin_lock(code)
                 if not fl.acquire(blocking=False):      # витрину этого магазина сейчас считает другой запуск
@@ -412,7 +417,15 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                 try:
                     t0 = time.monotonic()
                     # Во время годовой догрузки обновляем только свежие дни.
-                    mart.rebuild(code, (now_msk.date()-timedelta(days=1)).isoformat())
+                    # При долгой догрузке продвигаемся по две недели за проход.
+                    # Полный диапазон пересчитывается в конце сбора.
+                    first = date.fromisoformat(str(earliest)[:10])
+                    origin, start = cursors.get(code, (first, first))
+                    if first < origin or start > now_msk.date():
+                        origin = start = first
+                    end = min(start + timedelta(days=13), now_msk.date())
+                    mart.rebuild(code, start.isoformat(), end.isoformat())
+                    cursors[code] = (origin, end + timedelta(days=1))
                     log.info("%s: витрина пересчитана по ходу сбора (%.0f с)", code, time.monotonic() - t0)
                 except Exception:
                     db.checkpoint()

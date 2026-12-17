@@ -1314,6 +1314,10 @@ def transaction(c):
         raise
 
 
+def connected():
+    return bool(getattr(_local, "conns", None))
+
+
 def close_all():
     for c in (getattr(_local, "conns", None) or {}).values():
         c.close()

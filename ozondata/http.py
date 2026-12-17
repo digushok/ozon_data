@@ -172,10 +172,13 @@ def _keepalive(url, method, data, hdrs, timeout):
 
 
 @contextmanager
-def interruptible_io(event):
+def interruptible_io(event, context=None):
     """Один сетевой поток на активный блок. Сеть не пишет ни в БД, ни в файлы.
     При остановке прерываем сокет. DNS/прокси могут завершиться позже, ответ отбрасываем.
     """
+    # Сохраняем имя запуска и его блок для журналов и обработчиков запросов.
+    name = threading.current_thread().name
+    collector = getattr(context, "collector", None)
     tasks = queue.SimpleQueue()
     connections = {}
     worker = None
@@ -183,6 +186,8 @@ def interruptible_io(event):
     def serve():
         _pool.conns = connections
         _pool.stop = event
+        if context is not None:
+            context.collector = collector
         try:
             while True:
                 task = tasks.get()
@@ -206,7 +211,7 @@ def interruptible_io(event):
         if event.is_set():
             raise Stopped()
         if worker is None:
-            worker = threading.Thread(target=serve, name="ozon-http", daemon=True)
+            worker = threading.Thread(target=serve, name=name, daemon=True)
             worker.start()
         result = queue.SimpleQueue()
         tasks.put((fn, result))
