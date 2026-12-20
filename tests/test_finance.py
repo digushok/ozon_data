@@ -140,6 +140,11 @@ class FinanceRunTest(DataTest):
         m_row = db.rows("""SELECT SUM(fin_qty) q, SUM(cogs) c FROM mart_daily_sku WHERE sku=9001
                            AND date_msk BETWEEN ? AND ?""", (d0, d1))[0]
         self.assertAlmostEqual(m_row["c"], m_row["q"] * 300, places=1)
+        shops.set_tax("M1", {"mode": "income", "rate": 6, "vat": 5})
+        s = finance.summary("M1", d0, d1)
+        self.assertAlmostEqual(s["vat"], rev * 5 / 105, places=1)
+        self.assertAlmostEqual(s["tax"], (rev - s["vat"]) * .06, places=1)
+        self.assertAlmostEqual(s["net"], s["payout"] - s["cogs"] - s["vat"] - s["tax"], places=1)
         # налог с прибыли с минимальным налогом и НДС
         shops.set_tax("M1", {"mode": "profit", "rate": 15, "min_rate": 1, "vat": 5})
         s = finance.summary("M1", d0, d1)

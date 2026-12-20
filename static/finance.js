@@ -120,15 +120,16 @@ function renderFinance() {
   $("#fnKpi").innerHTML = [
     ["Продажи минус возвраты", rub(rev), `${fmtN(s.qty)} шт`],
     ["Перечислил Озон", rub(s.payout), rev ? `${fmtN(s.payout / rev * 100, 1)}% от продаж` : ""],
+    ...(t.vat ? [["Налоги за период", rub(s.vat + s.tax), `НДС ${rub(s.vat)} · УСН ${rub(s.tax)}`]] : []),
     ["Чистая прибыль", rub(s.net), s.margin == null ? "" : `рентабельность ${fmtN(s.margin, 1)}%`],
   ].map(([a, b, c]) => `<div class="kpi"><span>${a}</span><b class="${sgn(b === rub(s.net) ? s.net : 0)}">${b}</b><small>${c}</small></div>`).join("");
-  const taxName = t.mode === "income" ? `Налог ${fmtN(t.rate, 1)}% от выручки` : t.mode === "profit" ? `Налог ${fmtN(t.rate, 1)}% от прибыли (не меньше ${fmtN(t.min_rate, 1)}% от выручки)` : "Налог — не задан (Настройки → Налоги)";
+  const taxName = t.mode === "income" ? `УСН ${fmtN(t.rate, 1)}% от выручки без НДС` : t.mode === "profit" ? `УСН ${fmtN(t.rate, 1)}% от прибыли (не меньше ${fmtN(t.min_rate, 1)}% от выручки без НДС)` : "УСН не учитывается";
   const row = (title, v, cls = "", note = "") => `<tr class="${cls}"><td>${title}${note ? `<div class="muted small">${note}</div>` : ""}</td><td class="r ${sgn(v)}">${rub(v)}</td><td class="r muted small">${rev && v != null ? fmtN(v / rev * 100, 1) + "%" : ""}</td></tr>`;
   let h = s.lines.map((l) => row(l.title, l.amount, l.key === "revenue" ? "b" : "")).join("");
   h += row("Перечислил Озон итого", s.payout, "sum");
   if (!s.ads_in_accruals) h += row("Реклама из рекламного кабинета", -s.perf_ads, "", "Озон не списывал рекламу с баланса продавца — берём расход из рекламного кабинета");
   h += row("Себестоимость", -s.cogs, "", s.cogs_missing_qty ? `<span class="warn-t">не задана у ${fmtN(s.cogs_missing_qty)} шт — заполните таблицу ниже</span>` : "");
-  if (s.vat) h += row(`НДС ${fmtN(t.vat, 0)}%`, -s.vat);
+  if (t.vat) h += row(`НДС ${fmtN(t.vat, 1)}%`, -s.vat, "", `Выручка без НДС — ${rub(rev - s.vat)}`);
   h += row(taxName, -s.tax);
   h += row("Чистая прибыль", s.net, "sum big");
   $("#fnPL").innerHTML = `<table class="grid pl-t"><tbody>${h}</tbody></table>` +
@@ -139,11 +140,11 @@ function renderFinance() {
 function renderFnItems() {
   const items = FN.data.items, lvl = $("#fnLevel").value;
   if (!items.length) { $("#fnItems").innerHTML = `<tbody><tr class="empty"><td>Нет начислений по товарам за период</td></tr></tbody>`; return; }
-  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС и налог</th><th class="r">Прибыль</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
+  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС</th><th class="r">УСН</th><th class="r">Прибыль</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
     items.map((r) => `<tr><td>${lvl === "group" ? esc(r.item) + ` <span class="muted small">${r.skus} SKU</span>` : `<b>${esc(r.offer_id || r.item)}</b><div class="muted small">${esc(r.item)} · ${esc(r.name || "")}</div>`}</td>
       <td class="r">${fmtN(r.qty)}</td><td class="r">${rub(r.revenue)}</td><td class="r">${rub(r.commission)}</td><td class="r">${rub(r.logistics)}</td><td class="r">${rub(r.services)}</td>
       <td class="r">${rub(-(r.ads || 0))}</td><td class="r">${r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)}</td>
-      <td class="r">${rub(-(r.vat + r.tax))}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + `</tbody>`;
+      <td class="r">${rub(-r.vat)}</td><td class="r">${rub(-r.tax)}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + `</tbody>`;
 }
 
 // ---------------- себестоимость ----------------
@@ -245,32 +246,110 @@ $("#fnMonth").addEventListener("change", (e) => {
 $("#fnShop").addEventListener("change", () => loadFinance().catch((err) => toast(err.message, true)));
 
 // ---------------- настройки: налоги ----------------
-const TAX_MODES = { none: "Не считать", income: "УСН «доходы» — % от выручки", profit: "УСН «доходы минус расходы» — % от прибыли" };
-function renderTaxes() {
-  if (!S || document.activeElement?.closest("#taxTable")) return;
-  if (!S.shops.length) { $("#taxTable").innerHTML = `<tbody><tr class="empty"><td>Нет магазинов</td></tr></tbody>`; return; }
-  $("#taxTable").innerHTML = `<thead><tr><th>Магазин</th><th>Налог</th><th class="r">Ставка, %</th><th class="r">Мин. налог, % выручки</th><th class="r">НДС, %</th><th></th></tr></thead><tbody>` +
-    S.shops.map((s) => {
-      const t = s.tax || {};
-      return `<tr data-code="${esc(s.code)}"><td><b>${esc(s.name)}</b></td>
-        <td><select class="tm">${Object.entries(TAX_MODES).map(([k, v]) => `<option value="${k}"${t.mode === k ? " selected" : ""}>${v}</option>`).join("")}</select></td>
-        <td><input class="tr" inputmode="decimal" value="${esc(t.rate ?? 6)}"></td>
-        <td><input class="tn" inputmode="decimal" value="${esc(t.min_rate ?? 1)}" ${t.mode === "profit" ? "" : "disabled"}></td>
-        <td><input class="tv" inputmode="decimal" value="${esc(t.vat ?? 0)}" placeholder="0"></td>
-        <td><button class="btn primary sm ts">Сохранить</button></td></tr>`;
-    }).join("") + `</tbody>`;
+// В базе сохраняем прежнюю пару mode + vat, включая старые настройки только с НДС.
+const TAX_MODES = {
+  none: "Не считать",
+  income: "УСН «Доходы»",
+  income_vat: "УСН «Доходы» + НДС",
+  profit: "УСН «Доходы минус расходы»",
+  profit_vat: "УСН «Доходы минус расходы» + НДС",
+  none_vat: "Только НДС",
+};
+
+function taxMode(t) {
+  return (t.mode || "none") + (t.vat > 0 ? "_vat" : "");
 }
-$("#taxTable").addEventListener("change", (e) => {
-  if (e.target.classList.contains("tm")) e.target.closest("tr").querySelector(".tn").disabled = e.target.value !== "profit";
-});
-$("#taxTable").addEventListener("click", async (e) => {
-  if (!e.target.classList.contains("ts")) return;
-  const tr = e.target.closest("tr");
-  const num = (c) => tr.querySelector(c).value.replace(",", ".").trim();
+
+function taxValues(tr) {
+  const key = $(".tm", tr).value;
+  const mode = key.split("_")[0];
+  function number(selector, max) {
+    const value = $(selector, tr).value.trim().replace(",", ".");
+    if (!/^(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)$/.test(value) || Number(value) > max)
+      throw new Error("Укажите ставку от 0 до " + max + "%");
+    return Number(value);
+  }
+  const vat = key.endsWith("_vat") ? number(".tv", 50) : 0;
+  if (key.endsWith("_vat") && !vat) throw new Error("Укажите ставку НДС больше нуля");
+  return { mode, vat, rate: mode === "none" ? 6 : number(".tr", 100),
+    min_rate: mode === "profit" ? number(".tn", 100) : 1 };
+}
+
+function previewTax(tr) {
+  const key = $(".tm", tr).value;
+  $(".tv", tr).disabled = !key.endsWith("_vat");
+  if ($(".tv", tr).disabled) $(".tv", tr).value = "";
+  $(".tr", tr).disabled = key.startsWith("none");
+  $(".tn", tr).disabled = !key.startsWith("profit");
+  const note = $(".tax-note", tr);
+  const save = $(".ts", tr);
   try {
-    await api("/api/shop/tax", { code: tr.dataset.code, tax: { mode: tr.querySelector(".tm").value, rate: num(".tr"), min_rate: num(".tn"), vat: num(".tv") } });
-    e.target.blur();
+    const t = taxValues(tr);
+    const vat = 10500 * t.vat / (100 + t.vat);
+    const income = 10500 - vat;
+    let usn = 0;
+    if (t.mode === "income") usn = income * t.rate / 100;
+    if (t.mode === "profit") usn = Math.max((income - 7000) * t.rate, income * t.min_rate) / 100;
+    note.textContent = key === "none" ? "" :
+      `Пример с 10 500 ₽${t.mode === "profit" ? " при расходах 7 000 ₽" : ""} · НДС ${rub(vat)} · УСН ${rub(usn)} · всего ${rub(vat + usn)}`;
+    save.disabled = false;
+  } catch (err) {
+    note.textContent = err.message;
+    save.disabled = true;
+  }
+}
+
+function renderTaxes() {
+  const table = $("#taxTable");
+  if (!S || table.contains(document.activeElement) || table.querySelector("[data-dirty]")) return;
+  const state = JSON.stringify(S.shops.map(s => [s.code, s.name, s.tax]));
+  if (table.dataset.state === state) return;
+  table.dataset.state = state;
+  if (!S.shops.length) { table.innerHTML = '<tbody><tr><td>Нет магазинов</td></tr></tbody>'; return; }
+  table.innerHTML = `<thead><tr><th>Магазин</th><th>Система налогообложения</th><th>УСН, %</th><th>Мин. налог, %</th><th>НДС, %</th><th></th></tr></thead><tbody>` +
+    S.shops.map(s => {
+      const t = s.tax || {};
+      const key = taxMode(t);
+      const options = Object.entries(TAX_MODES).map(([k, label]) =>
+        `<option value="${k}"${key === k ? " selected" : ""}>${label}</option>`).join("");
+      return `<tr data-code="${esc(s.code)}"><td><b>${esc(s.name)}</b></td>
+        <td><select class="tm" aria-label="Режим">${options}</select><div class="tax-note muted small" aria-live="polite"></div></td>
+        <td><input class="tr" aria-label="УСН, %" inputmode="decimal" value="${esc(t.rate ?? 6)}"></td>
+        <td><input class="tn" aria-label="Минимальный налог, %" inputmode="decimal" value="${esc(t.min_rate ?? 1)}"></td>
+        <td><input class="tv" aria-label="НДС, %" inputmode="decimal" list="taxVatRates" value="${esc(t.vat || "")}" placeholder="—"></td>
+        <td><button class="btn primary sm ts">Сохранить</button></td></tr>`;
+    }).join("") + "</tbody>";
+  $$("tr[data-code]", table).forEach(previewTax);
+}
+
+$("#taxTable").addEventListener("input", e => {
+  const tr = e.target.closest("tr");
+  tr.dataset.dirty = "1";
+  if (e.target.matches(".tm") && !tr.dataset.rateEdited) {
+    const saved = S.shops.find(s => s.code === tr.dataset.code)?.tax;
+    const mode = e.target.value.split("_")[0];
+    $(".tr", tr).value = saved?.mode === mode ? saved.rate : mode === "profit" ? 15 : 6;
+  }
+  if (e.target.matches(".tr")) tr.dataset.rateEdited = "1";
+  previewTax(tr);
+});
+$("#taxTable").addEventListener("click", async e => {
+  if (!e.target.matches(".ts")) return;
+  const tr = e.target.closest("tr");
+  try {
+    const tax = taxValues(tr);
+    $$("input, select, button", tr).forEach(el => { el.disabled = true; });
+    await api("/api/shop/tax", { code: tr.dataset.code, tax });
     toast("Налог сохранён — прибыль пересчитывается");
-    refresh();
-  } catch (err) { toast(err.message, true); }
+    await refresh();
+    delete tr.dataset.dirty;
+    delete tr.dataset.rateEdited;
+    delete $("#taxTable").dataset.state;
+    renderTaxes();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    $(".tm", tr).disabled = false;
+    previewTax(tr);
+  }
 });
