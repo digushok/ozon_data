@@ -104,6 +104,7 @@
         </div>
       </div>
     </div>
+    <div class="report-status" id="anStatus" role="status" hidden></div>
     <p class="muted small" id="anScheme" style="margin:-6px 0 12px"></p>
     <div class="card">
       <div class="card-h"><div><h2 id="anTitle">—</h2><p class="sub" id="anSub"></p><p class="small part-msg hidden" id="anPartial"></p></div>
@@ -197,6 +198,7 @@
         <label class="inl small">с <input type="date" id="fnFrom"></label><label class="inl small">по <input type="date" id="fnTo"></label>
         <span class="muted small" id="fnLoaded"></span>
       </div>
+      <div class="report-status" id="fnStatus" role="status" hidden></div>
       <div class="kpis" id="fnKpi"></div>
       <div class="pl" id="fnPL"></div>
     </div>
@@ -260,9 +262,12 @@
   <!-- ======================= СКИДКА ======================= -->
   <section id="tab-discount" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Скидка Озона по дням жизни партии</h2><p class="sub">Скидка Озона = 1 − «Оплачено покупателем» / цена продавца, по заказам FBO без отмен. День 0 — старт партии: дата, заданная вручную; иначе первый день, когда не меньше половины проданных штук прошли с акцией Озона; иначе первый день, когда цена стала на <span id="dsDrop">20</span>% ниже цены первой продажи (правило «Поставок»). SKU, добавленные в группу позже первой недели (новые цвета), день 0 не сдвигают. Линия — медиана по штукам, полоса — от 25-го до 75-го перцентиля.</p></div>
-        <div class="actions"><select id="dsShop" class="pill-select hidden"></select><select id="dsGroup" class="pill-select"></select></div></div>
+      <div class="card-h"><div><h2>Скидка Озона по дням жизни партии <button type="button" id="dsHelpBtn" class="fold-q" aria-label="Как считается скидка" aria-controls="dsHelp" aria-expanded="false">?</button></h2><p class="sub" id="dsHelp" hidden>Скидка Озона = 1 − «Оплачено покупателем» / цена продавца, по заказам FBO без отмен. День 0 — старт партии: дата, заданная вручную; иначе первый день, когда не меньше половины проданных штук прошли с акцией Озона; иначе первый день, когда цена стала на <span id="dsDrop">20</span>% ниже цены первой продажи (правило «Поставок»). SKU, добавленные в группу позже первой недели (новые цвета), день 0 не сдвигают. Линия — медиана по штукам, полоса — от 25-го до 75-го перцентиля.</p></div>
+        <div class="actions"><select id="dsShop" class="pill-select hidden"></select><label class="inl">Партия <select id="dsGroup" class="pill-select"></select></label></div></div>
+      <div class="report-status" id="dsStatus" role="status" hidden></div>
+      <div id="dsSummary"></div>
       <div class="opts" id="dsInfo"></div>
+      <label class="small" id="dsCompareLabel"><input type="checkbox" id="dsCompare"> Сравнить с прошлыми партиями и магазином</label>
       <div class="chart" id="dsChart"></div>
       <div class="chart-legend" id="dsLegend"></div>
       <details class="more"><summary>Таблица по дням</summary><div class="scroll"><table class="grid" id="dsTable"></table></div></details>

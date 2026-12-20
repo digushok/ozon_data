@@ -598,3 +598,11 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
 
 /* «Что собрать»: длинные названия не растягивают поле на полэкрана */
 @media (min-width: 701px) { #collectWhat { width: 300px; max-width: 300px; } }
+
+.report-status:not([hidden]) { display:flex; align-items:center; gap:12px; padding:14px 0; flex-wrap:wrap }
+.report-status progress { width:min(190px, 45vw); height:9px; accent-color:#257de0 }
+#dsSummary .kpis { margin:10px 0 16px }
+#dsGroup { max-width:min(52vw, 360px) }
+#dsCompareLabel:not([hidden]) { display:block; margin:14px 0 6px }
+#tab-analytics.loading .card, #tab-analytics.loading #anScheme,
+#tab-discount.loading .card:not(:first-child) { visibility:hidden }

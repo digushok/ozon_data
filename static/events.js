@@ -9,7 +9,13 @@ function shopPicker(sel) {
   const all = S ? S.shops : [];
   const el = $(sel);
   el.classList.toggle("hidden", !!shopSel() || all.length < 2);
-  if (el.options.length !== all.length) el.innerHTML = all.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
+  const options = all.map(s => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
+  if (el.dataset.options !== options) {
+    const selected = el.value;
+    el.innerHTML = options;
+    el.dataset.options = options;
+    if (all.some(s => s.code === selected)) el.value = selected;
+  }
   const code = shopSel() || el.value || (all[0] || {}).code;
   el.value = code;
   return code;
@@ -133,16 +139,52 @@ $("#efSave").addEventListener("click", async () => {
 const DS = { data: null, shop: null };
 const DS_CUR = "#257de0", DS_SHOP = "#3d4150", DS_PAST = ["#f47230", "#00b894", "#6a4ce2", "#ee7fac", "#f2a600"];
 
+$("#dsHelpBtn").onclick = () => {
+  const help = $("#dsHelp");
+  help.hidden = !help.hidden;
+  $("#dsHelpBtn").setAttribute("aria-expanded", String(!help.hidden));
+  $("#dsHelpBtn").textContent = help.hidden ? "?" : "×";
+};
+$("#dsCompare").onchange = () => { if (DS.data?.group) drawDiscount(); };
+
+let discountRequest;
 async function loadDiscount() {
+  discountRequest?.abort();
+  const request = new AbortController();
+  discountRequest = request;
   const code = shopPicker("#dsShop");
-  if (!code) { $("#dsChart").innerHTML = `<div class="empty">Нет магазинов</div>`; return; }
-  const want = DS.shop === code ? $("#dsGroup").value : (localStorage.getItem("dsGroup:" + code) || "");
-  const d = await api("/api/discount", { shop: code, group: want || undefined });
-  DS.data = d; DS.shop = code;
-  $("#dsDrop").textContent = d.settings.promo_drop_pct;
-  $("#dsGroup").innerHTML = d.batches.map((b) => `<option value="${esc(b.group_key)}">${esc(b.group_key)}</option>`).join("");
-  if (d.group) $("#dsGroup").value = d.group;
-  renderDiscount();
+  const group = $("#dsGroup");
+  if (DS.shop !== code) group.replaceChildren();
+  const want = group.value || localStorage.getItem("dsGroup:" + code);
+  DS.data = null;
+  $("#tab-discount").classList.add("loading");
+  for (const id of ["#dsInfo", "#dsSummary", "#dsChart", "#dsLegend", "#dsTable", "#dsRecent", "#dsEff"]) $(id).replaceChildren();
+  $("#dsCompareLabel").hidden = true;
+  group.disabled = !group.options.length;
+  if (!code) {
+    reportStatus("#dsStatus");
+    $("#dsChart").textContent = "Нет магазинов";
+    return;
+  }
+  reportStatus("#dsStatus", "Загружаем скидки · " + shopName(code));
+  try {
+    const d = await api("/api/discount", { shop: code, group: want || undefined, compact: true }, request.signal);
+    if (request.signal.aborted) return;
+    DS.data = d;
+    DS.shop = code;
+    $("#dsDrop").textContent = d.settings.promo_drop_pct;
+    group.innerHTML = d.batches.map(b => `<option value="${esc(b.group_key)}">${esc(b.group_key)}</option>`).join("");
+    group.disabled = !d.batches.length;
+    if (d.group) group.value = d.group;
+    $("#dsCompareLabel").hidden = !d.group;
+    renderDiscount();
+    $("#tab-discount").classList.remove("loading");
+    reportStatus("#dsStatus");
+  } catch (err) {
+    if (request.signal.aborted) return;
+    $("#dsStatus").textContent = "Не удалось загрузить скидки. " + err.message;
+    throw err;
+  }
 }
 
 const RULE = { action: "половина штук с акцией Озона", drop: "цена ниже первой продажи", manual: "задан вручную", first_sale: "ни акции, ни снижения — по первой продаже" };
@@ -155,21 +197,32 @@ function renderDiscount() {
     $("#dsChart").innerHTML = `<div class="empty">Нет данных: нужны заказы FBO с ценой покупателя (отчёт «Заказы со склада Озона») и группы SKU.</div>`;
     $("#dsLegend").innerHTML = ""; $("#dsTable").innerHTML = "";
   } else {
-    const last = d.curve.filter((p) => p.day_n >= 0).slice(-7);
-    const lastDisc = last.length ? last.reduce((s, p) => s + p.ozon_disc_mean * p.units, 0) / last.reduce((s, p) => s + p.units, 0) : null;
+    const sales = d.curve.filter(p => p.units > 0 && p.ozon_disc_mean != null);
+    const day = sales.at(-1);
+    const last = sales.filter(p => p.day_n >= 0).slice(-7);
+    const units = last.reduce((sum, p) => sum + p.units, 0);
+    const average = units && last.reduce((sum, p) => sum + p.ozon_disc_mean * p.units, 0) / units;
+    if (day) {
+      $("#dsSummary").innerHTML = `<b>${esc(shopName(DS.shop))} · ${esc(d.group)}</b> · последний день с данными ${fmtDate(day.date_msk)} · ${fmtN(day.units)} шт.
+        <div class="kpis">
+          <div class="kpi"><span>Цена продавца в среднем</span><b>${fmtN(day.seller_price_avg, 2)} ₽</b></div>
+          <div class="kpi"><span>Покупатель платит в среднем</span><b>${fmtN(day.buyer_price_avg, 2)} ₽</b></div>
+          <div class="kpi"><span>Скидка Озона по сумме</span><b>${fmtN(day.ozon_disc_mean, 1)}%</b></div>
+        </div>`;
+    }
     $("#dsInfo").innerHTML = `<span>Тип: <b>${esc(b.category || "—")}</b></span><span>SKU: <b>${b.skus}</b></span>
       <span>Первая продажа: <b>${fmtDate(b.first_sale_date)}</b>${b.first_price ? ` по ${fmtN(b.first_price)} ₽` : ""}</span>
       <span>День 0: <b>${fmtDate(b.start_date)}</b> <span class="muted">(${esc(RULE[b.start_rule] || b.start_rule)}${b.start_price ? `, ${fmtN(b.start_price)} ₽` : ""})</span></span>
       ${b.action_start_date ? `<span>Старт по акции: <b>${fmtDate(b.action_start_date)}</b>${b.presale_days != null ? ` <span class="muted">(до него ${b.presale_days} дн. продаж)</span>` : ""}</span>` : ""}
-      <span class="inl">задать <input type="date" id="dsStart" value="${esc(b.start_rule === "manual" ? b.start_date : "")}"> ${b.start_rule === "manual" ? `<span class="link small" id="dsStartClr">по правилу</span>` : ""}</span>
-      ${lastDisc != null ? `<span>Последние 7 дней: <b>${fmtN(lastDisc, 1)}%</b></span>` : ""}`;
+      <span class="inl">Задать дату старта <input type="date" id="dsStart" value="${esc(b.start_rule === "manual" ? b.start_date : "")}"> ${b.start_rule === "manual" ? `<span class="link small" id="dsStartClr">по правилу</span>` : ""}</span>
+      ${units ? `<span>Скидка за последние дни продаж (${last.length} из 7), с учётом количества: <b>${fmtN(average, 1)}%</b></span>` : ""}`;
     drawDiscount();
     $("#dsTable").innerHTML = `<thead><tr><th class="r">День</th><th>Дата</th><th class="r">Штук</th><th class="r">Скидка Озона, медиана</th><th class="r">25–75-й перцентиль</th><th class="r">По сумме</th><th class="r">Цена продавца</th><th class="r">Платит покупатель</th></tr></thead><tbody>` +
       d.curve.map((p) => `<tr><td class="r">${p.day_n}</td><td>${fmtDate(p.date_msk)}</td><td class="r">${fmtN(p.units)}</td><td class="r"><b>${fmtN(p.ozon_disc_median, 1)}%</b></td><td class="r">${fmtN(100 - p.paid_share_p75, 1)}–${fmtN(100 - p.paid_share_p25, 1)}%</td><td class="r">${fmtN(p.ozon_disc_mean, 1)}%</td><td class="r">${fmtN(p.seller_price_avg)} ₽</td><td class="r">${fmtN(p.buyer_price_avg)} ₽</td></tr>`).join("") + `</tbody>`;
   }
   $("#dsRecent").innerHTML = d.recent.length ? `<div class="kpis">${d.recent.map((r) => `<div class="kpi"><span>${r.days} дней · ${fmtDate(r.date_from)}–${fmtDate(r.date_to)}</span><b>${fmtN(r.ozon_disc_median, 1)}%</b><small>медиана; по сумме ${fmtN(r.ozon_disc_mean, 1)}%; разброс ${fmtN(100 - r.paid_share_p75, 1)}–${fmtN(100 - r.paid_share_p25, 1)}%; ${fmtN(r.units)} шт</small></div>`).join("")}</div>`
     : `<div class="muted small">Нет заказов с ценой покупателя за последние 4 недели.</div>`;
-  const types = (EV.data && EV.data.types) || {};
+  const types = d.types || {};
   $("#dsEff").innerHTML = d.effects.length ? `<thead><tr><th>Событие</th><th class="r">Окно</th><th class="r">Событий</th><th class="r">Скидка Озона, медиана изменения</th><th class="r">Разброс (25–75%)</th><th class="r">Заказы, медиана изменения</th></tr></thead><tbody>` +
     d.effects.map((x) => `<tr><td>${esc(types[x.type] || x.type)}</td><td class="r">${x.hours} ч</td><td class="r">${x.events}</td><td class="r"><b>${x.disc_change_median > 0 ? "+" : ""}${fmtN(x.disc_change_median, 1)} п.п.</b></td><td class="r">${fmtN(x.disc_change_p25, 1)} … ${fmtN(x.disc_change_p75, 1)}</td><td class="r">${x.orders_change_median == null ? "—" : (x.orders_change_median > 0 ? "+" : "") + fmtN(x.orders_change_median, 0) + "%"}</td></tr>`).join("") + `</tbody>`
     : `<tbody><tr class="empty"><td>Пока нет событий с заказами до и после.</td></tr></tbody>`;
@@ -178,10 +231,10 @@ function renderDiscount() {
 function drawDiscount() {
   const d = DS.data, box = $("#dsChart");
   const cur = d.curve.filter((p) => p.day_n <= 120 && p.day_n >= -30);   // до старта — не больше месяца
-  const series = [{ key: "cur", name: "Эта партия", color: DS_CUR, pts: cur.map((p) => [p.day_n, p.ozon_disc_median, p]) }];
-  d.past.forEach((x, i) => series.push({ key: "p" + i, name: x.group_key, color: DS_PAST[i % DS_PAST.length], thin: true,
+  const series = [{ key: "cur", name: "Медиана скидки · " + d.group, color: DS_CUR, pts: cur.map((p) => [p.day_n, p.ozon_disc_median, p]) }];
+  if ($("#dsCompare").checked) d.past.forEach((x, i) => series.push({ key: "p" + i, name: x.group_key, color: DS_PAST[i % DS_PAST.length], thin: true,
     pts: x.curve.filter((p) => p.day_n <= 120 && p.day_n >= -30).map((p) => [p.day_n, p.ozon_disc_median, p]) }));
-  series.push({ key: "shop", name: "Среднее по магазину", color: DS_SHOP, dash: true,
+  if ($("#dsCompare").checked) series.push({ key: "shop", name: "Медиана по магазину", color: DS_SHOP, dash: true,
     pts: d.shop_curve.filter((p) => p.day_n <= 120).map((p) => [p.day_n, p.ozon_disc_median, p]) });
   const all = series.flatMap((s) => s.pts).concat(cur.flatMap((p) => [[p.day_n, 100 - p.paid_share_p75], [p.day_n, 100 - p.paid_share_p25]]));
   if (!cur.length) { box.innerHTML = `<div class="empty">У этой группы нет заказов с ценой покупателя</div>`; $("#dsLegend").innerHTML = ""; return; }
@@ -200,11 +253,12 @@ function drawDiscount() {
   if (band.length > 1) g += `<path d="M${band.map((p) => `${X(p.day_n)},${Y(100 - p.paid_share_p75)}`).join("L")}L${band.slice().reverse().map((p) => `${X(p.day_n)},${Y(100 - p.paid_share_p25)}`).join("L")}Z" fill="${DS_CUR}" opacity=".12"/>`;
   for (const s of series.slice().reverse()) {
     if (!s.pts.length) continue;
+    if (s.pts.length === 1) g += `<circle cx="${X(s.pts[0][0])}" cy="${Y(s.pts[0][1])}" r="4" fill="${s.color}"/>`;
     g += `<path d="M${s.pts.map((p) => `${X(p[0])},${Y(p[1])}`).join("L")}" fill="none" stroke="${s.color}" stroke-width="${s.thin ? 1.5 : 2}" ${s.dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round" opacity="${s.thin ? .75 : 1}"/>`;
   }
   g += `<line class="cross" id="dsCross" y1="${T}" y2="${H - Bm}" visibility="hidden"/>`;
   box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Скидка Озона по дням жизни партии">${g}<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - Bm}" fill="transparent" class="hit"/></svg><div class="tip hidden"></div>`;
-  $("#dsLegend").innerHTML = series.filter((s) => s.pts.length).map((s) => `<span><i class="${s.dash ? "dash" : ""}" style="${s.dash ? "" : "background:" + s.color}"></i>${esc(s.name)}</span>`).join("") + `<span><i style="background:${DS_CUR};opacity:.25"></i>25–75% этой партии</span>`;
+  $("#dsLegend").innerHTML = series.filter((s) => s.pts.length).map((s) => `<span><i class="${s.dash ? "dash" : ""}" style="${s.dash ? "" : "background:" + s.color}"></i>${esc(s.name)}</span>`).join("") + `<span><i style="background:${DS_CUR};opacity:.25"></i>Средние 50% продаж · по горизонтали дни от старта</span>`;
   const svg = $("svg", box), tip = $(".tip", box), cross = $("#dsCross");
   svg.addEventListener("mousemove", (e) => {
     const r = svg.getBoundingClientRect();
@@ -235,4 +289,4 @@ $("#dsInfo").addEventListener("click", async (e) => {
   try { await api("/api/discount/launch", { shop: DS.shop, group: DS.data.group, date: "" }); loadDiscount(); }
   catch (err) { toast(err.message, true); }
 });
-window.addEventListener("resize", () => { if (DS.data && !$("#tab-discount").classList.contains("hidden")) drawDiscount(); });
+window.addEventListener("resize", () => { if (DS.data?.group && !$("#tab-discount").classList.contains("hidden")) drawDiscount(); });

@@ -299,12 +299,15 @@ def by_items(shop, date_from, date_to, level="group"):
 
 def cost_list(shop):
     return db.rows("""SELECT s.sku, s.offer_id, p.name, g.group_key, c.cost, k.cost cabinet_cost,
-                             (SELECT SUM(fin_qty) FROM mart_daily_sku m WHERE m.shop=s.shop AND m.sku=s.sku) sold
-                      FROM dim_sku s LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
+                             m.sold
+                      FROM dim_sku s
+                      LEFT JOIN (SELECT sku, SUM(fin_qty) sold FROM mart_daily_sku
+                                 WHERE shop=? GROUP BY sku) m ON m.sku=s.sku
+                      LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
                       LEFT JOIN sku_groups g ON g.shop=s.shop AND g.sku=s.sku
                       LEFT JOIN dim_cost c ON c.shop=s.shop AND c.sku=s.sku
                       LEFT JOIN dim_cost_cabinet k ON k.shop=s.shop AND k.sku=s.sku AND k.cost > 0
-                      WHERE s.shop=? ORDER BY g.group_key, s.offer_id""", (shop,))
+                      WHERE s.shop=? ORDER BY g.group_key, s.offer_id""", (shop, shop))
 
 
 def set_costs(shop, items):

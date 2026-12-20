@@ -38,7 +38,7 @@ PARALLEL_FRESH = 1800   # с: шаг, собранный параллельны�
 _locks_guard = threading.Lock()
 _col_locks = {}                  # (магазин, сборщик) → замок
 _fin_locks = {}                  # магазин → замок завершения (rFBS, витрина, события)
-_done_ok = {}                    # (магазин, сборщик) → (monotonic конца, run_id, подпись параметров)
+_done_ok = {}                    # (магазин, сборщик) → (perf_counter конца, run_id, подпись параметров)
 _active = {}                     # магазин → сколько запусков идёт
 _runs = {}                       # run_id → коды магазинов, идущие сейчас запуски
 _stops = {}                      # run_id → Event «остановить» (кнопка «Остановить», 1.18.0)
@@ -217,7 +217,8 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     mart_from = {}
     ctxs = {}
     sig = json.dumps(extra or {}, sort_keys=True, default=str)     # «тот же сбор» — с теми же параметрами
-    t_start = time.monotonic()
+    # В Windows monotonic() может дать одну отметку двум последовательным запускам.
+    t_start = time.perf_counter()
 
     owner = threading.current_thread()
 
@@ -235,7 +236,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                "started_at": config.iso(config.now_utc()), "rows": 0, "error": None}
         done = _done_ok.get((code, c.name))
         if (done and done[1] != run_id and done[2] == sig
-                and done[0] >= max(t_start, time.monotonic() - PARALLEL_FRESH)):
+                and done[0] > t_start and done[0] >= time.perf_counter() - PARALLEL_FRESH):
             row.update(status="skipped", parallel=True,
                        error="уже собрано параллельным запуском №%s — повторять не нужно" % done[1])
         elif not client.configured:
@@ -261,7 +262,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             finally:
                 _tl.collector = None
         if row["status"] == "ok":
-            _done_ok[(code, c.name)] = (time.monotonic(), run_id, sig)
+            _done_ok[(code, c.name)] = (time.perf_counter(), run_id, sig)
         row["requests"] = client.counter.n
         row["seconds"] = round(time.monotonic() - t0, 2)
         row["outcome"] = outcome_of(row)
