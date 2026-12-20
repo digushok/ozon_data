@@ -51,8 +51,10 @@ function anRange(days) {
   $("#anTo").value = isoDay(to);
 }
 
-async function loadAnalytics() {
-  AN.meta = await api("/api/analytics/meta", { shop: shopSel() });
+function loadAnalytics() { return drawAnalytics(true); }
+
+function setAnalyticsMeta(meta) {
+  AN.meta = meta;
   const ids = AN.meta.metrics.map((m) => m.id);
   let saved = JSON.parse(localStorage.getItem("anMetrics") || "null");
   if (!Array.isArray(saved)) saved = [localStorage.getItem("anMetric") || ids[0]];
@@ -64,13 +66,47 @@ async function loadAnalytics() {
   gs.innerHTML = `<option value="">Все товары</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
   gs.value = groups.includes(g0) ? g0 : "";
   if (!$("#anFrom").value) anRange(14);
-  await drawAnalytics();
 }
 
-async function drawAnalytics() {
-  localStorage.setItem("anMetrics", JSON.stringify(AN.metrics));
-  const q = { shop: shopSel(), from: $("#anFrom").value, to: $("#anTo").value, group: $("#anGroup").value };
-  const res = await Promise.all(AN.metrics.map((metric) => api("/api/analytics", Object.assign({ metric }, q))));
+let analyticsRequest;
+async function drawAnalytics(refreshMeta = false) {
+  analyticsRequest?.abort();
+  const request = new AbortController();
+  analyticsRequest = request;
+  const shop = shopSel();
+  const tab = $("#tab-analytics");
+  tab.classList.add("loading");
+  $("#anPop").classList.add("hidden");
+  $("#anMetPop").classList.add("hidden");
+  $("#anPickBtn").disabled = true;
+  reportStatus("#anStatus", "Загружаем аналитику · " + (shop ? shopName(shop) : "Все магазины"));
+  try {
+    if (refreshMeta || AN.metaShop !== shop) {
+      $("#anGroup").disabled = $("#anMetBtn").disabled = true;
+      const meta = await api("/api/analytics/meta", { shop }, request.signal);
+      if (request.signal.aborted) return;
+      if (AN.metaShop !== shop) AN.sel = [];
+      setAnalyticsMeta(meta);
+      AN.metaShop = shop;
+      $("#anGroup").disabled = $("#anMetBtn").disabled = false;
+    }
+    localStorage.setItem("anMetrics", JSON.stringify(AN.metrics));
+    const q = { shop, from: $("#anFrom").value, to: $("#anTo").value, group: $("#anGroup").value };
+    if (!q.from || !q.to || q.from > q.to) throw new Error("Проверьте даты периода");
+    const res = await Promise.all(AN.metrics.map(metric => api("/api/analytics", { metric, ...q }, request.signal)));
+    if (request.signal.aborted) return;
+    renderAnalyticsData(res);
+    tab.classList.remove("loading");
+    $("#anPickBtn").disabled = false;
+    reportStatus("#anStatus");
+  } catch (err) {
+    if (request.signal.aborted) return;
+    $("#anStatus").textContent = err.message + ". Выберите период или откройте вкладку повторно.";
+    if (refreshMeta) throw err;
+  }
+}
+
+function renderAnalyticsData(res) {
   AN.datas = Object.fromEntries(AN.metrics.map((m, i) => [m, res[i]]));
   AN.vals = Object.fromEntries(AN.metrics.map((m) => [m, Object.fromEntries(AN.datas[m].items.concat(AN.datas[m].groups || []).map((i) => [i.key, i]))]));
   // список товаров и групп — объединение по всем показателям; итог и сортировка — по первому

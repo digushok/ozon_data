@@ -8,11 +8,24 @@ let S = null;            // последнее состояние с серве�
 let TABLES = [];
 let editing = null;      // код магазина в форме
 
-async function api(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+async function api(path, body, signal) {
+  const r = await fetch(path, { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   const d = await r.json().catch(() => ({ error: "Сервер не ответил" }));
   if (!r.ok || d.error) throw new Error(d.error || ("Ошибка " + r.status));
   return d;
+}
+
+function reportStatus(id, message, done, total) {
+  const box = $(id);
+  box.hidden = !message;
+  box.replaceChildren();
+  if (!message) return;
+  const bar = document.createElement("progress");
+  if (total > 0) {
+    bar.max = total;
+    bar.value = done;
+  }
+  box.append(bar, document.createTextNode(message));
 }
 
 function toast(msg, err) {
@@ -70,7 +83,11 @@ function showTab(name) {
   $("#tabMoreBtn").textContent = (extra ? extra.textContent : "Ещё") + " ▾";
   $("#curTab").textContent = ($(`.tabs button[data-tab="${name}"]`) || {}).textContent || "";
   window.scrollTo(0, 0);
-  if (name === "overview") loadYesterday();
+  if (name === "overview" && S) {
+    loadYesterday();
+    if (slotData) renderSlots(slotData);
+    loadSlots();
+  }
   $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
   localStorage.setItem("tab", name);
   loadTab(name);
@@ -81,18 +98,19 @@ function showTab(name) {
 const LOADERS = { analytics: () => loadAnalytics(), data: () => loadData(), groups: () => loadGroups(),
                   journal: () => loadJournal(), settings: () => loadProbe(),
                   events: () => loadEvents(), discount: () => loadDiscount(), finance: () => loadFinance() };
-const TAB = { name: null, failed: false, busy: false };
+const TAB = { run: 0, name: null, failed: false, busy: false };
 async function loadTab(name) {
-  TAB.name = name; TAB.failed = false;
+  const run = ++TAB.run;
+  TAB.name = name; TAB.failed = false; TAB.busy = false;
   const fn = LOADERS[name];
   if (!fn) return;
   if (!S) { TAB.failed = true; return; }       // состояния сервера ещё нет — загрузим, как только появится
   TAB.busy = true;
   try { await fn(); }
   catch (e) {
-    if (TAB.name === name) TAB.failed = true;
+    if (TAB.run === run) TAB.failed = true;
     console.warn("Вкладка", name, "не загрузилась:", e.message);
-  } finally { TAB.busy = false; }
+  } finally { if (TAB.run === run) TAB.busy = false; }
 }
 
 // ---------------- состояние ----------------
@@ -101,7 +119,7 @@ async function refresh() {
     S = await api("/api/state");
   } catch (e) { return; }
   const sel = $("#shopSel");
-  const cur = sel.value || localStorage.getItem("shop") || "";
+  const cur = sel.options.length ? sel.value : localStorage.getItem("shop") || "";
   sel.innerHTML = `<option value="">Все магазины</option>` + S.shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
   sel.value = S.shops.some((s) => s.code === cur) ? cur : "";
   $("#noShops").classList.toggle("hidden", S.shops.length > 0);
@@ -248,8 +266,16 @@ function renderOverview() {
 }
 const fmtSlot = (s) => s ? s.slice(8, 10) + "." + s.slice(5, 7) + " " + s.slice(11) : "—";
 
+let slotData;
 async function loadSlots() {
-  const d = await api("/api/slots", { days: 7 });
+  try {
+    slotData = await api("/api/slots", { days: 7 });
+    renderSlots(slotData);
+  } catch (err) {
+    $("#slotGrid").textContent = "Не удалось обновить снимки. Повторим автоматически.";
+  }
+}
+function renderSlots(d) {
   const code = shopSel();
   const by = {};
   d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[shopName(x.shop) + " · " + (x.kind === "prices" ? "цены" : "ежедневный")] ||= []).push(x); });
@@ -273,7 +299,14 @@ $("#collectBtn").addEventListener("click", async () => {
     setTimeout(tick, 800);
   } catch (e) { toast(e.message, true); }
 });
-$("#shopSel").addEventListener("change", () => { localStorage.setItem("shop", shopSel()); renderOverview(); renderYesterday(); loadSlots(); const t = localStorage.getItem("tab"); if (t === "groups") loadGroups(); if (t === "data") loadPreview(); if (t === "analytics") loadAnalytics(); });
+$("#shopSel").addEventListener("change", () => {
+  localStorage.setItem("shop", shopSel());
+  renderOverview();
+  renderYesterday();
+  if (TAB.name === "overview" && slotData) renderSlots(slotData);
+  if (TAB.name === "data") loadPreview();
+  if (["groups", "analytics", "finance", "discount", "events"].includes(TAB.name)) loadTab(TAB.name);
+});
 
 // ---------------- данные ----------------
 async function loadData() {
@@ -784,7 +817,7 @@ async function tick() {
   tick.pending = true;
   try {
     await refresh();
-    if ((localStorage.getItem("tab") || "overview") === "overview") await loadSlots();
+    if (TAB.name === "overview") { await loadSlots(); await loadYesterday(); }
     else if (TAB.failed && S && !TAB.busy) await loadTab(TAB.name);
   } finally { tick.pending = false; }
 }
@@ -796,7 +829,6 @@ async function tick() {
     if (!S) { $("#footBar").textContent = "Подключаюсь к серверу…"; await new Promise((r) => setTimeout(r, 2000)); }
   }
   showTab(localStorage.getItem("tab") || "overview");
-  loadSlots();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
   setInterval(tick, 10000);
 })();

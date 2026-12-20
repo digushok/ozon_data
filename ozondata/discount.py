@@ -359,8 +359,11 @@ def view(b):
     """Для вкладки «Скидка»: партии, кривая выбранной группы, прошлые партии того же типа, среднее по магазину."""
     shop = b["shop"]
     batches = db.rows("SELECT * FROM discount_batch WHERE shop=? ORDER BY start_date DESC", (shop,))
-    g = b.get("group") or (batches[0]["group_key"] if batches else None)
-    out = {"batches": batches, "group": g, "recent": db.rows("SELECT * FROM discount_recent WHERE shop=? ORDER BY days",
+    from .events import TYPES
+    g = b.get("group")
+    if not any(row["group_key"] == g for row in batches):
+        g = batches[0]["group_key"] if batches else None
+    out = {"types": TYPES, "batches": batches, "group": g, "recent": db.rows("SELECT * FROM discount_recent WHERE shop=? ORDER BY days",
                                                               (shop,)),
            "effects": db.rows("SELECT * FROM discount_event_effect WHERE shop=? ORDER BY type, hours", (shop,)),
            "shop_curve": db.rows("""SELECT day_n, units, paid_share_median, paid_share_p25, paid_share_p75,
@@ -373,7 +376,7 @@ def view(b):
     out["curve"] = db.rows("""SELECT day_n, date_msk, units, paid_share_median, paid_share_p25, paid_share_p75,
                                      ozon_disc_median, ozon_disc_mean, seller_price_avg, buyer_price_avg
                               FROM discount_curve WHERE shop=? AND level='group' AND item=? ORDER BY day_n""", (shop, g))
-    out["skus"] = db.rows("""SELECT item sku, day_n, units, ozon_disc_median FROM discount_curve
+    out["skus"] = [] if b.get("compact") else db.rows("""SELECT item sku, day_n, units, ozon_disc_median FROM discount_curve
                              WHERE shop=? AND level='sku' AND group_key=? ORDER BY item, day_n""", (shop, g))
     past = [x for x in batches if x["group_key"] != g and cur and x["category"] == cur["category"]
             and x["start_date"] < (cur["start_date"] or "")][:5]

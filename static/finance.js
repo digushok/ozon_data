@@ -40,37 +40,55 @@ function fnMonthOptions(from) {   // месяцы с начала загруже
   sel.value = v ? v.value : "";
 }
 
-// Один запрос на вкладку. При быстром выборе нескольких дат нужен только последний период.
-let financeSeq = 0, financePending = null;
+let financeSeq = 0, financeRequest;
 async function loadFinance() {
   const seq = ++financeSeq;
-  await new Promise(resolve => setTimeout(resolve, 180));
-  if (seq !== financeSeq) return;
-  if (financePending) await financePending.catch(() => {});
-  if (seq !== financeSeq) return;
-  financePending = fetchFinance(seq);
-  try { await financePending; }
-  catch (err) { if (seq === financeSeq) throw err; }
-  finally { if (seq === financeSeq) financePending = null; }
-}
-
-async function fetchFinance(seq) {
+  financeRequest?.abort();
   const code = shopPicker("#fnShop");
-  if (!code) { $("#fnPL").innerHTML = `<div class="muted small">Нет магазинов</div>`; return; }
-  if (!$("#fnFrom").value) { const [a, b] = fnRange(localStorage.getItem("fnP") || "30"); $("#fnFrom").value = a; $("#fnTo").value = b; }
-  if (FN.shop !== code) { FN.edited.clear(); FN.costs = null; }
-  FN.shop = code;
-  const [d] = await Promise.all([
-    api("/api/finance", { shop: code, from: $("#fnFrom").value, to: $("#fnTo").value, level: $("#fnLevel").value }),
-    FN.costs ? null : loadCosts(),
-  ]);
+  if (FN.shop !== code) {
+    FN.shop = code;
+    FN.edited.clear();
+    FN.costs = null;
+    $("#fnCosts").textContent = "";
+    $("#fnPaste").classList.add("hidden");
+    $("#fnPasteText").value = $("#fnCostQ").value = $("#fnPasteNote").textContent = "";
+    $("#fnCostSave").disabled = $("#fnPasteApply").disabled = true;
+    $("#fnCostSave").textContent = "Сохранить";
+  }
+  FN.data = null;
+  for (const id of ["#fnLoaded", "#fnKpi", "#fnItems", "#fnPL"]) $(id).textContent = "";
+  reportStatus("#fnStatus");
+  if (!code) { $("#fnPL").textContent = "Нет магазинов"; return; }
+  if (!$("#fnFrom").value && !$("#fnTo").value) {
+    [$("#fnFrom").value, $("#fnTo").value] = fnRange(localStorage.getItem("fnP") || "30");
+  }
+  const from = $("#fnFrom").value, to = $("#fnTo").value;
+  fnMonthOptions(FN.loadedFrom?.[code]);
+  $$("#fnPeriod [data-p]").forEach(b => b.classList.toggle("on", fnRange(b.dataset.p).join() === [from, to].join()));
+  if (!FN.costs && FN.costShop !== code) loadCosts();
+  if (!from || !to || from > to) {
+    $("#fnPL").textContent = "Укажите период, в котором начало не позже конца.";
+    return;
+  }
+  const caption = shopName(code) + " · " + fmtDate(from) + " – " + fmtDate(to);
+  reportStatus("#fnStatus", "Загружаем финансы · " + caption);
+  await new Promise(resolve => setTimeout(resolve, 75));
   if (seq !== financeSeq) return;
+  financeRequest = new AbortController();
+  let d;
+  try {
+    d = await api("/api/finance", { shop: code, from, to, level: $("#fnLevel").value }, financeRequest.signal);
+  } catch (err) {
+    if (seq !== financeSeq) return;
+    reportStatus("#fnStatus");
+    $("#fnPL").textContent = "Не удалось загрузить отчёт. " + err.message;
+    throw err;
+  }
+  if (seq !== financeSeq) return;
+  reportStatus("#fnStatus");
   if (d.waiting || d.notice) {
-    FN.data = null;
-    fnMonthOptions(null);
-    $$("#fnPeriod [data-p]").forEach((b) => { const [a, z] = fnRange(b.dataset.p); b.classList.toggle("on", a === $("#fnFrom").value && z === $("#fnTo").value); });
-    for (const id of ["#fnLoaded", "#fnKpi", "#fnItems"]) $(id).textContent = "";
-    $("#fnPL").textContent = d.waiting || d.notice;
+    if (d.waiting) reportStatus("#fnStatus", caption + " · " + d.waiting, d.done, d.total);
+    else $("#fnPL").textContent = d.notice;
     if (d.waiting) {
       const retry = () => {
         if (seq !== financeSeq) return;
@@ -81,13 +99,14 @@ async function fetchFinance(seq) {
     }
     return;
   }
+  FN.loadedFrom ??= {};
+  FN.loadedFrom[code] = d.summary.loaded_from;
   FN.data = d;
   renderFinance();
 }
 
 function renderFinance() {
   const s = FN.data.summary, t = s.tax_settings;
-  $$("#fnPeriod [data-p]").forEach((b) => { const [a, z] = fnRange(b.dataset.p); b.classList.toggle("on", a === $("#fnFrom").value && z === $("#fnTo").value); });
   fnMonthOptions(s.loaded_from);
   $("#fnLoaded").textContent = s.loaded_from ? `начисления загружены с ${fmtDate(s.loaded_from)} по ${fmtDate(s.loaded_to)}` : "";
   if (FN.data.missing) $("#fnLoaded").textContent += " · Дней без загрузки за период — " + FN.data.missing;
@@ -130,10 +149,24 @@ function renderFnItems() {
 // ---------------- себестоимость ----------------
 async function loadCosts() {
   const shop = FN.shop;
-  const d = await api("/api/finance/costs", { shop });
-  if (FN.shop !== shop) return;
-  FN.costs = d.items;
-  renderCosts();
+  FN.costRequest?.abort();
+  const request = new AbortController();
+  FN.costRequest = request;
+  FN.costShop = shop;
+  $("#fnCosts").innerHTML = "<tbody><tr><td>Загружаем себестоимость…</td></tr></tbody>";
+  try {
+    const d = await api("/api/finance/costs", { shop }, request.signal);
+    if (FN.shop !== shop || request.signal.aborted) return;
+    FN.costs = d.items;
+    $("#fnPasteApply").disabled = false;
+    renderCosts();
+  } catch (err) {
+    if (request.signal.aborted || FN.shop !== shop) return;
+    $("#fnCosts").innerHTML = '<tbody><tr><td>Себестоимость не загрузилась. <button class="btn soft">Повторить</button></td></tr></tbody>';
+    $("#fnCosts button").onclick = loadCosts;
+  } finally {
+    if (FN.costRequest === request) FN.costShop = null;
+  }
 }
 function renderCosts() {
   if (!FN.costs) return;
@@ -167,7 +200,9 @@ $("#fnCostQ").addEventListener("input", renderCosts);
 $("#fnCostSave").addEventListener("click", async () => {
   try {
     const items = [...FN.edited.entries()].map(([sku, cost]) => ({ sku, cost }));
-    await api("/api/finance/costs/save", { shop: FN.shop, items });
+    const shop = FN.shop, request = FN.costRequest;
+    await api("/api/finance/costs/save", { shop, items });
+    if (FN.shop !== shop || request !== FN.costRequest) return;
     FN.edited.clear(); FN.costs = null;
     toast("Себестоимость сохранена — прибыль пересчитывается");
     await loadFinance();

@@ -545,7 +545,8 @@ def api_finance(b):
             return {"notice": "За выбранный период начисления ещё не загружены."}
         amounts, pending = finance_precompute.read(*args)
         if pending:
-            return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending}
+            return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending,
+                    "done": info["n"] - pending, "total": info["n"]}
         days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
         return {"summary": finance.summary(*args, prepared=amounts),
                 "items": finance.by_items(*args, b.get("level") or "group"),
