@@ -300,6 +300,7 @@ main { padding-bottom: 60px; }
 .pick-pop input[type=search] { width: 100%; padding: 9px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--field); }
 .pick-acts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 4px; font-size: 13px; }
 .pick-acts .link { white-space: nowrap; }
+.pick-acts .link.on { font-weight: 700; text-decoration: underline; }
 .pick-acts #anPickN { margin-left: auto; }
 .pick-list { max-height: 360px; overflow-y: auto; }
 .pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: var(--r-sm); cursor: pointer; }
