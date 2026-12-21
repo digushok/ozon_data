@@ -11,7 +11,11 @@
   Запись — только `db.upsert` по естественному ключу (повторный сбор не плодит дубли).
 - Новый блок сбора = модуль в `ozondata/collectors/` с `register(Collector(...))`, импорт в `load_all()`,
   проба доступа в `probe.py`, ответ в `mock.py`, тест в `tests/`.
-- Новый показатель для «Аналитики» = колонка в `mart_daily_sku` + расчёт в `mart.rebuild` + строка в `mart.METRICS`.
+- Новый показатель для «Аналитики» = колонка в `mart_daily_sku` + расчёт в `mart.rebuild` + строка в `mart.METRICS`
+  + место в `mart.THEMES` (тема, короткое название плитки, куда хорошо). Вкладка: темы → плитки (`mart.overview`,
+  `/api/analytics/overview`) → один график (второй показатель — шкала справа) → таблица; свой график на каждый
+  показатель не возвращать (просьба владельца 21.12.2026).
+- Оформление — `static/strict.css` поверх `style.css`, как в «Поставках» (шрифт Inter, рамки), но цвет зелёный.
 - Журнал событий — `ozondata/events.py` (новый детектор = функция detect_* в `rebuild`), скидка Озона —
   `ozondata/discount.py`; оба пересчитываются после сбора (`runner.derived`), пороги — в `config.DEFAULT_SETTINGS`.
 - Финансы — сбор `collectors/finance.py` (начисления по дням), расчёт `ozondata/finance.py` (статьи, себестоимость

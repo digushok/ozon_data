@@ -690,8 +690,6 @@ function renameInAnalytics(shop, from, to) {
       localStorage.removeItem(k);
     }
   }
-  const gs = $("#anGroup");
-  if (gs.value === from) { gs.add(new Option(to, to)); gs.value = to; }
 }
 
 $("#grpRename").addEventListener("click", async () => {

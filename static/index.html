@@ -9,8 +9,9 @@
 <title>Статистика Ozon</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#0e8a6d">
+<meta name="theme-color" content="#ffffff">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="strict.css">
 </head>
 <body>
 <header class="top">
@@ -20,9 +21,9 @@
       <button data-tab="overview" class="on">Обзор</button>
       <button data-tab="analytics">Аналитика</button>
       <button data-tab="finance">Финансы</button>
-      <button data-tab="data">Данные</button>
-      <button data-tab="events">События</button>
       <button data-tab="discount">Скидка</button>
+      <button data-tab="events">События</button>
+      <button data-tab="data">Данные</button>
       <div class="more" id="tabMore">
         <button type="button" class="more-btn" id="tabMoreBtn" aria-expanded="false">Ещё ▾</button>
         <div class="more-menu hidden" id="tabMoreMenu">
@@ -39,10 +40,10 @@
     <button data-tab="overview">Обзор</button>
     <button data-tab="analytics">Аналитика</button>
     <button data-tab="finance">Финансы</button>
-    <button data-tab="data">Данные</button>
-    <button data-tab="groups">Группы SKU</button>
-    <button data-tab="events">События</button>
     <button data-tab="discount">Скидка</button>
+    <button data-tab="events">События</button>
+    <button data-tab="groups">Группы SKU</button>
+    <button data-tab="data">Данные</button>
     <button data-tab="journal">Журнал</button>
     <button data-tab="settings">Настройки</button>
   </nav>
@@ -87,38 +88,47 @@
       <label class="inl">С <input type="date" id="anFrom"></label>
       <label class="inl">по <input type="date" id="anTo"></label>
       <div class="picker">
-        <button class="pick-btn met-btn" id="anMetBtn" title="Какие показатели показать: до 4, каждый — своим графиком со своей шкалой">Показатели</button>
-        <div class="pick-pop hidden" id="anMetPop">
-          <input id="anMetQ" type="search" placeholder="Поиск показателя" autocomplete="off">
-          <div class="pick-acts"><span class="link" data-act="one">Оставить один</span><span class="muted small" id="anMetN"></span></div>
-          <div class="pick-list" id="anMetList"></div>
-        </div>
-      </div>
-      <select id="anGroup" class="pill-select" title="Группа SKU" hidden></select>
-      <div class="picker">
         <button class="pick-btn" id="anPickBtn" title="Какие товары показать на графике и в таблице">Товары</button>
         <div class="pick-pop hidden" id="anPop">
           <input id="anPickQ" type="search" placeholder="Поиск: название, артикул, SKU или группа" autocomplete="off">
-          <div class="pick-acts"><span class="link" data-act="all" title="Все товары вместе — одной линией «Итого»">Все товары вместе</span><span class="link" data-act="top">Топ-8 товаров</span><span class="link" data-act="groups">Все группы линиями</span><span class="link" data-act="clear">Очистить</span><span class="muted small" id="anPickN"></span></div>
+          <div class="pick-acts"><span class="link" data-act="all" title="Все товары вместе — одной линией «Итого»">Все товары вместе</span><span class="link" data-act="top">Топ-8 товаров</span><span class="link" data-act="groups">Все группы линиями</span><span class="muted small" id="anPickN"></span></div>
           <div class="pick-list" id="anPickList"></div>
         </div>
       </div>
     </div>
-    <div class="report-status" id="anStatus" role="status" hidden></div>
-    <p class="muted small" id="anScheme" style="margin:-6px 0 12px"></p>
+    <div class="an-load"><div class="report-status" id="anStatus" role="status" hidden></div></div>
+    <div class="an-themes">
+      <div class="an-th" id="anThemes"></div>
+      <div class="picker">
+        <button class="btn an-find" id="anMetBtn">Все показатели</button>
+        <div class="pick-pop an-met hidden" id="anMetPop">
+          <div class="pick-h" id="anMetH"></div>
+          <input id="anMetQ" type="search" placeholder="Найти показатель" autocomplete="off">
+          <div class="pick-list" id="anMetList"></div>
+        </div>
+      </div>
+    </div>
+    <div class="an-tiles" id="anTiles"></div>
+    <div class="an-note"><span class="muted small" id="anCmpNote"></span><button class="link small hidden" id="anMore"></button></div>
     <div class="card">
-      <div class="card-h"><div><h2 id="anTitle">—</h2><p class="sub" id="anSub"></p><p class="small part-msg hidden" id="anPartial"></p></div>
-        <div class="actions"><button class="btn ghost" id="anCsv" title="Таблица ниже в CSV">CSV</button></div>
+      <div class="card-h"><div><h2 id="anTitle">—</h2><p class="sub" id="anSub"></p></div>
+        <div class="actions">
+          <div class="picker"><button class="btn" id="anCmpBtn">+ Сравнить с показателем</button></div>
+          <button class="btn ghost hidden" id="anCmpOff" title="Убрать второй показатель" aria-label="Убрать второй показатель">×</button>
+        </div>
       </div>
       <div id="anChart" class="chart"></div>
       <div id="anLegend" class="chart-legend"></div>
+      <p class="small part-msg hidden" id="anPartial"></p>
     </div>
     <div class="card">
-      <div class="card-h"><div><h2>Товар × день</h2><div class="seg tbl-m" id="anTblM"></div><p class="sub">По умолчанию — все товары вместе (строка «Итого»). Отдельные товары и группы — кнопкой «Товары» вверху (до 20); на графике — первые 8. Группа одной линией считается как «Итого», но по товарам группы. Чем темнее ячейка, тем больше значение.</p></div></div>
+      <div class="card-h"><div><h2>По дням и товарам</h2><p class="sub">Чем темнее ячейка, тем больше значение. Отдельные товары и группы выбираются кнопкой «Товары» вверху, до 20.</p></div>
+        <div class="actions"><div class="seg tbl-m" id="anTblM"></div><button class="btn" id="anCsv" title="Скачать эту таблицу для Excel">Скачать CSV</button></div></div>
       <div class="scroll" id="anTable"></div>
       <div class="pcards" id="anCards"></div>
     </div>
-    <p class="muted small">ДРР считается по рекламе, которую Озон относит к товару («оплата за клик» и «оплата за заказ»); баннеры и расход без товара — в таблице hist_ad_campaign_day. Показатели заказов (доля оплат картой Ozon Банка, Premium, средняя цена, отмены) — по выбранным в «Настройках» схемам. Финансы, остатки, рейтинг и отзывы появятся в списке показателей по мере подключения следующих блоков.</p>
+    <p class="muted small" id="anScheme"></p>
+    <p class="muted small">ДРР считается по рекламе, которую Озон относит к товару («оплата за клик» и «оплата за заказ»); баннеры и расход без товара — в таблице hist_ad_campaign_day. Показатели заказов (доля оплат картой Ozon Банка, Premium, средняя цена, отмены) — по выбранным в «Настройках» схемам.</p>
   </section>
 
   <!-- ======================= ДАННЫЕ ======================= -->

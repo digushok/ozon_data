@@ -372,15 +372,9 @@ main { padding-bottom: 60px; }
   .gb-it .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 /* ---------- аналитика: несколько показателей ---------- */
-.met-btn { width: 300px; }
 .pick-row.met { padding: 7px 8px; }
 .pick-row.met .mn { flex: 1; font-size: 13px; }
-.pick-row em, .ph em, .tbl-m em { font-style: normal; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; margin-right: 6px; vertical-align: 1px; }
-.chart .panel { position: relative; }
-.chart .panel + .panel { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
-.chart .ph { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 0 0 2px 4px; font-size: 13px; }
-.chart .ph span { color: var(--muted); font-size: 12px; }
-.chart .empty.sm { padding: 26px 0; }
+.pick-row em { font-style: normal; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; margin-right: 6px; vertical-align: 1px; }
 .chart .sr { transition: opacity .15s; }
 .chart .sr.dim { opacity: .13; }
 .chart .sr.hi path { stroke-width: 3.5; }
@@ -622,5 +616,4 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
 #dsSummary .kpis { margin:10px 0 16px }
 #dsGroup { max-width:min(52vw, 360px) }
 #dsCompareLabel:not([hidden]) { display:block; margin:14px 0 6px }
-#tab-analytics.loading .card, #tab-analytics.loading #anScheme,
 #tab-discount.loading .card:not(:first-child) { visibility:hidden }
