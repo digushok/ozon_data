@@ -372,6 +372,8 @@ def api_analytics_meta(b):
         args.append(shop)
     return {"metrics": [{"id": m[0], "title": m[1], "unit": m[2],
                          "agg": "ratio" if isinstance(m[3], tuple) else m[3]} for m in mart.METRICS],
+            "themes": [{"title": t, "metrics": [{"id": m, "short": short, "good": good} for m, short, good in ms]}
+                       for t, ms in mart.THEMES],
             "skus": db.rows(q + " ORDER BY group_key, sku", args)}
 
 
@@ -385,6 +387,12 @@ def api_analytics(b):
     from . import mart
     return mart.series(b.get("shop") or None, b["metric"], b["from"], b["to"], b.get("skus") or None,
                        b.get("group") or None, config.settings()["schemes"])
+
+
+def api_analytics_overview(b):
+    from . import mart
+    return mart.overview(b.get("shop") or None, b["metrics"], b["from"], b["to"], b.get("keys") or None,
+                         config.settings()["schemes"])
 
 
 def api_settings(b):
@@ -625,7 +633,8 @@ ROUTES = {
     "/api/competitors": api_competitors, "/api/competitor/save": api_competitor_save,
     "/api/competitor/active": api_competitor_active, "/api/competitor/note": api_competitor_note,
     "/api/competitor/delete": api_competitor_delete,
-    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics, "/api/yesterday": api_yesterday,
+    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
+    "/api/analytics/overview": api_analytics_overview, "/api/yesterday": api_yesterday,
     "/api/settings": api_settings, "/api/log": api_log,
     "/api/events": api_events, "/api/event/save": api_event_save, "/api/event/delete": api_event_delete,
     "/api/discount": api_discount, "/api/discount/launch": api_discount_launch,

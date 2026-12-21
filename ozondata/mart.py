@@ -112,6 +112,63 @@ METRICS = [
 ]
 METRIC_BY_ID = {m[0]: m for m in METRICS}
 
+# Темы «Аналитики»: каждый показатель — ровно в одной теме (проверяет tests/test_overview.py). Первые 8 — плитки,
+# остальные — под «Ещё показатели». (показатель, короткое название, куда хорошо: 1 — рост, -1 — снижение, 0 — нейтрально)
+THEMES = [
+    ("Продажи", [
+        ("revenue", "Заказано, ₽", 1), ("ordered_units", "Заказано, шт", 1),
+        ("orders_net_sum", "После отмен и возвратов, ₽", 1), ("order_price_avg", "Средняя цена в заказе", 0),
+        ("cancel_share", "Доля отмен", -1), ("session_view", "Посетители", 1),
+        ("hits_tocart", "Добавления в корзину", 1), ("conv_tocart", "Конверсия в корзину", 1),
+        ("hits_view", "Показы", 1), ("position_category", "Позиция в поиске", -1),
+        ("orders_qty", "Заказы без отмен, шт", 1), ("orders_sum", "Заказы без отмен, ₽", 1),
+        ("orders_returned_sum", "Потом вернули, ₽", -1), ("multi_item_share", "Штук из заказов на 2+ шт", 0)]),
+    ("Реклама", [
+        ("ads_expense", "Расход на рекламу", 0), ("drr_total", "ДРР общий", -1),
+        ("drr_net", "ДРР после отмен и возвратов", -1), ("drr_ads", "ДРР по рекламным заказам", -1),
+        ("ads_sales", "Заказы из рекламы, ₽", 1), ("ads_share", "Доля заказов из рекламы", 0),
+        ("ads_clicks", "Клики в рекламе", 1), ("ads_expense_cpo", "Оплата за заказ", 0),
+        ("ads_expense_cpc", "Оплата за клик", 0), ("ads_expense_search", "Продвижение в поиске", 0),
+        ("ads_expense_banner", "Трафареты", 0)]),
+    ("Цены и скидка", [
+        ("price_eod", "Цена продавца без акций", 0), ("seller_price_avg", "Цена с акциями продавца", 0),
+        ("customer_order_price_avg", "Платит покупатель, за шт", 0),
+        ("ozon_discount_orders_pct", "Скидка Озона в заказах", 1),
+        ("customer_paid_share", "Платит, % от цены продавца", 0), ("color_index_score_eod", "Индекс цены Озона", 1),
+        ("ozon_actions", "Акций Озона на товар", 0), ("action_price_min", "Цена по акции Озона", 0),
+        ("customer_price_avg", "Цена покупателя за день", 0), ("buyer_share_avg", "Цена покупателя / продавца", 0),
+        ("ozon_discount_pct_eod", "Скидка Озона по снимку цен", 1),
+        ("buyer_discount_orders_pct", "Вся скидка от зачёркнутой", 0), ("old_price_eod", "Зачёркнутая цена", 0),
+        ("min_price_eod", "Минимальная цена", 0), ("idx_ozon_value_eod", "Индекс к конкурентам Ozon", -1),
+        ("idx_external_value_eod", "Индекс к другим площадкам", -1), ("price_changes", "Смен цены", 0),
+        ("action_days", "Дней подряд в акциях", 0), ("boost_max", "Бустинг в акциях", 0),
+        ("elastic_boost", "Эластичный бустинг", 0), ("action_units_share", "Продано с акцией Озона", 0)]),
+    ("Остатки", [
+        ("stock_available", "Остаток FBO, шт", 0), ("stock_idc", "Хватит на дней", 0),
+        ("stock_clusters", "Кластеров с остатком", 1), ("local_index", "Локальные продажи", 1),
+        ("local_overpayment", "Переплата за логистику", -1), ("shop_localization", "Локализация магазина", 1),
+        ("top_cluster_share", "Доля главного кластера", 0), ("clusters_to_count", "Кластеров доставки", 0)]),
+    ("Прибыль", [
+        ("profit", "Чистая прибыль", 1), ("profit_margin", "Рентабельность", 1),
+        ("fin_revenue", "Продажи минус возвраты, ₽", 1), ("fin_payout", "Начислено Озоном", 1),
+        ("fin_commission", "Комиссия Озона", 0), ("fin_logistics", "Логистика", 0),
+        ("cogs", "Себестоимость", 0), ("tax", "Налог", 0),
+        ("fin_qty", "Продано минус возвраты, шт", 1), ("fin_services", "Прочие услуги Озона", 0),
+        ("fin_points", "Баллы за скидки", 0), ("fin_partner", "Партнёрские программы", 0),
+        ("orders_payout", "Выплата по заказам", 1), ("orders_commission", "Комиссия по заказам", 0)]),
+    ("Карточка и покупатели", [
+        ("product_rating", "Оценка товара", 1), ("product_reviews_new", "Новые отзывы", 0),
+        ("product_reviews", "Отзывов всего", 0), ("content_rating", "Контент-рейтинг", 1),
+        ("questions_new", "Новые вопросы", 0), ("ozon_bank_share", "Платят картой Ozon Банка", 0),
+        ("premium_share", "Покупатели с Premium", 0), ("shop_review_avg", "Оценка товаров магазина", 1),
+        ("questions_total", "Вопросов всего", 0), ("shop_price_green", "Рейтинг: выгодные цены", 1),
+        ("paid_known_share", "Известна цена покупателя", 0), ("card_age_days", "Возраст карточки, дней", 0)]),
+    ("Конкуренты WB", [
+        ("comp_wb_median", "Медиана цен", 0), ("comp_wb_min", "Минимальная цена", 0),
+        ("comp_wb_gap_median", "Наша цена к медиане", 0), ("comp_wb_count", "Конкурентов с ценой", 0),
+        ("comp_wb_in_stock", "Конкурентов в наличии", 0), ("comp_wb_in_stock_change", "Изменение в наличии", 0)]),
+]
+
 
 def _days(date_from, date_to):
     d, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
@@ -823,6 +880,94 @@ def series(shop, metric, date_from, date_to, skus=None, group=None, schemes=None
     return {"metric": metric, "dates": dates, "items": out, "summary": summary, "groups": groups,
             "schemes": list(schemes or []), "schemes_unknown": no_data, "partial": partial,
             "partial_excluded": bool(skip)}
+
+
+def _key_filter(keys):
+    """Условие по выбранным в «Аналитике» товарам («магазин:SKU») и группам («g:магазин:группа»)."""
+    parts, args = [], []
+    for k in keys:
+        if k.startswith("g:"):
+            _, kshop, group = k.split(":", 2)
+            parts.append("(shop=? AND group_key=?)")
+            args += [kshop, group]
+        else:
+            kshop, sku = k.rsplit(":", 1)
+            parts.append("(shop=? AND sku=?)")
+            args += [kshop, int(sku)]
+    return " AND (%s)" % " OR ".join(parts), args
+
+
+def overview(shop, metrics, date_from, date_to, keys=None, schemes=None):
+    """Плитки «Аналитики»: по каждому показателю итог за период, значения по дням и сравнение с прошлым периодом.
+
+    Итог считается так же, как «Итого» в series. Сравнение — по полным дням: сегодняшний день не берётся, прошлый
+    период — столько же дней прямо перед началом. Если за прошлый период данных заметно меньше, сравнения нет.
+    """
+    today = config.now_msk().strftime("%Y-%m-%d")
+    yesterday = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+    cmp_to = min(date_to, yesterday)
+    d0 = datetime.strptime(date_from, "%Y-%m-%d")
+    n_days = max(0, (datetime.strptime(cmp_to, "%Y-%m-%d") - d0).days + 1)
+    prev_from = (d0 - timedelta(days=n_days)).strftime("%Y-%m-%d")
+    defs = [(m, METRIC_BY_ID[m][3]) for m in metrics]
+    cols = sorted({c for m, agg in defs for c in (agg[1:3] if isinstance(agg, tuple) else (m,))})
+    q = "SELECT date_msk%s FROM mart_daily_sku WHERE date_msk BETWEEN ? AND ?" % "".join(", " + c for c in cols)
+    args = [prev_from, date_to]
+    if shop:
+        q += " AND shop=?"
+        args.append(shop)
+    if keys:
+        ksql, kargs = _key_filter(keys)
+        q += ksql
+        args += kargs
+    fsql, fargs, _ = scheme_filter(schemes)
+    # показатель → день → [сумма, сумма знаменателя, сколько значений]
+    acc = {m: {} for m in metrics}
+    seen = set()
+    for r in db.stream(q + fsql, args + fargs):
+        day = r["date_msk"]
+        seen.add(day)
+        for m, agg in defs:
+            if isinstance(agg, tuple):
+                num, den = r[agg[1]], r[agg[2]]
+                if num is None and den is None:
+                    continue
+            else:
+                num, den = r[m], 0
+                if num is None:
+                    continue
+            a = acc[m].setdefault(day, [0, 0, 0])
+            a[0] += num or 0
+            a[1] += den or 0
+            a[2] += 1
+
+    def value(agg, a):
+        if isinstance(agg, tuple):
+            return round(a[0] / a[1] * (agg[3] if len(agg) > 3 else 100), 2) if a[1] else None
+        if not a[2]:
+            return None
+        return a[0] / a[2] if agg == "avg" else a[0]
+
+    def total(agg, parts):
+        if agg == "level":
+            return sum(a[0] for a in parts) / len(parts) if parts else None
+        return value(agg, [sum(a[i] for a in parts) for i in range(3)])
+
+    out = {}
+    current = [d for d in seen if d >= date_from]
+    for m, agg in defs:
+        by_day = acc[m]
+        skip = today if isinstance(agg, tuple) and today in current and len(current) > 1 else None
+        values = {d: value(agg, by_day[d]) for d in sorted(by_day) if d >= date_from}
+        cur = [d for d in by_day if date_from <= d <= cmp_to]
+        prev = [d for d in by_day if d < date_from]
+        enough = cur and len(prev) >= 0.9 * len(cur)
+        out[m] = {"total": total(agg, [a for d, a in by_day.items() if d >= date_from and d != skip]),
+                  "values": {d: v for d, v in values.items() if v is not None},
+                  "cmp": total(agg, [by_day[d] for d in cur]) if enough else None,
+                  "prev": total(agg, [by_day[d] for d in prev]) if enough else None}
+    return {"metrics": out, "days": n_days, "prev_from": prev_from if n_days else None,
+            "prev_to": (d0 - timedelta(days=1)).strftime("%Y-%m-%d") if n_days else None}
 
 
 def _data_until(shop, day):
