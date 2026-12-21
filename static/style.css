@@ -568,12 +568,27 @@ table.cmp .cmp-note { width: 100%; max-width: 320px; margin-top: 4px; font-size:
 table.cmp .nowrap { white-space: nowrap; }
 
 /* шкала хода: сбор, проверка доступа, резервная копия */
-.prog { margin: 8px 0 10px; }
-.prog-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; color: var(--ink2); }
-.prog-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.prog-pct { font-variant-numeric: tabular-nums; color: var(--ink, inherit); }
-.pbar { height: 8px; border-radius: 999px; background: var(--field); overflow: hidden; margin: 5px 0 4px; }
-.pbar > i { display: block; height: 100%; border-radius: inherit; background: var(--run); transition: width 1.4s linear; }
+/* ===== Единая шкала прогресса — одинаковая во всех программах Ozon (Поставки, Статистика, Аналитика, Характеристики) =====
+   .pg — карточка: заголовок «что делаю · подробность · NN%», полоса, «прошло · осталось ~». .pg.flat — без рамки (внутри карточки).
+   Цвет — акцент программы: --pg-accent в :root (нет — синий Озона). Полоса без процентов (.indet) — бегущая: работа идёт, сколько осталось, неизвестно. .ok — готово, .err — ошибка. */
+.pg { --pg: var(--pg-accent, #005bff); background: #fff; border: 1px solid #e3e6ee; border-radius: 12px; padding: 10px 14px; margin: 8px 0; text-align: left; }
+.pg.flat { background: none; border: 0; border-radius: 0; padding: 0; }
+.pg-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; line-height: 1.35; }
+.pg-h > b:first-child { font-weight: 600; color: #1a1d24; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+.pg-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5d6475; }
+.pg-pct { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--pg); }
+.pg-bar { position: relative; height: 8px; border-radius: 999px; background: #e8ecf3; overflow: hidden; margin: 7px 0 5px; }
+.pg-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--pg); transition: width .6s linear; }
+.pg-bar.indet > i { position: absolute; left: 0; top: 0; width: 34% !important; animation: pg-run 1.4s ease-in-out infinite; }
+.pg.ok .pg-bar > i { background: #1a9b5b; } .pg.ok .pg-pct { color: #1a9b5b; }
+.pg.err .pg-bar > i { background: #d64545; } .pg.err .pg-pct { color: #d64545; }
+.pg-t { font-size: 12px; color: #7a8191; font-variant-numeric: tabular-nums; }
+.pg-x { margin-left: 8px; font-size: 12px; color: #5d6475; cursor: pointer; text-decoration: underline; }
+@keyframes pg-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .pg-bar > i { transition: none; } .pg-bar.indet > i { animation: none; width: 100% !important; opacity: .35; } }
+@media (max-width: 620px) { .pg { padding: 9px 11px; } .pg-h { flex-wrap: wrap; } .pg-h > span { flex-basis: 100%; order: 3; white-space: normal; } }
+/* ===== конец единой шкалы ===== */
+:root { --pg-accent: #0e8a6d; }   /* Статистика — зелёная, как вся программа */
 
 /* Телефон: выпадающие списки и строки сведений не шире экрана (Обзор — «Что собрать», Данные — таблица, Скидка) */
 @media (max-width: 700px) {
@@ -603,7 +618,7 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
 @media (min-width: 701px) { #collectWhat { width: 300px; max-width: 300px; } }
 
 .report-status:not([hidden]) { display:flex; align-items:center; gap:12px; padding:14px 0; flex-wrap:wrap }
-.report-status progress { width:min(190px, 45vw); height:9px; accent-color:#257de0 }
+.report-status .pg { flex: 1 1 320px; max-width: 560px; }
 #dsSummary .kpis { margin:10px 0 16px }
 #dsGroup { max-width:min(52vw, 360px) }
 #dsCompareLabel:not([hidden]) { display:block; margin:14px 0 6px }
