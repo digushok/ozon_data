@@ -99,7 +99,7 @@
         <button class="pick-btn" id="anPickBtn" title="Какие товары показать на графике и в таблице">Товары</button>
         <div class="pick-pop hidden" id="anPop">
           <input id="anPickQ" type="search" placeholder="Поиск: название, артикул, SKU или группа" autocomplete="off">
-          <div class="pick-acts"><span class="link" data-act="top">Топ-8 товаров</span><span class="link" data-act="groups">Все группы линиями</span><span class="link" data-act="clear">Очистить</span><span class="muted small" id="anPickN"></span></div>
+          <div class="pick-acts"><span class="link" data-act="all">Все товары</span><span class="link" data-act="top">Топ-8 товаров</span><span class="link" data-act="groups">Все группы линиями</span><span class="link" data-act="clear">Очистить</span><span class="muted small" id="anPickN"></span></div>
           <div class="pick-list" id="anPickList"></div>
         </div>
       </div>
@@ -114,7 +114,7 @@
       <div id="anLegend" class="chart-legend"></div>
     </div>
     <div class="card">
-      <div class="card-h"><div><h2>Товар × день</h2><div class="seg tbl-m" id="anTblM"></div><p class="sub">Выбранные товары и группы (кнопка «Товары» вверху, до 20; на графике — первые 8). Группа одной линией считается как «Итого», но по товарам группы. Чем темнее ячейка, тем больше значение.</p></div></div>
+      <div class="card-h"><div><h2>Товар × день</h2><div class="seg tbl-m" id="anTblM"></div><p class="sub">По умолчанию — все товары; свои товары и группы — кнопкой «Товары» вверху (до 20). На графике — первые 8. Группа одной линией считается как «Итого», но по товарам группы. Чем темнее ячейка, тем больше значение.</p></div></div>
       <div class="scroll" id="anTable"></div>
       <div class="pcards" id="anCards"></div>
     </div>
