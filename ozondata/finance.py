@@ -256,6 +256,10 @@ def summary(shop, date_from, date_to, prepared=None):
     total, no_sku = b["_total"], b["_no_sku"]
     m = db.rows("""SELECT SUM(cogs) cogs, SUM(cogs_missing_qty) miss, SUM(ads_expense) ads, SUM(fin_qty) q
                    FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, date_from, date_to))[0]
+    # Товары (SKU), у которых за период продано без себестоимости: «не задана у 3 510 шт» читалось как 3 510 товаров.
+    miss_skus = [r["sku"] for r in db.rows("""SELECT sku FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ?
+                                               GROUP BY sku HAVING SUM(cogs_missing_qty) > 0 ORDER BY sku""",
+                                            (shop, date_from, date_to))]
     ads_in_acc = abs(b["ads"]) >= 0.01
     perf_ads = 0.0 if ads_in_acc else (m["ads"] or 0.0)
     cogs = m["cogs"] or 0.0
@@ -274,6 +278,7 @@ def summary(shop, date_from, date_to, prepared=None):
     return {"shop": shop, "from": date_from, "to": date_to, "lines": rows, "payout": round(total, 2),
             "no_sku": round(no_sku, 2), "ads_in_accruals": ads_in_acc, "perf_ads": round(perf_ads, 2),
             "qty": round(m["q"] or 0, 2), "cogs": round(cogs, 2), "cogs_missing_qty": round(m["miss"] or 0, 2),
+            "cogs_missing_skus": miss_skus,
             "vat": round(vat, 2), "tax": round(tax, 2), "profit_before_tax": round(pbt, 2), "net": round(net, 2),
             "margin": round(net / rev * 100, 2) if rev else None, "tax_settings": t,
             "loaded_from": (db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=?", (shop,))[0]["d"]),
@@ -298,13 +303,25 @@ def by_items(shop, date_from, date_to, level="group"):
 
 
 def cost_list(shop):
+    """Все SKU магазина + проданные, которых нет в справочнике (старые карточки): иначе себестоимость им не вписать."""
     return db.rows("""SELECT s.sku, s.offer_id, p.name, g.group_key, c.cost, k.cost cabinet_cost,
                              (SELECT SUM(fin_qty) FROM mart_daily_sku m WHERE m.shop=s.shop AND m.sku=s.sku) sold
                       FROM dim_sku s LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
                       LEFT JOIN sku_groups g ON g.shop=s.shop AND g.sku=s.sku
                       LEFT JOIN dim_cost c ON c.shop=s.shop AND c.sku=s.sku
                       LEFT JOIN dim_cost_cabinet k ON k.shop=s.shop AND k.sku=s.sku AND k.cost > 0
-                      WHERE s.shop=? ORDER BY g.group_key, s.offer_id""", (shop,))
+                      WHERE s.shop=?
+                      UNION ALL
+                      SELECT m.sku, MAX(m.offer_id), MAX(m.name), MAX(COALESCE(g.group_key, m.group_key)), MAX(c.cost),
+                             MAX(k.cost), SUM(m.fin_qty)
+                      FROM mart_daily_sku m
+                      LEFT JOIN sku_groups g ON g.shop=m.shop AND g.sku=m.sku
+                      LEFT JOIN dim_cost c ON c.shop=m.shop AND c.sku=m.sku
+                      LEFT JOIN dim_cost_cabinet k ON k.shop=m.shop AND k.sku=m.sku AND k.cost > 0
+                      WHERE m.shop=? AND m.fin_qty IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM dim_sku s WHERE s.shop=m.shop AND s.sku=m.sku)
+                      GROUP BY m.sku
+                      ORDER BY 4, 2""", (shop, shop))
 
 
 def set_costs(shop, items):

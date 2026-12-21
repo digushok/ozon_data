@@ -127,14 +127,22 @@ class FinanceRunTest(DataTest):
         # без себестоимости и налога прибыль = перечислено
         s = finance.summary("M1", d0, d1)
         self.assertGreater(s["cogs_missing_qty"], 0)
+        self.assertEqual(s["cogs_missing_skus"], [9001, 9002, 9003])   # товары, а не штуки
         self.assertEqual(s["net"], s["payout"])
+        # проданный SKU, которого уже нет в справочнике (старая карточка), тоже можно заполнить
+        db.connect().execute("DELETE FROM dim_sku WHERE shop='M1' AND sku=9003")
+        lst = {x["sku"]: x for x in finance.cost_list("M1")}
+        self.assertIn(9003, lst)
+        self.assertGreater(lst[9003]["sold"], 0)
+        self.assertEqual(len(lst), len(finance.cost_list("M1")))
         # себестоимость и налог 6 % с выручки
         finance.set_costs("M1", [{"sku": 9001, "cost": "300"}, {"sku": 9002, "cost": 310}, {"sku": 9003, "cost": "250,5"}])
         shops.set_tax("M1", {"mode": "income", "rate": 6})
         finance.rebuild_mart("M1")
         s = finance.summary("M1", d0, d1)
         rev = s["lines"][0]["amount"]
-        self.assertEqual(s["cogs_missing_qty"], 0)
+        self.assertEqual((s["cogs_missing_qty"], s["cogs_missing_skus"]), (0, []))
+        self.assertEqual({x["sku"]: x["cost"] for x in finance.cost_list("M1")}[9003], 250.5)
         self.assertAlmostEqual(s["tax"], rev * .06, places=1)
         self.assertAlmostEqual(s["net"], s["payout"] - s["cogs"] - s["tax"], places=1)
         m_row = db.rows("""SELECT SUM(fin_qty) q, SUM(cogs) c FROM mart_daily_sku WHERE sku=9001

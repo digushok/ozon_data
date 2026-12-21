@@ -128,12 +128,16 @@ function renderFinance() {
   let h = s.lines.map((l) => row(l.title, l.amount, l.key === "revenue" ? "b" : "")).join("");
   h += row("Перечислил Озон итого", s.payout, "sum");
   if (!s.ads_in_accruals) h += row("Реклама из рекламного кабинета", -s.perf_ads, "", "Озон не списывал рекламу с баланса продавца — берём расход из рекламного кабинета");
-  h += row("Себестоимость", -s.cogs, "", s.cogs_missing_qty ? `<span class="warn-t">не задана у ${fmtN(s.cogs_missing_qty)} шт — заполните таблицу ниже</span>` : "");
+  const missN = (s.cogs_missing_skus || []).length;
+  h += row("Себестоимость", -s.cogs, "", missN ? `<span class="warn-t">не задана у ${fmtN(missN)} ${missN % 10 === 1 && missN % 100 !== 11 ? "товара" : "товаров"} (за период ими продано ${fmtN(s.cogs_missing_qty)} шт, без себестоимости прибыль завышена)</span> <span class="link small" id="fnMissShow">показать их</span>` : "");
   if (t.vat) h += row(`НДС ${fmtN(t.vat, 1)}%`, -s.vat, "", `Выручка без НДС — ${rub(rev - s.vat)}`);
   h += row(taxName, -s.tax);
   h += row("Чистая прибыль", s.net, "sum big");
   $("#fnPL").innerHTML = `<table class="grid pl-t"><tbody>${h}</tbody></table>` +
     (Math.abs(s.no_sku) >= 1 ? `<p class="muted small">Из них без привязки к товару (подписки, реклама и услуги по магазину): ${rub(s.no_sku)}.</p>` : "");
+  const ms = $("#fnMissShow");
+  if (ms) ms.onclick = () => { $("#fnCostMiss").checked = true; renderCosts(); $("#fnCosts").scrollIntoView({ behavior: "smooth", block: "start" }); };
+  if (!missN && $("#fnCostMiss").checked) { $("#fnCostMiss").checked = false; renderCosts(); }
   renderFnItems();
 }
 
@@ -172,7 +176,9 @@ async function loadCosts() {
 function renderCosts() {
   if (!FN.costs) return;
   const q = $("#fnCostQ").value.trim().toLowerCase();
-  const list = FN.costs.filter((c) => !q || [c.offer_id, c.name, String(c.sku), c.group_key].some((v) => (v || "").toLowerCase().includes(q)));
+  const miss = $("#fnCostMiss").checked ? new Set(FN.data?.summary?.cogs_missing_skus || []) : null;
+  const list = FN.costs.filter((c) => (!miss || miss.has(c.sku)) && (!q || [c.offer_id, c.name, String(c.sku), c.group_key].some((v) => (v || "").toLowerCase().includes(q))));
+  if (!list.length) { $("#fnCosts").innerHTML = `<tbody><tr class="empty"><td>${miss ? "У всех проданных за период товаров себестоимость есть" : "Ничего не найдено"}</td></tr></tbody>`; return; }
   const by = new Map();
   list.forEach((c) => { const g = c.group_key || "без группы"; if (!by.has(g)) by.set(g, []); by.get(g).push(c); });
   const val = (c) => (FN.edited.has(c.sku) ? FN.edited.get(c.sku) : c.cost ?? "");
@@ -198,6 +204,7 @@ $("#fnCosts").addEventListener("change", (e) => {
   renderCosts();
 });
 $("#fnCostQ").addEventListener("input", renderCosts);
+$("#fnCostMiss").addEventListener("change", renderCosts);
 $("#fnCostSave").addEventListener("click", async () => {
   try {
     const items = [...FN.edited.entries()].map(([sku, cost]) => ({ sku, cost }));
