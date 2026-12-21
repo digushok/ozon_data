@@ -21,15 +21,14 @@ const catOf = (id) => (METRIC_CATS.find(([, re]) => re.test(id)) || ["Друго
 // значения товара/группы по конкретному показателю
 const valOf = (mid, key) => AN.vals?.[mid]?.[key];
 const MAX_SEL = 20;      // в таблице — до 20 товаров (кроме «Все товары»)
-// «Все товары» — выбор по умолчанию: в таблице все товары, на графике первые 8 и «Итого».
+// «Все товары» — выбор по умолчанию: все товары вместе, одной линией «Итого» (без линий по товарам).
 // С этой версии прежний сохранённый выбор сбрасывается один раз, чтобы у всех открылись все товары.
 if (localStorage.getItem("anSelV") !== "all") {
   Object.keys(localStorage).filter((k) => k.startsWith("anSel:")).forEach((k) => localStorage.removeItem(k));
   localStorage.setItem("anSelV", "all");
 }
-// выбранные ключи: при «Все товары» — все товары по убыванию итога
-const allKeys = () => AN.data.items.slice().sort((a, b) => (b.total ?? -Infinity) - (a.total ?? -Infinity)).map((i) => i.key);
-const curSel = () => (AN.all ? allKeys() : AN.sel);
+// выбранные товары и группы; при «Все товары» отдельных нет — только общее «Итого»
+const curSel = () => (AN.all ? [] : AN.sel);
 const selItems = (tm) => curSel().map((k) => AN.byKey[k] && Object.assign({}, AN.byKey[k], valOf(tm, k) || { values: {}, total: null })).filter(Boolean);
 const MAX_LINES = 8;     // на графике — первые 8 (по числу цветов)
 const TOTAL_INK = "#3d4150";
@@ -74,7 +73,7 @@ function setAnalyticsMeta(meta) {
   const g0 = gs.value;
   const groups = [...new Set(AN.meta.skus.map((s) => s.group_key).filter(Boolean))].sort();
   gs.innerHTML = `<option value="">Все товары</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
-  gs.value = groups.includes(g0) ? g0 : "";
+  gs.value = "";   // отдельный фильтр группы убран: группы выбираются в «Товарах» («Линия группы»)
   if (!$("#anFrom").value) anRange(14);
 }
 
@@ -159,7 +158,7 @@ function renderAnSum() {
   const plural = (x, a, b, c) => (x % 10 === 1 && x % 100 !== 11 ? a : x % 10 >= 2 && x % 10 <= 4 && (x % 100 < 10 || x % 100 >= 20) ? b : c);
   const g = $("#anGroup").value;
   $("#anSumT").textContent = [`${AN.data.dates.length} дн`, n === 1 ? metaOf(AN.metrics[0]).title : `${n} ${plural(n, "показатель", "показателя", "показателей")}`,
-    g ? "группа " + g : null, AN.all ? "все товары" : `${k} ${plural(k, "товар", "товара", "товаров")}`].filter(Boolean).join(" · ");
+    g ? "группа " + g : null, AN.all ? "все товары вместе" : `${k} ${plural(k, "товар", "товара", "товаров")}`].filter(Boolean).join(" · ");
 }
 function openSheet(open) {
   $("#tab-analytics").classList.toggle("sheet-open", open);
@@ -230,7 +229,7 @@ function renderSelection() {
   localStorage.setItem(selKey(), JSON.stringify(AN.all ? "all" : AN.sel));
   const n = AN.sel.length;
   const ng = AN.sel.filter((k) => AN.byKey[k]?.is_group).length;
-  $("#anPickBtn").innerHTML = `Товары: <b>${AN.all ? `все (${AN.data.items.length})` : n ? (n - ng ? (n - ng) + " тов." : "") + (n - ng && ng ? " + " : "") + (ng ? ng + " гр." : "") : "не выбраны"}</b>`;
+  $("#anPickBtn").innerHTML = `Товары: <b>${AN.all ? "все вместе" : n ? (n - ng ? (n - ng) + " тов." : "") + (n - ng && ng ? " + " : "") + (ng ? ng + " гр." : "") : "не выбраны"}</b>`;
   renderChart();
   renderAnTable();
   renderAnSum();
@@ -250,7 +249,7 @@ function toggleGroupItems(gkey) {
 }
 
 function toggleSel(key) {
-  if (AN.all) { AN.all = false; AN.sel = []; }   // отметка товара при «Все товары» — выбрать только его
+  if (AN.all) { AN.all = false; AN.sel = []; }   // отметка товара при «Все товары» — дальше свой выбор
   if (AN.sel.includes(key)) AN.sel = AN.sel.filter((k) => k !== key);
   else {
     if (AN.sel.length >= MAX_SEL) return toast(`Не больше ${MAX_SEL} товаров — уберите какой-нибудь`, true);
@@ -265,7 +264,7 @@ function renderPick() {
   const sel = new Set(curSel());
   const match = (i) => !q || [i.name, i.offer_id, String(i.sku), shopName(i.shop)].some((v) => (v || "").toLowerCase().includes(q));
   const chosen = (AN.all ? [] : AN.sel).map((k) => AN.byKey[k]).filter((i) => i && !i.is_group && match(i));
-  const rest = AN.data.items.filter((i) => (AN.all || !sel.has(i.key)) && match(i))
+  const rest = AN.data.items.filter((i) => !sel.has(i.key) && match(i))
     .sort((a, b) => (b.total ?? -Infinity) - (a.total ?? -Infinity));
   const list = chosen.concat(rest);
   const LIMIT = 200;
@@ -281,7 +280,7 @@ function renderPick() {
       `<button class="gbtn${line ? " on" : ""}" data-line="${esc(g.key)}" title="Вся группа одной линией: как «Итого», но по товарам группы">${line ? "✓ " : ""}Линия группы</button>` +
       `<button class="gbtn${allIn ? " on" : ""}" data-items="${esc(g.key)}" title="Каждый товар группы — своей линией">${allIn ? "✓ " : "+ "}по товарам</button></div>`;
   }).join("") + `<div class="pick-h">Товары</div>` : "";
-  $("#anPickN").textContent = (AN.all ? `выбраны все ${AN.data.items.length}` : `выбрано ${AN.sel.length} из ${MAX_SEL}`) + (q ? ` · найдено ${list.length}` : "");
+  $("#anPickN").textContent = (AN.all ? `все ${AN.data.items.length} тов. одной линией` : `выбрано ${AN.sel.length} из ${MAX_SEL}`) + (q ? ` · найдено ${list.length}` : "");
   $("#anPickList").innerHTML = gHtml + (list.length ? list.slice(0, LIMIT).map((i) => {
     const c = colorOf(i.key);
     return `<label class="pick-row${sel.has(i.key) ? " on" : ""}"><input type="checkbox" data-key="${esc(i.key)}" ${sel.has(i.key) ? "checked" : ""}>` +
@@ -292,6 +291,7 @@ function renderPick() {
   }).join("") + (list.length > LIMIT ? `<div class="muted small pick-more">Показаны первые ${LIMIT} — уточните поиск</div>` : "")
     : `<div class="muted small pick-more">${groups.length ? "Товаров не найдено" : "Ничего не найдено"}</div>`);
   $$("#anPickList input").forEach((cb) => cb.addEventListener("change", () => toggleSel(cb.dataset.key)));
+  $("#anPop [data-act=all]").classList.toggle("on", !!AN.all);
   $$("#anPickList button[data-line]").forEach((b) => b.addEventListener("click", () => toggleSel(b.dataset.line)));
   $$("#anPickList button[data-items]").forEach((b) => b.addEventListener("click", () => toggleGroupItems(b.dataset.items)));
 }
@@ -348,7 +348,8 @@ function renderChart() {
   AN.metrics.forEach((mid, pi) => {
     const m = metaOf(mid), d = AN.datas[mid];
     const series = keys.map((k) => valOf(mid, k)).filter(Boolean);
-    const total = AN.showTotal && !["sum", "level"].includes(m.agg) && Object.keys(d.summary?.values || {}).length
+    // «Все товары» — линия «Итого» у любого показателя; иначе по галочке и не у сумм (затмит товары)
+    const total = (AN.all || AN.showTotal && !["sum", "level"].includes(m.agg)) && Object.keys(d.summary?.values || {}).length
       ? { key: "__total", values: d.summary.values } : null;
     const pd = partialDay();
     const allVals = series.concat(total ? [total] : []).flatMap((s) => Object.values(s.values));
@@ -402,7 +403,7 @@ function renderChart() {
       });
       g += `</g>`;
     }
-    if (total) g += `<g class="sr" data-k="__total"><path d="${line(total.values)}" fill="none" stroke="${TOTAL_INK}" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/>${tail(total.values, TOTAL_INK, 2)}</g>`;
+    if (total) g += `<g class="sr" data-k="__total"><path d="${line(total.values)}" fill="none" stroke="${TOTAL_INK}" stroke-width="${AN.all ? 2.5 : 2}"${AN.all ? "" : ` stroke-dasharray="6 4"`} stroke-linejoin="round"/>${tail(total.values, TOTAL_INK, 2)}</g>`;
     g += `<line class="cross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/>`;
     html += `<div class="panel" data-p="${pi}">${n > 1 ? head : ""}<svg width="${W}" height="${H}" role="img" aria-label="${esc(m.title)}">${g}` +
       `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" class="hit"/></svg><div class="tip hidden"></div></div>`;
@@ -486,7 +487,7 @@ function renderAnTable() {
       `<td class="r nw"><b>${esc(fmtV(it.total, unit))}</b></td>${dates.map((d) => cell(it.values[d], d)).join("")}` +
       `<td>${AN.all ? "" : `<button class="x" data-del="${esc(it.key)}" title="Убрать из выбора">×</button>`}</td></tr>`;
   }).join("");
-  const empty = items.length ? "" : `<tr><td></td><td colspan="${dates.length + 3}" class="muted small" style="padding:18px 8px">Товары не выбраны — нажмите «Товары» вверху и найдите нужные по названию, артикулу или SKU.</td></tr>`;
+  const empty = items.length || AN.all ? "" : `<tr><td></td><td colspan="${dates.length + 3}" class="muted small" style="padding:18px 8px">Товары не выбраны — нажмите «Товары» вверху и найдите нужные по названию, артикулу или SKU.</td></tr>`;
   $("#anCards").innerHTML = anCards(items, dates, tm, unit);
   $$("#anCards button[data-del]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); toggleSel(b.dataset.del); }));
   $("#anTable").innerHTML = `<table class="grid heat"><thead><tr><th></th><th>Товар</th><th class="r">Итог</th>${dates.map((d) => d === pd ? `<th class="r part" title="${esc(partialNote())}">${shortDay(d)}*</th>` : `<th class="r">${shortDay(d)}</th>`).join("")}<th></th></tr></thead><tbody>${totalRow(dates, tm)}${body}${empty}</tbody></table>`;
@@ -508,7 +509,7 @@ function sparkline(values, dates, color) {
 function anCards(items, dates, tm, unit) {
   const days = (vals) => `<div class="pc-days">${dates.slice().reverse().map((d) => `<span>${shortDay(d)}${d === partialDay() ? "*" : ""}</span><b${d === partialDay() ? ' class="part"' : ""}>${esc(fmtV(vals[d], unit)) || "—"}</b>`).join("")}</div>`;
   const sm = AN.datas[tm].summary;
-  const total = sm && AN.data.items.length ? `<details class="pc total"><summary><div class="pc-h"><b>Итого по всем ${AN.datas[tm].items.length} товарам</b>` +
+  const total = sm && AN.data.items.length ? `<details class="pc total"${AN.all ? " open" : ""}><summary><div class="pc-h"><b>Итого по всем ${AN.datas[tm].items.length} товарам</b>` +
     `<span class="pc-v">${esc(fmtV(sm.total, unit))}</span></div>${sparkline(sm.values, dates, TOTAL_INK)}</summary>${days(sm.values)}</details>` : "";
   const cards = items.map((it) => {
     const c = colorOf(it.key) || "#9aa0b0";
@@ -518,13 +519,13 @@ function anCards(items, dates, tm, unit) {
       `<span class="pc-v">${esc(fmtV(it.total, unit)) || "—"}</span></div>${sparkline(it.values || {}, dates, c)}</summary>` +
       `${days(it.values || {})}${AN.all ? "" : `<button class="btn ghost small" data-del="${esc(it.key)}">Убрать из выбора</button>`}</details>`;
   }).join("");
-  return total + (cards || `<p class="muted small">Товары не выбраны — откройте фильтры вверху и выберите «Товары».</p>`);
+  return total + (cards || AN.all ? cards : `<p class="muted small">Товары не выбраны — откройте фильтры вверху и выберите «Товары».</p>`);
 }
 
 function totalRow(dates, tm) {
   const sm = AN.datas[tm].summary, agg = metaOf(tm).agg, unit = metaOf(tm).unit;
   if (!sm || !AN.data.items.length) return "";
-  const canLine = !["sum", "level"].includes(agg);
+  const canLine = !AN.all && !["sum", "level"].includes(agg);
   const how = agg === "ratio" ? "сумма / сумма по всем товарам" : agg === "sum" ? "сумма по всем товарам"
     : agg === "level" ? "сумма по товарам за день, итог — в среднем за день" : "среднее по товарам";
   return `<tr class="total"><td>${canLine ? `<label class="sw" title="Линия «Итого» на графике"><input type="checkbox" id="anTotalCb" ${AN.showTotal ? "checked" : ""}><i class="dash"></i></label>` : ""}</td>` +
