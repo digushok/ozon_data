@@ -158,9 +158,9 @@ async function loadCosts() {
   const request = new AbortController();
   FN.costRequest = request;
   FN.costShop = shop;
-  $("#fnCosts").innerHTML = "<tbody><tr><td>Загружаем себестоимость…</td></tr></tbody>";
+  $("#fnCosts").innerHTML = '<tbody><tr><td id="fnCostWait"></td></tr></tbody>';
   try {
-    const d = await api("/api/finance/costs", { shop }, request.signal);
+    const d = await pgWait("#fnCostWait", "Загружаем себестоимость", api("/api/finance/costs", { shop }, request.signal), shopName(shop));
     if (FN.shop !== shop || request.signal.aborted) return;
     FN.costs = d.items;
     $("#fnPasteApply").disabled = false;

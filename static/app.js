@@ -15,17 +15,54 @@ async function api(path, body, signal) {
   return d;
 }
 
+// ===== Единая шкала прогресса — одинаковая во всех программах Ozon (стили .pg в style.css) =====
+// pgHtml({title, text, pct, elapsed, left, note, state, flat, stop}): pct — 0…100 или null (неизвестно: бегущая полоса);
+// elapsed/left — секунды; state — "ok" | "err"; note — строка под полосой вместо «прошло…»; stop — HTML ссылки «Остановить».
+const pgClock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const pgEsc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function pgHtml(o) {
+  const known = o.pct != null && o.pct > 0 || o.state === "ok";
+  const pct = o.state === "ok" ? 100 : Math.max(0, Math.min(100, o.pct || 0));
+  const t = o.note != null ? o.note : o.elapsed == null ? "" : o.state === "ok" ? "заняло " + pgClock(o.elapsed)
+    : "прошло " + pgClock(o.elapsed) + (o.state === "err" ? "" : o.left != null && known ? " · осталось ~" + pgClock(o.left) : known && o.elapsed > 3 && pct >= 3 ? " · осталось ~" + pgClock(o.elapsed * (100 - pct) / pct) : "");   // ошибка — без «осталось»
+  return `<div class="pg${o.flat ? " flat" : ""}${o.state ? " " + o.state : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${known ? ` aria-valuenow="${Math.floor(pct)}"` : ""}>
+    <div class="pg-h"><b>${pgEsc(o.title || "Работаю")}</b><span>${pgEsc(o.text || "")}</span>${known ? `<b class="pg-pct">${Math.floor(pct)}%</b>` : ""}${o.stop || ""}</div>
+    <div class="pg-bar${known ? "" : " indet"}"><i style="width:${known ? Math.max(1.5, pct).toFixed(1) : 34}%"></i></div>${t ? `<div class="pg-t">${pgEsc(t)}</div>` : ""}</div>`;
+}
+// pgWait(el, title, promise, text): ожидание одного ответа без счёта. Шкала появляется через 0,4 с (быстрый ответ — без мигания),
+// «прошло» идёт каждую секунду. Возвращает результат promise; содержимое el после — забота вызывающего.
+async function pgWait(el, title, promise, text) {
+  const el0 = typeof el === "string" ? document.querySelector(el) : el;
+  const t0 = Date.now();
+  const draw = () => {
+    if (!el0) return;
+    const h = pgHtml({ title, text, pct: null, elapsed: (Date.now() - t0) / 1000, flat: true });
+    el0.innerHTML = el0.tagName === "TABLE" ? `<tbody><tr><td>${h}</td></tr></tbody>` : h;      // в таблице — строкой
+  };
+  const show = setTimeout(draw, 400), tick = setInterval(() => { if (Date.now() - t0 > 400) draw(); }, 1000);
+  try { return await promise; } finally { clearTimeout(show); clearInterval(tick); }
+}
+// ===== конец единой шкалы =====
+// Строка загрузки раздела (Финансы, Скидка, Аналитика): reportStatus(id, «Что · подробности», сделано, всего).
+// Без всего — бегущая полоса и «прошло»; с ним — проценты и «осталось ~». Пустой текст — убрать.
+const RS = {};
 function reportStatus(id, message, done, total) {
   const box = $(id);
-  box.hidden = !message;
-  box.replaceChildren();
-  if (!message) return;
-  const bar = document.createElement("progress");
-  if (total > 0) {
-    bar.max = total;
-    bar.value = done;
-  }
-  box.append(bar, document.createTextNode(message));
+  if (!box) return;
+  clearInterval((RS[id] || {}).tick);
+  if (!message) { box.hidden = true; box.replaceChildren(); delete RS[id]; return; }
+  const st = RS[id] && RS[id].message.split(" · ")[0] === message.split(" · ")[0] ? RS[id] : { t0: Date.now() };
+  Object.assign(st, { message, done, total });
+  RS[id] = st;
+  const draw = () => {
+    const [title, ...rest] = st.message.split(" · ");
+    box.innerHTML = pgHtml({ flat: true, title, text: rest.join(" · "), pct: st.total > 0 ? 100 * st.done / st.total : null,
+      elapsed: (Date.now() - st.t0) / 1000 });
+  };
+  box.hidden = false;
+  draw();
+  // текст ошибки, записанный поверх шкалы, не затирается: шкалы в блоке нет — часы останавливаются
+  st.tick = setInterval(() => (box.isConnected && !box.hidden && box.querySelector(".pg") ? draw() : clearInterval(st.tick)), 1000);
 }
 
 function toast(msg, err) {
@@ -139,7 +176,7 @@ async function refresh() {
 // которые уже загружены. Страница спрашивает раз в 1,5 с, пока идёт сбор или проверка.
 const PROG = { data: null, timer: null };
 const clock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
-function pbar(pct, cls = "") { return `<div class="pbar ${cls}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.floor(pct)}"><i style="width:${Math.max(1, Math.min(100, pct)).toFixed(1)}%"></i></div>`; }
+function pbar(pct) { return `<div class="pg-bar"><i style="width:${Math.max(1.5, Math.min(100, pct)).toFixed(1)}%"></i></div>`; }
 function pollProgress() {
   if (PROG.timer) return;
   const tick = async () => {
@@ -169,15 +206,15 @@ function renderProgress() {
       const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(готово ${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
       const stopping = (d.stopping || []).includes(p.run_id);
-      const stop = p.run_id == null ? "" : stopping ? `<span class="muted small">останавливаю…</span>` : `<span class="link small prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Записанные данные сохранятся. Пересчёт продолжится при следующем сборе">Остановить</span>`;
-      return `<div class="prog"><div class="prog-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю сбор…" : step}</span><b class="prog-pct">${Math.floor(p.pct)}%</b>${stop}</div>
+      const stop = p.run_id == null ? "" : stopping ? `<span class="pg-x">останавливаю…</span>` : `<span class="pg-x prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Записанные данные сохранятся. Пересчёт продолжится при следующем сборе">Остановить</span>`;
+      return `<div class="pg"><div class="pg-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю сбор…" : step}</span><b class="pg-pct">${Math.floor(p.pct)}%</b>${stop}</div>
         ${pbar(p.pct)}
-        <div class="muted small">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
+        <div class="pg-t">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
     }).join("");
   } else if (!S.busy) $("#runNow").innerHTML = "";
   const pr = Object.entries(d.probe || {});
   const pb = $("#probeProg");
-  if (pb) pb.innerHTML = pr.map(([code, p]) => { const pct = 100 * p.done / Math.max(p.total, 1); return `<div class="prog"><div class="prog-h"><b>Проверка доступа: ${esc(shopName(code))}</b><span>${esc(p.text || "")}</span><b class="prog-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="muted small">проверено методов: ${p.done} из ${p.total} · прошло ${clock(p.elapsed)}</div></div>`; }).join("");
+  if (pb) pb.innerHTML = pr.map(([code, p]) => { const pct = 100 * p.done / Math.max(p.total, 1); return `<div class="pg"><div class="pg-h"><b>Проверка доступа: ${esc(shopName(code))}</b><span>${esc(p.text || "")}</span><b class="pg-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="pg-t">проверено методов: ${p.done} из ${p.total} · прошло ${clock(p.elapsed)}</div></div>`; }).join("");
 }
 
 // ---------------- обзор: вчера против того же дня неделей раньше ----------------
@@ -310,7 +347,7 @@ $("#shopSel").addEventListener("change", () => {
 
 // ---------------- данные ----------------
 async function loadData() {
-  const d = await api("/api/tables");
+  const d = await pgWait(TABLES && TABLES.length ? null : "#tblList", "Загружаем список таблиц", api("/api/tables"));
   TABLES = d.tables;
   const KIND = { service: "служебная", dim: "справочник", snapshot: "снимок", history: "история", mart: "витрина" };
   const checked = new Set(JSON.parse(localStorage.getItem("exTables") || "[]"));
@@ -331,9 +368,9 @@ $("#exBtn").addEventListener("click", async () => {
   if (!tables.length) return toast("Отметьте таблицы", true);
   const fmt = $("#exFmt input:checked").value;
   $("#exBtn").disabled = true;
-  $("#exResult").innerHTML = `<div class="muted small">Готовлю файлы…</div>`;
+  $("#exResult").innerHTML = "";
   try {
-    const r = await api("/api/export", { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value });
+    const r = await pgWait("#exResult", "Готовлю файлы", api("/api/export", { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value }), tables.length > 1 ? `таблиц: ${tables.length}` : tables[0]);
     $("#exResult").innerHTML = `<div class="banner"><b>Готово.</b> ${r.files.map((f) => `${esc(f.table)}: ${f.rows.toLocaleString("ru-RU")}`).join(" · ")} — <a class="link" href="${r.download}">скачать архив</a></div>`;
     loadExports();
   } catch (e) { $("#exResult").innerHTML = ""; toast(e.message, true); }
@@ -356,9 +393,9 @@ const BK_NOTE = {
 function bkShow(on) { $("#bkModal").classList.toggle("hidden", !on); }
 $("#bkOpen").addEventListener("click", async () => {
   bkShow(true);
-  $("#bkList").innerHTML = `<span class="muted small">Считаю размеры…</span>`;
+  $("#bkList").innerHTML = "";
   try {
-    const d = await api("/api/backup/info");
+    const d = await pgWait("#bkList", "Считаю размеры", api("/api/backup/info"));
     $("#bkList").innerHTML = d.parts.map((p) => {
       const sz = p.key === "shops" ? `${d.shops} шт.` : (p.size ? "≈ " + fmtSize(p.size) + (p.files ? `, файлов: ${p.files.toLocaleString("ru-RU")}` : "") : "нет");
       const warn = p.key === "keys" ? `<span class="warn-text bk-warn">⚠ Файл даёт доступ к кабинетам Озона. Храните архив в закрытом месте и никому не пересылайте.</span>` : "";
@@ -374,7 +411,7 @@ async function bkRun(parts) {
   bkShow(false);
   const box = $("#bkProg");
   box.classList.remove("hidden");
-  box.innerHTML = `<div class="prog"><div class="prog-h"><b>Резервная копия</b><span>начинаю</span></div>${pbar(0)}</div>`;
+  box.innerHTML = `<div class="pg"><div class="pg-h"><b>Резервная копия</b><span>начинаю</span></div>${pbar(0)}</div>`;
   let job;
   try { job = (await api("/api/backup/start", { parts: parts.join(",") })).job; } catch (e) { box.classList.add("hidden"); return toast(e.message, true); }
   const t = setInterval(async () => {
@@ -382,7 +419,7 @@ async function bkRun(parts) {
     try { st = await api("/api/backup/status", { job }); } catch (e) { return; }
     const pct = st.state === "done" ? 100 : 100 * st.done / Math.max(st.total, 1);
     const left = st.done > 0 && st.elapsed > 2 && st.state === "run" ? ` · осталось ~${clock(st.elapsed * (st.total - st.done) / st.done)}` : "";
-    box.innerHTML = `<div class="prog"><div class="prog-h"><b>Резервная копия</b><span>${esc(st.state === "done" ? "готово — скачивание началось" : st.text || "")}</span><b class="prog-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="muted small">${fmtSize(st.done)} из ≈ ${fmtSize(st.total)} · прошло ${clock(st.elapsed)}${left}</div></div>`;
+    box.innerHTML = `<div class="pg"><div class="pg-h"><b>Резервная копия</b><span>${esc(st.state === "done" ? "готово — скачивание началось" : st.text || "")}</span><b class="pg-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="pg-t">${fmtSize(st.done)} из ≈ ${fmtSize(st.total)} · прошло ${clock(st.elapsed)}${left}</div></div>`;
     if (st.state === "run") return;
     clearInterval(t);
     if (st.state === "done") location.href = "/download/backup?job=" + encodeURIComponent(job);
@@ -422,7 +459,8 @@ async function loadGroups() {
   const code = shopSel() || gs.value || all[0].code;
   gs.value = code;
   if (GR.shop !== code) { GR.sel.clear(); GR.shop = code; }
-  const d = await api("/api/groups", { shop: code });
+  const d = await pgWait(GR.loaded === code ? null : "#grpItems", "Загружаем группы SKU", api("/api/groups", { shop: code }), shopName(code));
+  GR.loaded = code;
   GR.data = d;
   const gm = $("#grpMode");
   gm.innerHTML = Object.entries(d.modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
@@ -673,12 +711,12 @@ $("#grpMode").addEventListener("change", async (e) => {
 
 // ---------------- журнал ----------------
 async function loadJournal() {
-  const d = await api("/api/runs", { limit: 50 });
+  const d = await pgWait($("#runTable").rows.length ? null : "#runTable", "Загружаем журнал сборов", api("/api/runs", { limit: 50 }));
   const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история" };
   $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
     (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(shopNames(r.shops))}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
   $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));
-  const cov = await api("/api/coverage", {});
+  const cov = await pgWait($("#covTable").rows.length ? null : "#covTable", "Считаю полноту данных", api("/api/coverage", {}));
   const n = (v) => (v ? v.toLocaleString("ru-RU") : "");
   $("#covTable").innerHTML = `<thead><tr><th>Магазин</th><th>Источник</th><th>С даты</th><th class="r">Дней</th><th class="r">Есть</th><th class="r">Успешно, пусто</th><th class="r">Пропуск</th><th class="r">Нет доступа</th><th>Последний день</th></tr></thead><tbody>` +
     (cov.items.length ? cov.items.map((c) => `<tr><td>${esc(shopName(c.shop))}</td><td>${esc(c.collector)}</td><td>${esc(c.first_date)}</td><td class="r">${c.days}</td><td class="r">${n(c.days_data)}</td><td class="r">${n(c.days_empty)}</td><td class="r">${n(c.days_missing)}</td><td class="r">${n(c.days_no_access)}</td><td class="status">${(([k, t]) => `<span class="chip ${k}">${t}</span>`)({ data: ["ok", "есть"], empty: ["plain", "успешно, пусто"], missing: ["err", "пропуск"], no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"] }[c.last_status] || ["plain", esc(c.last_status)])}</td></tr>`).join("") : `<tr class="empty"><td colspan="9">Наблюдения записываются с версии 1.8.0 — появятся после первого сбора</td></tr>`) + "</tbody>";
