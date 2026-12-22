@@ -1,6 +1,7 @@
 """От чего зависит скидка Озона — разовое исследование по собранной базе.
 
     python -m ozondata.study                    отчёт на экран и архивом в exports/ («Данные» → «Выгрузки»)
+    python -m ozondata.study --part 2           вторая часть: волны скидки, реклама против спроса, цена и комиссия
     python -m ozondata.study --db ozon.db --no-save
 
 Файл самостоятельный: других модулей программы не импортирует, поэтому работает и так:
@@ -212,8 +213,13 @@ class Data:
 
     def orders(self):
         """Скидка дня по товару. self.disc[(магазин, sku)][день] = (скидка %, штук)."""
-        bank = {(s, p): (b, m) for s, p, b, m in
-                self.rows("hist_posting", "shop posting_number is_ozon_bank is_premium", "scheme='FBO'")}
+        bank, local = {}, {}
+        for s, p, b, m, a, z in self.rows("hist_posting", "shop posting_number is_ozon_bank is_premium cluster_from "
+                                          "cluster_to", "scheme='FBO'"):
+            bank[s, p] = (b, m)
+            if a and z:
+                local[s, p] = a == z
+        near = defaultdict(list)
         lines, total = defaultdict(list), Counter()
         self.commission, self.price, self.buyer = {}, {}, {}
         com, names = defaultdict(list), {}
@@ -226,6 +232,8 @@ class Data:
                 continue
             names[s, k] = name
             total[(s, k), d] += q
+            if (s, p) in local:
+                near[(s, k), d].append((q, local[s, p]))
             if cp and cp > 0:
                 b, m = bank.get((s, p), (None, None))
                 lines[(s, k), d].append((q, price, cp, b, m))
@@ -267,6 +275,7 @@ class Data:
                 each = [100 * (1 - x[2] / x[1]) - (gb if x[3] == 1 else 0) - (gp if x[4] == 1 else 0) for x in v]
                 self.noise[u, d] = sd(each) ** 2 / len(each)
         self.units = total
+        self.local = {k: (sum(q for q, x in v if x), sum(q for q, _ in v)) for k, v in near.items()}
         if skipped:
             self.notes.append("дней товара без известной оплаты у большей части штук (не взяты): %d" % skipped)
         for u in self.disc:                      # партия: старт по группе, без группы — первая продажа
@@ -278,7 +287,8 @@ class Data:
                     first = min(min(self.disc[x]) for x in self.disc if (x[0], self.group.get(x)) == g)
                     self.start[g] = (first, first, None)
 
-    MART = ("seller_price_eod old_price_eod min_price_eod ads_expense stock_available stock_clusters ozon_actions "
+    MART = ("seller_price_eod old_price_eod min_price_eod ads_expense ads_expense_cpc ads_expense_cpo ads_views "
+            "ads_clicks stock_available stock_clusters ozon_actions "
             "boost_max elastic_boost action_units_share color_index_score_eod content_rating product_rating "
             "product_reviews hits_view conv_tocart position_category orders_all_qty orders_cancelled_qty comp_wb_median "
             "auto_action_enabled_eod seller_actions_count_eod shop_review_avg shop_localization shop_price_green "
@@ -300,6 +310,16 @@ class Data:
                     r["price"] = r["seller_price_eod"]
                 if r.get("price") and r.get("old_price_eod"):
                     r["old_ratio"] = r["old_price_eod"] / r["price"]
+                if "hits_view" in r:                      # показы без рекламных — спрос, а не реклама
+                    r["organic"] = max(0.0, r["hits_view"] - r.get("ads_views", 0))
+                if r.get("ads_clicks", 0) >= 10 and r.get("ads_expense_cpc"):
+                    r["click"] = r["ads_expense_cpc"] / r["ads_clicks"]
+            for d in days:
+                q = self.local.get((u, d))
+                if q and q[1] >= MIN_UNITS:
+                    days[d]["near"] = 100 * q[0] / q[1]
+                if (u, d) in self.commission:
+                    days[d]["commission"] = self.commission[u, d]
 
     def snaps(self):
         """Снимки каждые 3 часа: self.slots[u] = [(час от начала эпохи, скидка, цена продавца, цена покупателя, % Озона)]."""
@@ -785,12 +805,13 @@ def shifted(P, dates, rnd):
     return out
 
 
-def study(D, disc, dates):
+def study(D, disc, dates, factors=None):
+    factors = factors or FACTORS
     P, rnd, res = Panel(D, disc), random.Random(SEED), []
     for real in (True, False):
         for batch in (False, True):
             rows = []
-            for f in FACTORS:
+            for f in factors:
                 ds = dates[f[0]] if real else shifted(P, dates[f[0]], rnd)
                 rows.append((f, summary(*effects(P, ds, batch), rnd)))
             cells = [(r, w) for _, r in rows for w in WINDOWS if r[w]]
@@ -824,6 +845,21 @@ def verdict(r):
 
 def span(w):
     return "в тот же день" if w == (0, 0) else "дни %d–%d" % w
+
+
+def show(rows, keep=False):
+    """Таблица событий; keep — в порядке списка, а не по выводу."""
+    mark = {"mixed": " ¹", "outer": " ²"}
+
+    def cell(x):
+        return "—" if not x else fmt(x["eff"], 1, True) + (" ±" + fmt(x["half"]) if x["half"] is not None else "")
+
+    def order(z):
+        return ("yes before no few".split().index(verdict(z[1])[0]), -z[1]["events"])
+    return table(["Событие", "Событий", "Недель", "До", "Тот же день", "Дни 1–3", "Дни 4–7", "Дни 8–14", "Вывод"],
+                 [[f[0] + mark.get(f[4], ""), r["events"], max(r[w]["weeks"] if r[w] else 0 for w in WINDOWS),
+                   cell(r[EARLY])] + [cell(r[w]) for w in WINDOWS] + [verdict(r)[1]]
+                  for f, r in (rows if keep else sorted(rows, key=order)) if r["events"]])
 
 
 def shop_study(D, disc):
@@ -1127,17 +1163,6 @@ def report(D):
           "Числа — изменение скидки товара в п. п. к трём дням до события **сверх** похожих товаров магазина без события "
           "(± — интервал 95 %). «До» — сколько скидка уже прошла перед событием (два последних дня к четырём раньше): если много, скидка изменилась "
           "раньше, и событие — не причина. Один день может попасть в несколько строк: например, цену сменили вместе с акцией.", ""]
-    lever = {"lever": "", "mixed": " ¹", "outer": " ²", "shop": ""}
-
-    def show(rows):
-        def cell(x):
-            return "—" if not x else fmt(x["eff"], 1, True) + (" ±" + fmt(x["half"]) if x["half"] is not None else "")
-        return table(["Событие", "Событий", "Недель", "До", "Тот же день", "Дни 1–3", "Дни 4–7", "Дни 8–14", "Вывод"],
-                     [[f[0] + lever[f[4]], r["events"], max(r[w]["weeks"] if r[w] else 0 for w in WINDOWS), cell(r[EARLY])] +
-                      [cell(r[w]) for w in WINDOWS] + [verdict(r)[1]]
-                      for f, r in sorted(rows, key=lambda z: ("yes before no few".split().index(verdict(z[1])[0]),
-                                                              -z[1]["events"])) if r["events"]])
-
     found = defaultdict(list)
     runs = [("по заказам", study(D, adj, dates))]
     if len(snapdays) >= 21:
@@ -1205,7 +1230,8 @@ def report(D):
         o += ["Это связь, а не доказанная причина: условия старта меняются вместе.", ""]
         good = [n + (" ↑" if r > 0 else " ↓") for n, k, r, p, q in fs if q is not None and q < .1]
         if good:
-            top.append("**Старт партии:** скидка дней 2–7 выше, когда: " + "; ".join(good) + ".")
+            top.append("**Старт партии:** скидка дней 2–7 выше, когда: " + "; ".join(good) +
+                       " (без поправки на общие волны скидки — она во второй части).")
         o += ["**Партии**", ""]
         o += table(["№", "Тип", "Старт", "Дни 0–1", "Дни 2–4", "Дни 8–14", "Дни 15–30", "Цена к первой", "Дней до старта",
                     "Заказов 0–1", "Акция, %", "Реклама, %"],
@@ -1233,12 +1259,622 @@ def report(D):
     return "\n".join(head + o)
 
 
+# ================ вторая часть: волны, реклама против спроса, цена и комиссия ================
+
+def index(points, rounds=25):
+    """Общий уровень по времени без влияния состава: y = своё среднее товара + уровень периода.
+    points: [(товар, период, значение, вес)] → ({период: уровень}, {товар: своё})."""
+    T, A = defaultdict(float), {}
+    by_u, by_t = defaultdict(list), defaultdict(list)
+    for u, t, y, w in points:
+        by_u[u].append((t, y, w))
+        by_t[t].append((u, y, w))
+    if not points:
+        return {}, {}
+    for _ in range(rounds):
+        A = {u: sum((y - T[t]) * w for t, y, w in v) / sum(w for *_, w in v) for u, v in by_u.items()}
+        T = defaultdict(float, {t: sum((y - A[u]) * w for u, y, w in v) / sum(w for *_, w in v) for t, v in by_t.items()})
+    m = sum(y * w for _, _, y, w in points) / sum(w for *_, w in points)
+    shift = m - sum(T[t] * w for _, t, _, w in points) / sum(w for *_, w in points)
+    return {t: v + shift for t, v in T.items()}, {u: v - shift for u, v in A.items()}
+
+
+def waves(D, adj):
+    """Недельные ряды по магазинам: скидка без влияния состава и то, что могло её двигать."""
+    out, pts = {}, defaultdict(list)
+    for u, days in adj.items():
+        for d, (v, w) in days.items():
+            if w >= MIN_UNITS:
+                pts["disc", u[0]].append((u, d // 7, v, min(w, 20)))
+                pts["disc", None].append((u, (u[0], d // 7), v, min(w, 20)))
+        for d, r in D.m.get(u, {}).items():
+            if "commission" in r:
+                pts["commission", u[0]].append((u, d // 7, r["commission"], 1))
+            if r.get("price"):
+                pts["price", u[0]].append((u, d // 7, 100 * math.log(r["price"]), 1))
+    for (k, s), v in pts.items():
+        if s is not None:
+            n = Counter(t for _, t, _, _ in v)
+            out[k, s] = {t: x for t, x in index(v)[0].items() if n[t] >= 8}
+    sums = defaultdict(lambda: defaultdict(float))
+    for u, days in D.m.items():
+        for d, r in days.items():
+            q = D.units.get((u, d), 0)
+            a = sums[u[0], d // 7]
+            for k in ("ads_expense", "ads_expense_cpc", "organic"):
+                a[k] += r.get(k, 0)
+            a["orders"] += q
+            a["sales"] += q * (r.get("price") or 0)
+            if D.kind.get(u) and D.start.get((u[0], D.group.get(u))) and D.start[u[0], D.group[u]][0]:
+                a["young"] += q * (0 <= d - D.start[u[0], D.group[u]][0] <= 7)
+            n = D.local.get((u, d))
+            if n:
+                a["near"] += n[0]
+                a["all"] += n[1]
+    last = (D.today - 1) // 7
+    for (s, t), a in sums.items():
+        if t == last and (D.today - 1) % 7 != 6:      # неделя ещё не кончилась — суммы неполные
+            continue
+        if a["orders"] >= 20:
+            out.setdefault(("orders", s), {})[t] = 100 * math.log(a["orders"])
+            out.setdefault(("young", s), {})[t] = 100 * a["young"] / a["orders"]
+        if a["sales"] > 0 and a["ads_expense"] > 0:
+            out.setdefault(("drr", s), {})[t] = 100 * a["ads_expense"] / a["sales"]
+        if a["ads_expense_cpc"] > 0:
+            out.setdefault(("cpc", s), {})[t] = 100 * math.log(a["ads_expense_cpc"])
+        if a["organic"] > 0:
+            out.setdefault(("organic", s), {})[t] = 100 * math.log(a["organic"])
+        if a["all"] >= 20:
+            out.setdefault(("near", s), {})[t] = 100 * a["near"] / a["all"]
+    return out
+
+
+SERIES = [("commission", "Комиссия Озона, %"), ("price", "Цены продавца"), ("drr", "Доля рекламы в продажах"),
+          ("cpc", "Расход «за клик»"), ("orders", "Заказы"), ("organic", "Показы без рекламы"),
+          ("young", "Доля продаж молодых партий (до 7 дней)"), ("near", "Доля локальных заказов")]
+
+
+def lead_lag(W, rnd, lags=range(-3, 4)):
+    """Изменения скидки за неделю против изменений показателя lag недель назад (минус — показатель изменился ПОЗЖЕ).
+    Случайность — круговые сдвиги рядов: они сохраняют собственную плавность ряда."""
+    shops = sorted({s for k, s in W if k == "disc"})
+
+    def change(x):
+        return {t: x[t] - x[t - 1] for t in x if t - 1 in x}
+    dy = {s: change(W["disc", s]) for s in shops}
+    out = []
+    for key, title in SERIES:
+        dx = {s: change(W.get((key, s), {})) for s in shops}
+
+        def link(lag, shift):
+            a, b = [], []
+            for s in shops:
+                ts = sorted(dx[s])
+                moved = {t: dx[s][ts[(i + shift.get(s, 0)) % len(ts)]] for i, t in enumerate(ts)}
+                p = [(moved[t - lag], y) for t, y in dy[s].items() if t - lag in moved]
+                if len(p) >= 10:
+                    a += [r / len(p) - .5 for r in ranks([z[0] for z in p])]
+                    b += [r / len(p) - .5 for r in ranks([z[1] for z in p])]
+            return (corr(a, b), len(a)) if len(a) >= 20 else (None, len(a))
+        real = {lag: link(lag, {}) for lag in lags}
+        fake = []
+        for _ in range(300):
+            sh = {s: rnd.randrange(4, max(5, len(dx[s]) - 3)) for s in shops}
+            fake.append(max((abs(link(lag, sh)[0] or 0) for lag in lags), default=0))
+        best = max((lag for lag in lags if real[lag][0] is not None), key=lambda z: abs(real[z][0]), default=None)
+        p = (sum(f >= abs(real[best][0]) for f in fake) + 1) / (len(fake) + 1) if best is not None else None
+        out.append((title, real, best, p))
+    return out
+
+
+def turns(W):
+    """Переломы: скидка магазина за две недели сдвинулась от 4 п. п."""
+    out = []
+    for (k, s), x in W.items():
+        if k == "disc":
+            last = -99
+            for t in sorted(x):
+                if t - 2 in x and abs(x[t] - x[t - 2]) >= 4 and t - last > 2:
+                    out.append((t, s, x[t] - x[t - 2]))
+                    last = t
+    return sorted(out)
+
+
+def without_waves(D, adj):
+    """Скидка минус общий уровень этого дня по ЧУЖИМ товарам магазина (±1 день), чтобы не вычесть сам эффект."""
+    pts = [(u, (u[0], d // 7), v, 1) for u, days in adj.items() for d, (v, w) in days.items() if w >= MIN_UNITS]
+    own = index(pts)[1]
+    cell = defaultdict(lambda: defaultdict(list))
+    for u, days in adj.items():
+        if u in own:
+            for d, (v, w) in days.items():
+                if w >= MIN_UNITS:
+                    cell[u[0], d][D.group.get(u) or u].append(v - own[u])
+    out, level = {}, {}
+    for u, days in adj.items():
+        g, r = D.group.get(u) or u, {}
+        for d, (v, w) in days.items():
+            key = (u[0], g, d)
+            if key not in level:
+                z = [mean(x) for t in (d - 1, d, d + 1) for o, x in cell.get((u[0], t), {}).items() if o != g]
+                level[key] = mean(z) if len(z) >= 3 else None
+            if level[key] is not None:
+                r[d] = (v - level[key], w)
+        if r:
+            out[u] = r
+    return out, level
+
+
+# ---------------- реклама или спрос ----------------
+
+AD_FACTORS = [
+    ("Расход «за клик» ↑ в 1,5 раза, все", "s", "", 0, "lever"),
+    ("— держался 3 дня", "hold", "", 0, "lever"),
+    ("— всплеск на один день", "spike", "", 0, "lever"),
+    ("— ↑ в 1,5–2 раза", "low", "", 0, "lever"),
+    ("— ↑ в 2–3 раза", "mid", "", 0, "lever"),
+    ("— ↑ в 3 раза и больше", "high", "", 0, "lever"),
+    ("— показы без рекламы НЕ росли", "alone", "", 0, "lever"),
+    ("— показы без рекламы росли тоже", "with", "", 0, "mixed"),
+    ("— заказы в тот же день НЕ росли", "quiet", "", 0, "lever"),
+    ("— цена клика ↑ от 15 % (подняли ставку)", "bid", "", 0, "lever"),
+    ("— цена клика не росла (больше кликов)", "clicks", "", 0, "mixed"),
+    ("— цену продавца не меняли ±3 дня", "price", "", 0, "lever"),
+    ("— партия моложе 7 дней", "young", "", 0, "lever"),
+    ("— партия от 7 дней", "old", "", 0, "lever"),
+    ("Показы без рекламы ↑ в 1,5 раза, расход «за клик» НЕ рос", "demand", "", 0, "mixed"),
+    ("Расход «за заказ» ↑ в 1,5 раза", "cpo", "", 0, "mixed"),
+    ("Комиссия Озона ↑ от 1 п. п., цена прежняя", "fee_up", "", 0, "outer"),
+    ("Комиссия Озона ↓ от 1 п. п., цена прежняя", "fee_down", "", 0, "outer"),
+    ("Доля локальных заказов ↑ на 15 п. п.", "near", "", 0, "mixed"),
+    ("Доля локальных заказов ↓ на 15 п. п.", "far", "", 0, "mixed"),
+]
+
+
+def ad_dates(D):
+    out = {f[1]: defaultdict(list) for f in AD_FACTORS}
+    for u in sorted(D.disc):
+        m = D.m.get(u, {})
+
+        def ser(col):
+            return {d: r[col] for d, r in m.items() if col in r}
+
+        def ratio(x, d, days=1):
+            a, b = [x[t] for t in range(d - 7, d) if t in x], [x[t] for t in range(d, d + days) if t in x]
+            return mean(b) / mean(a) if len(a) >= 5 and len(b) == days and mean(a) > 0 else None
+        cpc, org, orders, click, price = map(ser, ("ads_expense_cpc", "organic", "orders_all_qty", "click", "price"))
+        fee = ser("commission")
+        st = D.start.get((u[0], D.group.get(u))) if D.kind.get(u) else None
+
+        def same_price(d, k=3):
+            v = [price[t] for t in range(d - k, d + k + 1) if t in price]
+            return len(v) >= 3 and max(v) <= min(v) * 1.02
+        for d in detect(cpc, "surge", 1.5, True):
+            x, hold, o, q, c = ratio(cpc, d), ratio(cpc, d, 3), ratio(org, d), ratio(orders, d), ratio(click, d)
+            tag = ["s", "low" if x < 2 else "mid" if x < 3 else "high"]
+            tag += ["hold" if hold >= 1.5 else "spike"] if hold is not None else []
+            tag += ["alone" if o < 1.2 else "with"] if o is not None else []
+            tag += ["quiet"] if q is not None and q < 1.2 else []
+            tag += ["bid" if c >= 1.15 else "clicks"] if c is not None else []
+            tag += ["price"] if same_price(d) else []
+            tag += ["young" if d - st[0] < 7 else "old"] if st and st[0] else []
+            for t in tag:
+                out[t][u].append(d)
+        for d in detect(org, "surge", 1.5, True):
+            x = ratio(cpc, d)
+            if x is None or x < 1.2:
+                out["demand"][u].append(d)
+        out["cpo"][u] = detect(ser("ads_expense_cpo"), "surge", 1.5, True)
+        out["fee_up"][u] = [d for d in detect(fee, "step", 1, False) if same_price(d, 2)]
+        out["fee_down"][u] = [d for d in detect(fee, "drop", 1, False) if same_price(d, 2)]
+        for name, sign in (("near", 1), ("far", -1)):
+            x, last = ser("near"), -99
+            for d in sorted(x):
+                a, b = [x[t] for t in range(d - 7, d) if t in x], [x[t] for t in range(d, d + 3) if t in x]
+                if len(a) >= 5 and len(b) >= 2 and sign * (mean(b) - mean(a)) >= 15:
+                    if d - last > QUIET:
+                        out[name][u].append(d)
+                    last = d
+    return {f[0]: {u: v for u, v in out[f[1]].items() if v} for f in AD_FACTORS}
+
+
+def solve(A, b):
+    """Система уравнений Гауссом; None — вырождена."""
+    n = len(b)
+    M = [row[:] + [y] for row, y in zip(A, b)]
+    for i in range(n):
+        p = max(range(i, n), key=lambda k: abs(M[k][i]))
+        if abs(M[p][i]) < 1e-9:
+            return None
+        M[i], M[p] = M[p], M[i]
+        for k in range(n):
+            if k != i:
+                f = M[k][i] / M[i][i]
+                M[k] = [x - f * y for x, y in zip(M[k], M[i])]
+    return [M[i][n] / M[i][i] for i in range(n)]
+
+
+DRIVERS = [("Расход «за клик» ×2", "ads_expense_cpc"), ("Показы без рекламы ×2", "organic"),
+           ("Конверсия в корзину ×2", "conv_tocart"), ("Цена продавца +10 %", "price"), ("Заказы ×2", "orders_all_qty")]
+
+
+def together(D, disc, batch, before=False, orders=True):
+    """Все причины сразу: изменение скидки (дни 3–7 к трём дням до) на изменения рекламы, спроса, цены (дни 0–2 к
+    неделе до). Наблюдение — партия или товар; before=True — та же формула для скидки ДО изменений (должен быть ноль)."""
+    use = DRIVERS if orders else DRIVERS[:-1]
+    units = defaultdict(list)
+    for u in disc:
+        if bool(D.kind.get(u)) == batch:
+            units[(u[0], D.group[u]) if batch else u].append(u)
+    P, rows = Panel(D, disc), []
+    for g, us in units.items():
+        tot = {c: defaultdict(list) for _, c in use}
+        for u in us:
+            for d, r in D.m.get(u, {}).items():
+                for _, c in use:
+                    if c in r:
+                        tot[c][d].append(r[c])
+        val = {c: {d: mean(v) if c in ("conv_tocart", "price") else sum(v) for d, v in x.items()} for c, x in tot.items()}
+        for d in sorted({d for u in us for d in disc[u]}):
+            if d % 3:
+                continue
+            ys = [z for z in (P.diff(u, d, EARLY if before else (3, 7)) for u in us) if z is not None]
+            lev = [z for z in (P.level(u, d, EARLY if before else PRE) for u in us) if z is not None]
+            if not ys or not lev:
+                continue
+            xs = []
+            for _, c in use:
+                a, b = [val[c][t] for t in range(d - 7, d) if t in val[c]], [val[c][t] for t in range(d, d + 3) if t in val[c]]
+                if len(a) < 4 or len(b) < 2 or mean(a) <= 0:
+                    break
+                k = math.log2((mean(b) + .1 * mean(a)) / (1.1 * mean(a)))
+                xs.append(math.log(mean(b) / mean(a)) / math.log(1.1) if c == "price" and mean(b) > 0 else max(-3, min(3, k)))
+            else:
+                rows.append((d // 7, xs + [mean(lev)], mean(ys)))
+    weeks = defaultdict(list)
+    for w, x, y in rows:
+        weeks[w].append((x, y))
+    n, part = len(use) + 1, {}
+    for w, v in weeks.items():                    # сравниваем только внутри одной недели
+        if len(v) >= 3:
+            mx, my = [mean([x[i] for x, _ in v]) for i in range(n)], mean([y for _, y in v])
+            z = [([a - b for a, b in zip(x, mx)], y - my) for x, y in v]
+            part[w] = ([[sum(x[i] * x[j] for x, _ in z) for j in range(n)] for i in range(n)],
+                       [sum(x[i] * y for x, y in z) for i in range(n)], len(z))
+    if len(part) < 10 or sum(p[2] for p in part.values()) < 60:
+        return None
+
+    def fit(ws):
+        return solve([[sum(part[w][0][i][j] for w in ws) for j in range(n)] for i in range(n)],
+                     [sum(part[w][1][i] for w in ws) for i in range(n)])
+    ks, rnd = sorted(part), random.Random(SEED)
+    still = {i for i in range(n) if sum(p[0][i][i] for p in part.values()) < 1e-6}
+    for p in part.values():                       # показатель ни разу не менялся: его влияние не оценить, остальным не мешает
+        for i in still:
+            p[0][i][i] += 1
+    main = fit(ks)
+    if not main:
+        return None
+    boot = [b for b in (fit([rnd.choice(ks) for _ in ks]) for _ in range(300)) if b]
+    return dict(n=sum(p[2] for p in part.values()), weeks=len(part),
+                coef=[(t, main[i], quant([b[i] for b in boot], .025), quant([b[i] for b in boot], .975))
+                      for i, (t, _) in enumerate(use) if i not in still])
+
+
+# ---------------- цена и комиссия, старт партий ----------------
+
+BANDS = (0, 300, 500, 1000, 1500, 3000, 5000, 10 ** 9)
+
+
+def bands(D):
+    """Скидка по ступеням цены: только внутри одного магазина, типа и недели — общие волны не мешают."""
+    cell = defaultdict(list)
+    for u, days in D.disc.items():
+        for d, (v, w) in days.items():
+            if w >= MIN_UNITS and u in D.price and d in D.price[u]:
+                p = D.price[u][d]
+                b = next(i for i in range(len(BANDS) - 1) if p < BANDS[i + 1])
+                cell[u[0], D.type.get(u), d // 7].append((b, v, D.commission.get((u, d)), math.log2(p), u, d // 7))
+    pts, com, slope, base = [], [], defaultdict(list), defaultdict(set)
+    for c, v in cell.items():
+        for b, y, k, lp, u, w in v:
+            base[b].add(u)
+            pts.append((c, b, y, 1))
+            if k:
+                com.append((c, b, k, 1))
+        if len({x[4] for x in v}) >= 3:
+            mx, my = mean([x[3] for x in v]), mean([x[1] for x in v])
+            slope[v[0][5]].append((sum((x[3] - mx) * (x[1] - my) for x in v), sum((x[3] - mx) ** 2 for x in v)))
+    lev, fee, n = index(pts)[0], index(com)[0], Counter(b for _, b, _, _ in pts)
+    ks, rnd = sorted(slope), random.Random(SEED)
+
+    def beta(ws):
+        a, b = sum(x for w in ws for x, _ in slope[w]), sum(z for w in ws for _, z in slope[w])
+        return a / b if b > 1e-9 else None
+    boot = [b for b in (beta([rnd.choice(ks) for _ in ks]) for _ in range(300)) if b is not None] if len(ks) >= 5 else []
+    return dict(rows=[(b, len(base[b]), n[b], lev[b], fee.get(b)) for b in sorted(lev) if n[b] >= 10],
+                slope=(beta(ks), quant(boot, .025), quant(boot, .975)) if boot else None)
+
+
+def within_group(D):
+    """Дороже ли скидка у дорогих SKU той же партии в тот же день — и как с комиссией."""
+    acc = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
+    cell = defaultdict(list)
+    for u, days in D.disc.items():
+        if D.kind.get(u):
+            for d, (v, w) in days.items():
+                if w >= MIN_UNITS and d in D.price.get(u, {}):
+                    cell[u[0], D.group[u], d].append((math.log2(D.price[u][d]), v, D.commission.get((u, d))))
+    for (s, g, d), v in cell.items():
+        if len(v) >= 2 and max(x[0] for x in v) - min(x[0] for x in v) > .1:
+            mx, my = mean([x[0] for x in v]), mean([x[1] for x in v])
+            a = acc[d // 7]
+            a[0] += sum((x[0] - mx) * (x[1] - my) for x in v)
+            a[1] += sum((x[0] - mx) ** 2 for x in v)
+    ks, rnd = sorted(acc), random.Random(SEED)
+    if len(ks) < 6:
+        return None
+
+    def beta(ws):
+        return sum(acc[w][0] for w in ws) / sum(acc[w][1] for w in ws)
+    b = [beta([rnd.choice(ks) for _ in ks]) for _ in range(300)]
+    return beta(ks), quant(b, .025), quant(b, .975), len(ks)
+
+
+def starts(D, bs, rnd):
+    """Условия старта против роста и уровня скидки после вычета партий-соседей по дате (±21 день)."""
+    outs = [("Рост к дням 2–4", lambda b: b["d24"] - b["d01"] if b["d24"] is not None else None),
+            ("Уровень дней 2–7", lambda b: b["d27"])]
+
+    def resid(fn):
+        val = [fn(b) for b in bs]
+        r = []
+        for i, b in enumerate(bs):
+            near = [val[j] for j, o in enumerate(bs) if j != i and abs(o["start"] - b["start"]) <= 21 and val[j] is not None]
+            r.append(val[i] - median(near) if val[i] is not None and len(near) >= 3 else None)
+        return r
+    ys, out = [(t, resid(f)) for t, f in outs], []
+    for name in (bs[0]["f"] if bs else ()):
+        def fx(b, name=name):
+            v = b["f"][name]
+            return None if v is None else math.log(v + 1) if name.startswith(("Цена на старте, ₽", "Заказов", "Остаток")) else v
+        x = resid(fx)
+        for t, y in ys:
+            p = [(a, b, bs[i]["start"] // 30) for i, (a, b) in enumerate(zip(x, y)) if a is not None and b is not None]
+            if len(p) < 12 or len({z[0] for z in p}) < 4:
+                continue
+            a, b = ranks([z[0] for z in p]), ranks([z[1] for z in p])
+            c = corr(a, b)
+            if c is None:
+                continue
+            block = defaultdict(list)
+            for i, z in enumerate(p):
+                block[z[2]].append(i)
+            hit = 0
+            for _ in range(1000):                  # перестановки только внутри месяца
+                q = b[:]
+                for ids in block.values():
+                    v = [b[i] for i in ids]
+                    rnd.shuffle(v)
+                    for i, z in zip(ids, v):
+                        q[i] = z
+                hit += abs(corr(a, q) or 0) >= abs(c) - 1e-9
+            out.append([name, t, len(p), c, (hit + 1) / 1001])
+    return [r + [q] for r, q in zip(out, bh([r[4] for r in out]))]
+
+
+def first_jump(D):
+    """День самого большого роста скидки партии за первые 10 дней: привязан он к дню жизни или к числу заказов."""
+    members, out = defaultdict(list), []
+    for u in D.disc:
+        if D.kind.get(u):
+            members[u[0], D.group[u]].append(u)
+    for g, us in members.items():
+        st = D.start[g][0]
+        lev = {}
+        for n in range(-1, 11):
+            z = [D.disc[u][st + n] for u in us if st + n in D.disc[u]]
+            q = sum(w for _, w in z)
+            if q >= MIN_UNITS:
+                lev[n] = sum(v * w for v, w in z) / q
+        step = {n: lev[n] - lev[n - 1] for n in lev if n - 1 in lev and n >= 1}
+        if len(step) < 6:
+            continue
+        best = max(step, key=step.get)
+        if step[best] >= 3:
+            sold = [sum(D.units.get((u, st + n), 0) for u in us) for n in range(0, best)]
+            pace = mean([sum(D.units.get((u, st + n), 0) for u in us) for n in range(0, 2)])
+            out.append((best, step[best], sum(sold), pace, date.fromordinal(st + best).weekday()))
+    return out
+
+
+def report2(D):
+    names = {s: "магазин %d" % (i + 1) for i, s in enumerate(sorted({u[0] for u in D.disc}))}
+    kinds = {False: "товары на одной карточке", True: "партии"}
+    o, top = [], []
+    curve = Curve(D, D.disc)
+    adj = adjusted(D, D.disc, curve)
+    log("1. волны…")
+    W = waves(D, adj)
+    shops = [s for s in names if W.get(("disc", s))]
+    o += ["## 1. Волны скидки по неделям", "",
+          "Скидка, п. п. — изменения у одних и тех же товаров: смена ассортимента и обычная кривая партий убраны, поэтому "
+          "важны сдвиги, а не сам уровень. Комиссия и цена — так же, по одним и тем же товарам. Прочерк — мало продаж.", ""]
+    weeks = sorted({t for s in shops for t in W["disc", s]})
+    # уровни рядов привязываем к среднему магазина: сравнивать можно сдвиги, не магазины между собой
+    zero = {(k, s): mean(list(x.values())) for (k, s), x in W.items() if x}
+
+    def cell(k, s, t, n=1, sign=True):
+        x = W.get((k, s), {}).get(t)
+        return fmt(None if x is None else x - zero[k, s] if sign else x, n, sign)
+    head = ["Неделя с"]
+    for s in shops:
+        head += ["%s: скидка" % names[s], "комиссия", "цена, %", "реклама, % продаж", "заказов"]
+    # неделя d // 7 начинается с дня, кратного 7
+    o += table(head, [[iso(t * 7)] + [x for s in shops for x in (
+        cell("disc", s, t), cell("commission", s, t), cell("price", s, t, 0), cell("drr", s, t, 0, False),
+        fmt(math.exp(W["orders", s][t] / 100), 0) if t in W.get(("orders", s), {}) else "—")] for t in weeks])
+    pairs = []
+    for i, a in enumerate(shops):
+        for b in shops[i + 1:]:
+            x, y = W["disc", a], W["disc", b]
+            t = sorted(x.keys() & y.keys())
+            if len(t) >= 10:
+                dt = [k for k in t if k - 1 in x and k - 1 in y]
+                c = corr([x[k] - x[k - 1] for k in dt], [y[k] - y[k - 1] for k in dt]) if len(dt) >= 10 else None
+                pairs.append([names[a] + " и " + names[b], len(t), fmt(corr([x[k] for k in t], [y[k] for k in t]), 2), fmt(c, 2)])
+    if pairs:
+        o += ["**Двигаются ли магазины вместе** (от −1 до +1)", ""]
+        o += table(["Магазины", "Общих недель", "Уровень", "Изменение за неделю"], pairs)
+        o += ["Вместе — волна идёт от Озона или рынка; порознь — причину искать в самом магазине.", ""]
+    tr = turns(W)
+    o += ["**Переломы: сдвиг от 4 п. п. за две недели** — всего %d" % len(tr), ""]
+    if tr:
+        rows = []
+        for t, s, x in tr:
+            other = [names[z] + " " + fmt(W["disc", z][t] - W["disc", z][t - 2], 1, True) for z in shops
+                     if z != s and t in W["disc", z] and t - 2 in W["disc", z]]
+
+            def ch(k, a=0, b=2, rel=False):
+                v = W.get((k, s), {})
+                if t - a not in v or t - b not in v:
+                    return "—"
+                z = v[t - a] - v[t - b]
+                return fmt(100 * (math.exp(z / 100) - 1) if rel else z, 0 if rel else 1, True)
+            rows.append([iso(t * 7), names[s], fmt(x, 1, True), "; ".join(other) or "—", ch("commission"), ch("price", rel=True),
+                         ch("drr"), ch("cpc", rel=True), ch("cpc", 1, 3, True), ch("orders", rel=True)])
+        o += table(["Неделя с", "Магазин", "Скидка", "Другие магазины", "Комиссия, п. п.", "Цены, %", "Доля рекламы, п. п.",
+                    "Расход «за клик», %", "он же на неделю раньше, %", "Заказы, %"], rows[-40:])
+    log("  что меняется раньше скидки…")
+    ll = lead_lag(W, random.Random(SEED))
+    o += ["**Что меняется раньше скидки** — связь изменений за неделю. «3 нед. раньше» — показатель изменился за три недели "
+          "до скидки, «позже» — уже после неё (тогда он не причина)", ""]
+    qs = bh([x[3] for x in ll])
+    lag_name = lambda z: "в ту же неделю" if z == 0 else "%d нед. %s" % (abs(z), "раньше" if z > 0 else "позже")  # noqa: E731
+    o += table(["Показатель"] + [lag_name(z) for z in range(3, -4, -1)] + ["Вывод"],
+               [[t] + [fmt(real[z][0], 2, True) for z in range(3, -4, -1)] +
+                ["мало недель" if best is None else ("**связь есть, сильнее всего %s**" % lag_name(best)) if q < .1 else "не видно"]
+                for (t, real, best, p), q in zip(ll, qs)])
+    hits = ["%s (%s, связь %s)" % (t, lag_name(best), fmt(real[best][0], 2, True)) for (t, real, best, p), q in zip(ll, qs)
+            if best is not None and q < .1]
+    top.append("**Волны:** " + ("вместе со скидкой меняются: " + "; ".join(hits) if hits else
+               "связи с комиссией, ценами, рекламой и заказами магазина не нашлось — либо это решения самого Озона, либо "
+               "причины нет в данных") + ".")
+
+    log("2. реклама или спрос…")
+    clean, level = without_waves(D, adj)
+    dates = ad_dates(D)
+    o += ["## 2. Реклама или спрос", "",
+          "Те же события, что в первой части, но из скидки вычтены и кривая партии, и общая волна магазина, а расход разделён: "
+          "«за клик» зависит от ваших ставок и бюджета, «за заказ» растёт сам вместе с заказами. Если дело в рекламе, эффект "
+          "должен остаться там, где спрос не рос, и быть больше при большем росте расхода.", ""]
+    res = study(D, clean, dates, AD_FACTORS)
+    code = {}
+    for b in (True, False):
+        real = next(r for ok, k, r in res if ok and k == b)
+        fake = next(r for ok, k, r in res if not ok and k == b)
+        code[b] = {f[1]: r for f, r in real}
+        o += ["**%s**" % kinds[b].capitalize(), ""] + (show(real, True) if any(r["events"] for _, r in real) else
+                                                      ["Событий с достаточными данными нет.", ""])
+        o += ["Проверка на случайных датах: находок %d, на настоящих — %d." % tuple(
+            sum(verdict(r)[0] in ("yes", "before") for _, r in x) for x in (fake, real)), ""]
+        a = code[b]
+        if a["s"]["events"]:
+            top.append("**%s, расход «за клик» ↑:** %s; когда спрос без рекламы не рос — %s; спрос вырос без рекламы — %s." % (
+                (kinds[b].capitalize(),) + tuple(verdict(a[k])[1].strip("*") for k in ("s", "alone", "demand"))))
+    o += ["¹ Растёт вместе с заказами: это следствие, а не действие. ² От продавца не зависит. Если комиссию меняли сразу "
+          "всему магазину, её влияние здесь вычтено вместе с общей волной — смотрите раздел 1.", "",
+          "**Всё сразу, при прочих равных**", "",
+          "На сколько п. п. меняется скидка в дни 3–7, если изменился только этот показатель, а остальные прежние. Сравниваются "
+          "партии (товары) одной недели. Размер эффекта в таблицах событий выше бывает завышен примерно на четверть. В скобках — интервал 95 %; если он не включает ноль, связь есть. «Скидка до» — та же "
+          "формула для скидки ДО изменения: если и там не ноль, показатель идёт вслед за скидкой.", ""]
+    for b in (True, False):
+        rows, info = [], None
+        for with_orders in (False, True):
+            a, z = together(D, clean, b, orders=with_orders), together(D, clean, b, True, with_orders)
+            if a:
+                info = a
+                early = {x[0]: x for x in z["coef"]} if z else {}
+                for i, (t, m, lo, hi) in enumerate(a["coef"]):
+                    c = early.get(t)
+                    sure = lo * hi > 0
+                    late = c and c[2] * c[3] > 0 and c[1] * m > 0 and abs(c[1]) >= abs(m) / 2
+                    rows.append(["с заказами" if with_orders else "без заказов", t, "%s (%s…%s)" % (
+                        fmt(m, 1, True), fmt(lo, 1, True), fmt(hi, 1, True)), "%s (%s…%s)" % tuple(
+                        fmt(x, 1, True) for x in c[1:]) if c else "—",
+                        "**связь есть**" if sure and not late else "идёт вслед за скидкой" if sure else "не видно"])
+                    if i == 0 and not with_orders:
+                        top.append("**%s, при прочих равных:** расход «за клик» вдвое больше — скидка %s п. п. (интервал %s…%s)." % (
+                            kinds[b].capitalize(), fmt(m, 1, True), fmt(lo, 1, True), fmt(hi, 1, True)))
+        o += ["**%s**%s" % (kinds[b].capitalize(), " — наблюдений %d, недель %d" % (info["n"], info["weeks"]) if info else ""), ""]
+        o += table(["Расчёт", "Показатель", "Скидка дней 3–7, п. п.", "Скидка до", "Вывод"], rows) if rows else ["Данных мало.", ""]
+
+    log("3. цена и комиссия…")
+    o += ["## 3. Цена и комиссия без общих волн", ""]
+    b = bands(D)
+    o += ["Сравниваются товары одного типа, магазина и недели, поэтому рост скидки за год сюда не попадает.", ""]
+    o += table(["Цена продавца, ₽", "Товаров", "Товаро-дней", "Скидка, %", "Комиссия, %"], [
+        ["от %d" % BANDS[i] if i == len(BANDS) - 2 else "%d–%d" % (BANDS[i], BANDS[i + 1]), k, n, fmt(x), fmt(c)]
+        for i, k, n, x, c in b["rows"]])
+    if b["slope"]:
+        o += ["Цена вдвое выше — скидка %s п. п. (интервал %s…%s)." % tuple(fmt(x, 1, True) for x in b["slope"]), ""]
+        top.append("**Дорогие против дешёвых в одну неделю:** цена вдвое выше — скидка %s п. п. (интервал %s…%s)." % tuple(
+            fmt(x, 1, True) for x in b["slope"]))
+    g = within_group(D)
+    if g:
+        o += ["Внутри одной партии в один день: SKU вдвое дороже — скидка %s п. п. (интервал %s…%s, недель %d)." % (
+            fmt(g[0], 1, True), fmt(g[1], 1, True), fmt(g[2], 1, True), g[3]), ""]
+    if W:
+        for s in shops:
+            x, c = W["disc", s], W.get(("commission", s), {})
+            t = sorted(x.keys() & c.keys())
+            if len(t) >= 10:
+                o += ["%s: связь уровня скидки и комиссии по неделям %s; размах комиссии у одних и тех же товаров %s п. п., "
+                      "размах скидки %s п. п." % (names[s].capitalize(), fmt(corr([x[k] for k in t], [c[k] for k in t]), 2, True),
+                                                 fmt(max(c[k] for k in t) - min(c[k] for k in t)),
+                                                 fmt(max(x[k] for k in t) - min(x[k] for k in t))), ""]
+
+    log("4. старт партий…")
+    o += ["## 4. Старт партии без общих волн", "",
+          "Из условий и результата вычтены партии, стартовавшие в пределах трёх недель: сравниваются соседи по времени.", ""]
+    bs = batches(D)
+    st = starts(D, bs, random.Random(SEED))
+    if st:
+        o += table(["Условие старта", "Что смотрим", "Партий", "Связь", "Вывод"], [
+            [n, t, k, fmt(c, 2, True), "**связь есть**" if q < .1 else "намёк, проверить" if p < .05 else "не видно"]
+            for n, t, k, c, p, q in st])
+        good = ["%s → %s (%s)" % (n, t.lower(), fmt(c, 2, True)) for n, t, k, c, p, q in st if q < .1]
+        top.append("**Старт партии без общих волн:** " + ("; ".join(good) if good else "ни одно условие старта не выделяется") + ".")
+    else:
+        o += ["Партий мало.", ""]
+    j = first_jump(D)
+    if len(j) >= 8:
+        c = corr(ranks([x[0] for x in j]), ranks([x[3] for x in j]))
+        sold = [x[2] for x in j]
+        o += ["**Самый большой скачок скидки в первые 10 дней** (от 3 п. п.; партий %d)" % len(j), "",
+              "- День жизни: " + ", ".join("%d-й — %d" % x for x in sorted(Counter(x[0] for x in j).items())) + ".",
+              "- Величина: медиана %s п. п." % fmt(median([x[1] for x in j]), 1, True),
+              "- Заказов к этому дню: половина партий от %s до %s." % (fmt(quant(sold, .25), 0), fmt(quant(sold, .75), 0)),
+              "- День недели: " + ", ".join("%s — %d" % (n, Counter(x[4] for x in j)[i]) for i, n in
+                                             enumerate("пн вт ср чт пт сб вс".split())) + ".",
+              "- Связь дня скачка с темпом первых заказов: %s. Если скачок запускает число заказов, быстрые партии "
+              "дождались бы его раньше, и связь была бы заметно отрицательной; около нуля — дело в сроке." % fmt(c, 2, True), ""]
+        if len(j) >= 15 and c is not None:
+            top.append("**Скачок скидки партии:** " + ("быстрее продажи — раньше скачок" if c < -.35 else
+                       "от темпа первых заказов день скачка заметно не зависит") + " (связь %s)." % fmt(c, 2, True))
+    days = sorted({d for v in D.disc.values() for d in v})
+    return "\n".join(["# Скидка Озона, часть 2: волны, реклама, цена", "", "Данные: %s — %s. Посчитано %s." % (
+        iso(days[0]), iso(days[-1]), datetime.now(MSK).strftime("%d.%m.%Y %H:%M")), "", "## Коротко", ""] +
+        ["- " + x for x in top] + ["- Это история, а не опыт: «связь есть» — повод проверить экспериментом.", ""] + o)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="study", description="От чего зависит скидка Озона: отчёт по собранной базе")
     root = os.environ.get("OZON_DATA_DIR") or "data"
     ap.add_argument("--db", default=os.path.join(root, "ozon.db"))
     ap.add_argument("--batch-types", default=BATCH, help="какие типы товара продаются партиями (регулярное выражение)")
     ap.add_argument("--out", help="папка для архива с отчётом (по умолчанию exports рядом с базой)")
+    ap.add_argument("--part", type=int, choices=(1, 2), default=1, help="1 — общий отчёт, 2 — волны, реклама, цена")
     ap.add_argument("--no-save", action="store_true", help="только на экран")
     a = ap.parse_args(argv)
     if not os.path.isfile(a.db):
@@ -1250,7 +1886,7 @@ def main(argv=None):
     try:
         D = Data(a.db, datetime.now(MSK).date().toordinal(), a.batch_types)
         if D.disc:
-            text = report(D)
+            text = (report if a.part == 1 else report2)(D)
         else:
             code, text = 1, "В базе нет заказов FBO с известной оплатой покупателя — считать нечего.\n" + "; ".join(D.notes)
     except Exception:                # архив появляется и при сбое: по тексту ошибки видно, что исправить
@@ -1261,9 +1897,9 @@ def main(argv=None):
     if not a.no_save:
         folder = a.out or os.path.join(os.path.dirname(os.path.abspath(a.db)), "exports")
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, "discount_study_%s.zip" % datetime.now(MSK).strftime("%Y-%m-%d_%H%M"))
+        path = os.path.join(folder, "discount_study%s_%s.zip" % ("" if a.part == 1 else a.part, datetime.now(MSK).strftime("%Y-%m-%d_%H%M")))
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("discount_study.md", text)
+            z.writestr("discount_study%s.md" % ("" if a.part == 1 else a.part), text)
         log("Отчёт: %s — в программе «Данные» → «Выгрузки»" % path)
     log("Готово за %d с" % (time.time() - t0) if not code else "НЕ ПОСЧИТАНО: причина — в тексте выше и в архиве")
     return code

@@ -230,6 +230,13 @@ python -m ozondata probe --shop "Мой магазин"
 docker exec ozon_data python -m ozondata.study
 ```
 
+Вторая часть — волны скидки по неделям и что меняется раньше них, реклама против спроса, цена и комиссия, старт партий
+без общих волн (`discount_study2_*.zip`):
+
+```bash
+docker exec ozon_data python -m ozondata.study --part 2
+```
+
 ## Резервная копия
 
 «Данные → Скачать всю базу» открывает окно выбора:

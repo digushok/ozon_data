@@ -88,6 +88,107 @@ def fill(seed=1, hold_price=False, perms=24, groups=10):
             db.upsert(t, r[i:i + 5000])
 
 
+def fill2(seed=1, groups=26, effect=4.0):
+    """Партии для второй части. Заложено: расход «за клик» ×2,5 даёт +effect п. п. со 2-го по 9-й день; всплеск спроса
+    (показы, заказы, расход «за заказ») не даёт ничего; комиссия ведёт общую волну с задержкой в неделю; SKU вдвое
+    дороже — скидка на 3 п. п. выше."""
+    rnd, n = random.Random(seed), 0
+    prod, items, posts, mart, grp, bat = [], [], [], [], [], []
+    db.upsert("dim_category", [{"description_category_id": 1, "type_id": 1, "type_name": "Карта памяти",
+                                "category_name": "x"}])
+    fee = {s: [40.0] for s in "ab"}
+    for s in fee:
+        for w in range(DAYS // 7 + 3):
+            fee[s].append(max(30, min(55, fee[s][-1] + rnd.choice((-3, 0, 0, 3)))))
+    for si, s in enumerate("ab"):
+        for g in range(groups):
+            st, gk = rnd.randrange(0, DAYS - 40), "%s%d" % (s, g)
+            bat.append({"shop": s, "group_key": gk, "start_date": study.iso(T0 + st), "first_sale_date": study.iso(T0 + st),
+                        "first_price": 1000})
+            ads, dem = set(), set()
+            for a in range(8, 45):
+                if rnd.random() < .04:
+                    ads |= set(range(a, a + 5))
+                if rnd.random() < .06:
+                    dem |= set(range(a, a + 3))
+            hot = {a + k for a in ads if a - 1 not in ads for k in range(2, 10)}
+            wob = [rnd.gauss(0, 1.2) for _ in range(60)]
+            for j, price in enumerate((400.0, 800.0, 1600.0)):
+                k = 100000 * (si + 1) + g * 10 + j
+                prod.append({"shop": s, "product_id": k, "sku": k, "name": "x", "description_category_id": 1, "type_id": 1})
+                grp.append({"shop": s, "sku": k, "group_key": gk})
+                for a in range(45):
+                    t = st + a
+                    if t >= DAYS:
+                        break
+                    w = (T0 + t) // 7 - T0 // 7
+                    disc = (20 if a < 2 else 30) + 1.0 * (fee[s][max(0, w - 1)] - 40) + 3 * (j - 1) + wob[a] + \
+                        effect * (a in hot) + rnd.gauss(0, .8)
+                    q = (8 if a in dem else 4) + rnd.randint(0, 2)
+                    for _ in range(q):
+                        n += 1
+                        items.append({"shop": s, "scheme": "FBO", "posting_number": "p%d" % n, "sku": k,
+                                      "date_msk": study.iso(T0 + t), "quantity": 1, "price": price, "status": "delivered",
+                                      "customer_price": round(price * (1 - (disc + rnd.gauss(0, 1)) / 100), 2),
+                                      "commission_percent": fee[s][w]})
+                        posts.append({"shop": s, "scheme": "FBO", "posting_number": "p%d" % n, "is_ozon_bank": 0,
+                                      "is_premium": 0, "cluster_from": "A", "cluster_to": rnd.choice("AB")})
+                    cpc = 200 * (2.5 if a in ads else 1) * rnd.uniform(.9, 1.1)
+                    cpo = 20.0 * q
+                    mart.append({"shop": s, "sku": k, "date_msk": study.iso(T0 + t), "ads_expense_cpc": cpc,
+                                 "ads_expense_cpo": cpo, "ads_expense": cpc + cpo, "ads_views": cpc * 5, "ads_clicks": cpc / 5,
+                                 "hits_view": cpc * 5 + 2000 * (2.2 if a in dem else 1) * rnd.uniform(.9, 1.1),
+                                 "conv_tocart": rnd.uniform(4, 6), "orders_all_qty": q})
+    for t, r in (("dim_product", prod), ("hist_posting_item", items), ("hist_posting", posts), ("mart_daily_sku", mart),
+                 ("sku_groups", grp), ("discount_batch", bat)):
+        for i in range(0, len(r), 5000):
+            db.upsert(t, r[i:i + 5000])
+
+
+class Study2(DataTest):
+    def test_known_answer(self):
+        fill2()
+        db.close_all()
+        D = study.Data(config.DB_PATH, TODAY)
+        adj = study.adjusted(D, D.disc, study.Curve(D, D.disc))
+        ll = {x[0]: x for x in study.lead_lag(study.waves(D, adj), random.Random(1))}
+        self.assertEqual(ll["Комиссия Озона, %"][2], 1)                     # комиссия раньше скидки на неделю
+        self.assertGreater(ll["Комиссия Озона, %"][1][1][0], .5)
+        self.assertLess(ll["Комиссия Озона, %"][3], .02)
+        clean, _ = study.without_waves(D, adj)
+        res = study.study(D, clean, study.ad_dates(D), study.AD_FACTORS)
+        real = {f[1]: r for ok, b, rows in res if ok and b for f, r in rows}
+        for k in ("s", "alone", "hold"):
+            self.assertEqual(study.verdict(real[k])[0], "yes", k)
+            self.assertAlmostEqual(real[k][4, 7]["eff"], 4, delta=1.2)
+        self.assertNotIn(study.verdict(real["demand"])[0], ("yes", "before"))   # спрос — не причина
+        self.assertNotIn(study.verdict(real["cpo"])[0], ("yes", "before"))
+        t = study.together(D, clean, True)
+        c = {x[0]: x[1:] for x in t["coef"]}
+        self.assertGreater(c["Расход «за клик» ×2"][1], 1)                  # нижняя граница выше нуля
+        self.assertLess(c["Показы без рекламы ×2"][1], 0.5)
+        self.assertLess(abs(c["Показы без рекламы ×2"][0]), 1)
+        z = {x[0]: x[1:] for x in study.together(D, clean, True, True)["coef"]}
+        self.assertLess(abs(z["Расход «за клик» ×2"][0]), 1)                # до рекламы скидка не менялась
+        self.assertAlmostEqual(study.within_group(D)[0], 3, delta=.3)
+        self.assertAlmostEqual(study.bands(D)["slope"][0], 3, delta=.5)
+
+    def test_report(self):
+        fill2(groups=8)
+        db.close_all()
+        with contextlib.redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(study.main(["--db", config.DB_PATH, "--part", "2"]), 0)
+        for i in range(1, 5):
+            self.assertIn("\n## %d. " % i, o.getvalue())
+        z = [x for x in os.listdir(config.EXPORT_DIR) if x.startswith("discount_study2_")]
+        self.assertEqual(len(z), 1)
+
+    def test_index_ignores_mix(self):
+        """Уровень не меняется, дорогие по скидке товары приходят позже — индекс должен остаться ровным."""
+        pts = [("a", t, 30, 1) for t in range(10)] + [("b", t, 50, 1) for t in range(6, 10)]
+        self.assertLess(max(study.index(pts)[0].values()) - min(study.index(pts)[0].values()), .01)
+
+
 class Study(DataTest):
     def load(self, **kw):
         fill(**kw)
