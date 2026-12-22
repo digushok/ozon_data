@@ -28,8 +28,10 @@ async function loadEvents() {
   if (!$("#evFrom").value) $("#evFrom").value = isoDay(new Date(Date.now() - 60 * 864e5));
   const hours = +$("#evHours").value || undefined;
   const types = $("#evType").value ? [$("#evType").value] : undefined;
-  const d = await pgWait(EV.shop === code ? null : "#evTable", "Загружаем события", api("/api/events", { shop: code, q: $("#evQ").value, source: $("#evSrc").value || undefined, types,
-    from: $("#evFrom").value || undefined, to: $("#evTo").value || undefined, hours }), shopName(code));
+  const body = { shop: code, q: $("#evQ").value, source: $("#evSrc").value || undefined, types,
+    from: $("#evFrom").value || undefined, to: $("#evTo").value || undefined, hours };
+  const d = await pgWait(EV.shop === code ? null : "#evTable", "Загружаем события", api("/api/events", body), shopName(code));
+  alsoReady("/api/events", body, { ...body, hours: d.hours_selected });   // в следующий раз окно уже выбрано
   EV.data = d; EV.shop = code;
   const ts = $("#evType");
   if (ts.options.length !== Object.keys(d.types).length + 1) {
@@ -168,7 +170,9 @@ async function loadDiscount() {
   }
   reportStatus("#dsStatus", "Загружаем скидки · " + shopName(code));
   try {
-    const d = await api("/api/discount", { shop: code, group: want || undefined, compact: true }, request.signal);
+    const body = { shop: code, group: want || undefined, compact: true };
+    const d = await api("/api/discount", body, request.signal);
+    alsoReady("/api/discount", body, { ...body, group: d.group || undefined });   // в следующий раз группа уже выбрана
     if (request.signal.aborted) return;
     DS.data = d;
     DS.shop = code;
