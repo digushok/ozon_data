@@ -2,6 +2,7 @@
 найти того, чего нет."""
 import contextlib
 import io
+import json
 import os
 import random
 import re
@@ -187,6 +188,72 @@ class Study2(DataTest):
         """Уровень не меняется, дорогие по скидке товары приходят позже — индекс должен остаться ровным."""
         pts = [("a", t, 30, 1) for t in range(10)] + [("b", t, 50, 1) for t in range(6, 10)]
         self.assertLess(max(study.index(pts)[0].values()) - min(study.index(pts)[0].values()), .01)
+
+
+def fill3(seed=1, real=8.0):
+    """Партии для третьей части. «Сильная» даёт +real п. п. (в день смешанных заказов — только своим), «Пустая» — ничего;
+    «Округление» не акция."""
+    rnd, n, items, posts, prod, grp, bat = random.Random(seed), 0, [], [], [], [], []
+    db.upsert("dim_category", [{"description_category_id": 1, "type_id": 1, "type_name": "Карта памяти",
+                                "category_name": "x"}])
+    for g in range(24):
+        s, st, k = "ab"[g % 2], rnd.randrange(0, DAYS - 40), 1000 + g
+        prod.append({"shop": s, "product_id": k, "sku": k, "name": "x", "description_category_id": 1, "type_id": 1})
+        grp.append({"shop": s, "sku": k, "group_key": "g%d" % g})
+        bat.append({"shop": s, "group_key": "g%d" % g, "start_date": study.iso(T0 + st),
+                    "first_sale_date": study.iso(T0 + st), "first_price": 1000})
+        on = {"Сильная": rnd.random() < .5, "Пустая": rnd.random() < .5}
+        for a in range(40):
+            for x in on:
+                if rnd.random() < .12:
+                    on[x] = not on[x]
+            part = rnd.random() < .2
+            wob = rnd.gauss(0, 1)
+            for i in range(6):
+                acts = {x for x in on if on[x]}
+                if part and i % 2:
+                    acts ^= {"Сильная"}
+                d = 40 + real * ("Сильная" in acts) + wob + rnd.gauss(0, 1)
+                n += 1
+                items.append({"shop": s, "scheme": "FBO", "posting_number": "p%d" % n, "sku": k, "price": 1000.0,
+                              "date_msk": study.iso(T0 + st + a), "quantity": 1, "status": "delivered",
+                              "customer_price": round(1000 * (1 - d / 100), 2),
+                              "actions": json.dumps(["Округление"] + sorted(acts), ensure_ascii=False)})
+                posts.append({"shop": s, "scheme": "FBO", "posting_number": "p%d" % n, "is_ozon_bank": 0, "is_premium": 0})
+    for t, r in (("dim_product", prod), ("hist_posting_item", items), ("hist_posting", posts), ("sku_groups", grp),
+                 ("discount_batch", bat)):
+        db.upsert(t, r)
+
+
+class Study3(DataTest):
+    def test_known_answer(self):
+        fill3()
+        db.close_all()
+        D = study.Data(config.DB_PATH, TODAY)
+        adj, sh = study.adjusted(D, D.disc, study.Curve(D, D.disc)), study.action_shares(D)
+        names = ["Сильная", "Пустая"]
+        self.assertEqual({a for c in D.acts.values() for a in c}, set(names))
+        mixed = study.weighted(study.order_spread(D)[1]["Сильная"], random.Random(1))
+        self.assertAlmostEqual(mixed[0], 8, delta=.5)
+        ch = study.action_changes(D, adj, sh, names)
+        self.assertGreater(ch["Сильная", 1][0][0], 5)
+        self.assertLess(ch["Сильная", -1][0][0], -5)
+        for by_week in (False, True):
+            m = study.action_model(adj, sh, names, by_week)
+            self.assertAlmostEqual(m["coef"]["Сильная"][0], 8, delta=1.5)
+            self.assertLess(abs(m["coef"]["Пустая"][0]), 1)
+        al = study.alike(D, adj, sh, random.Random(1))
+        for w in ("в один день", "через 30 дней"):
+            self.assertLess(al[w, "разные магазины", "тот же набор акций"][1] + 1,
+                            al[w, "разные магазины", "другой набор акций"][1])
+
+    def test_report(self):
+        for fill_ in (fill3, lambda: fill2(groups=4)):             # со списком акций и совсем без него
+            fill_()
+            db.close_all()
+            with contextlib.redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(study.main(["--db", config.DB_PATH, "--part", "3", "--no-save"]), 0)
+            self.assertIn("\n## 6. ", o.getvalue())
 
 
 class Study(DataTest):

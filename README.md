@@ -237,6 +237,9 @@ docker exec ozon_data python -m ozondata.study
 docker exec ozon_data python -m ozondata.study --part 2
 ```
 
+Третья часть (`--part 3`, `discount_study3_*.zip`) — какие именно акции стоят в заказах с высокой и низкой скидкой и что
+важнее: набор акций или день календаря.
+
 ## Резервная копия
 
 «Данные → Скачать всю базу» открывает окно выбора:
