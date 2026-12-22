@@ -198,7 +198,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     shops.sync_dim()            # код → название для соседних программ (и для старых установок после обновления)
     targets = shops.resolve(shop_arg)
     chosen = collectors.select(what, schedule)
-    required = _work_for(chosen, schedule)
+    if extra.get("fresh"):          # «prices» — это и группа: лишние блоки (стратегии, цена покупателя) не нужны
+        from . import fresh
+        chosen = [c for c in chosen if c.name in fresh.NAMES]
+    # свежие данные для соседней программы (fresh.py): только витрина за вчера и сегодня, без долгих расчётов
+    required = {"mart"} if extra.get("fresh") else _work_for(chosen, schedule)
     started = config.now_utc()
     now_msk = config.now_msk()
     slot = slot or slot_of(now_msk, cfg["price_every_hours"])
@@ -407,7 +411,8 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
             mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
             if not ev.is_set():
-                if not mart_from[code] and chosen and all(c.schedule == "prices" for c in chosen):
+                if not mart_from[code] and chosen and (extra.get("fresh") or
+                                                       all(c.schedule == "prices" for c in chosen)):
                     from datetime import timedelta
                     mart_from[code] = (now_msk.date() - timedelta(days=1)).isoformat()
                 progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))

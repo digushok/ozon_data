@@ -212,6 +212,17 @@ def api_collect_stop(b):
     return {"stopped": stopped}
 
 
+def api_fresh(b):
+    """Соседняя программа просит свежие заказы, остатки и цены магазина ({shop} или {client_id}, max_age — минут)."""
+    from . import fresh
+    return fresh.start(b)
+
+
+def api_fresh_status(b):
+    from . import fresh
+    return fresh.status(b)
+
+
 def api_supply(b):
     """Заявки на поставку FBO: что едет (SKU × кластер × дата) и срок поставки по кластерам — для «Поставок»."""
     from . import supply
@@ -647,7 +658,7 @@ ROUTES = {
     "/api/ping": api_ping, "/api/state": api_state,
     "/api/shop/save": api_shop_save, "/api/shop/delete": api_shop_delete,
     "/api/probe": api_probe, "/api/probe/results": api_probe_results,
-    "/api/collect": api_collect, "/api/collect/stop": api_collect_stop, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/run": api_run, "/api/slots": api_slots,
+    "/api/collect": api_collect, "/api/collect/stop": api_collect_stop, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/fresh": api_fresh, "/api/fresh/status": api_fresh_status, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,

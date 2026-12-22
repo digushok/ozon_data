@@ -172,6 +172,9 @@ def _period(ctx, scheme_list):
     else:
         days = 364          # первый сбор — «хоть раз продавался» за последний год
     since = to - timedelta(days=min(days, 364))
+    if have and ctx.extra.get("fresh"):       # просьба соседней программы: только новое с прошлого сбора
+        from .. import fresh
+        since = fresh.since_of(ctx.code, since, to)
     if not have:
         d = since.strftime("%Y-%m-%d")
         ctx.extra["mart_from"] = min(d, ctx.extra.get("mart_from") or d)

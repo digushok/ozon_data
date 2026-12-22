@@ -4,6 +4,8 @@ services:
     image: ghcr.io/digushok/ozon_data:latest
     container_name: ozon_data
     restart: unless-stopped
+    # общая сеть с «Поставками» (2.3.0): вкладка «Цены» просит свежие данные по http://ozon_data:8765
+    networks: [default, ozon]
     ports:
       # только для самого сервера (8768 на kucha занят контейнером characteristics); снаружи — через Tailscale, см. README
       - "127.0.0.1:8769:8765"
@@ -18,3 +20,9 @@ services:
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "3" }
+
+# Сеть «ozon» создаёт compose «Характеристик Ozon» — поэтому сначала Up у characteristics.
+networks:
+  ozon:
+    name: ozon
+    external: true

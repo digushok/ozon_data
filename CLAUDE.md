@@ -32,6 +32,8 @@
   `discount.is_real_action`.
 - Заявки на поставку FBO (только чтение) — сбор `collectors/supply.py` (закрытые не перезапрашиваются), витрины
   `mart_supply_eta` и `supply_lead_time` — `ozondata/supply.py`, для «Поставок» — `/api/supply`.
+- Свежие данные для соседей (2.3.0) — `ozondata/fresh.py`: `/api/fresh` {client_id|shop, max_age}, `/api/fresh/status`; короткий сбор
+  заказов (`since_of`), остатков и цен, витрина — за 2 дня. Просит вкладка «Цены» «Поставок» по сети Docker `ozon`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Уведомления о росте расхода на рекламу — `ozondata/adalert.py` (`ads_alert`, `snap_ad_spend`, `alerts.json` для соседей,
   `/api/alerts`, `/alerts/dismiss`); Windows-программа «Уведомления Ozon» — `notifier/` (своя сборка `notifier.yml`,
