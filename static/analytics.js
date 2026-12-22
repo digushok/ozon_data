@@ -53,8 +53,10 @@ const label = (it) => (it.is_group ? "Группа " + it.group : (it.offer_id |
 const groupItems = (g) => AN.data.items.filter((i) => i.shop === g.shop && i.group === g.group);
 const selKey = () => "anSel:" + (shopSel() || "*") + ":*";
 
+// days — число дней по сегодня включительно или "y" — только вчера (по Москве)
 function anRange(days) {
-  const to = new Date(Date.now() + 3 * 3600e3);
+  let to = new Date(Date.now() + 3 * 3600e3);
+  if (days === "y") { to = new Date(to - 86400e3); days = 1; }
   const from = new Date(to - (days - 1) * 86400e3);
   $("#anFrom").value = isoDay(from);
   $("#anTo").value = isoDay(to);
@@ -223,7 +225,8 @@ function renderHead() {
 // ---------------- телефон: строка-сводка фильтров и шторка ----------------
 function renderAnSum() {
   const k = curSel().length;
-  $("#anSumT").textContent = `${shortDay($("#anFrom").value)}–${shortDay($("#anTo").value)} · ${AN.all ? "все товары вместе" : "выбрано товаров и групп: " + k}`;
+  const f = $("#anFrom").value, t = $("#anTo").value;
+  $("#anSumT").textContent = `${f === t ? shortDay(f) : shortDay(f) + "–" + shortDay(t)} · ${AN.all ? "все товары вместе" : "выбрано товаров и групп: " + k}`;
 }
 function openSheet(open) {
   $("#tab-analytics").classList.toggle("sheet-open", open);
@@ -601,7 +604,7 @@ function anCsv() {
 
 $$("#anRange button").forEach((b) => b.addEventListener("click", () => {
   $$("#anRange button").forEach((x) => x.classList.toggle("on", x === b));
-  anRange(+b.dataset.days); drawAnalytics();
+  anRange(b.dataset.days === "y" ? "y" : +b.dataset.days); drawAnalytics();
 }));
 ["#anFrom", "#anTo"].forEach((s) => $(s).addEventListener("change", () => { $$("#anRange button").forEach((x) => x.classList.remove("on")); drawAnalytics(); }));
 $("#anThemes").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setMain(AN.meta.themes[+b.dataset.t] === themeOf(AN.main) ? AN.main : AN.meta.themes[+b.dataset.t].metrics[0].id); });
