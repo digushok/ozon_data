@@ -8,7 +8,43 @@ let S = null;            // последнее состояние с серве�
 let TABLES = [];
 let editing = null;      // код магазина в форме
 
+// ---------------- готовые ответы ----------------
+// Расчёты, посчитанные заранее, лежат в памяти страницы: вкладка открывается без ожидания. Сбрасываются, когда
+// что-то сохранили, в базе появились новые данные или прошло 5 минут.
+const CACHED = /^\/api\/(analytics(\/meta|\/overview)?|finance(\/costs)?|events|discount|groups|tables|competitors)$/;
+const PASSIVE = /^\/api\/(state|progress|slots|log|runs|run|probe\/results|alerts(\/dismiss)?|backup\/info|backup\/status|coverage|exports|preview|yesterday)$/;
+const READY = new Map();
+
 async function api(path, body, signal) {
+  if (CACHED.test(path)) return cachedApi(path, body, signal);
+  if (PASSIVE.test(path)) return send(path, body, signal);
+  READY.clear();                                  // сохранение или запуск: старые расчёты не годятся
+  try { return await send(path, body, signal); } finally { READY.clear(); }
+}
+
+async function cachedApi(path, body, signal) {
+  const key = path + JSON.stringify(body || {});
+  let hit = READY.get(key);
+  if (!hit || Date.now() - hit.at > 300e3) {
+    // общий запрос без signal: отмена одним получателем не должна отменять расчёт для другого
+    hit = { at: Date.now(), res: send(path, body) };
+    READY.set(key, hit);
+    if (READY.size > 60) READY.delete(READY.keys().next().value);
+    const mine = hit, forget = () => { if (READY.get(key) === mine) READY.delete(key); };
+    hit.res.then((d) => { if (d.waiting) forget(); }, forget);
+  }
+  const d = await hit.res;
+  signal?.throwIfAborted();
+  return structuredClone(d);
+}
+
+// тот же ответ под вторым запросом: вкладка после первой загрузки спрашивает уже с выбранными фильтрами
+function alsoReady(path, body, same) {
+  const hit = READY.get(path + JSON.stringify(body));
+  if (hit) READY.set(path + JSON.stringify(same), hit);
+}
+
+async function send(path, body, signal) {
   const r = await fetch(path, { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   const d = await r.json().catch(() => ({ error: "Сервер не ответил" }));
   if (!r.ok || d.error) throw new Error(d.error || ("Ошибка " + r.status));
@@ -120,14 +156,16 @@ function showTab(name) {
   $("#tabMoreBtn").textContent = (extra ? extra.textContent : "Ещё") + " ▾";
   $("#curTab").textContent = ($(`.tabs button[data-tab="${name}"]`) || {}).textContent || "";
   window.scrollTo(0, 0);
+  let yesterday = null;
   if (name === "overview" && S) {
-    loadYesterday();
+    yesterday = loadYesterday();
     if (slotData) renderSlots(slotData);
     loadSlots();
   }
   $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
   localStorage.setItem("tab", name);
-  loadTab(name);
+  const tab = loadTab(name);
+  return yesterday || tab;
 }
 
 // Загрузка вкладки. Если сервер ещё запускается или был занят и вкладка не загрузилась, она
@@ -150,6 +188,31 @@ async function loadTab(name) {
   } finally { if (TAB.run === run) TAB.busy = false; }
 }
 
+// ---------------- расчёт заранее ----------------
+// Открытая вкладка считается первой, затем по очереди остальные: сначала «Аналитика», потом «Финансы».
+// По очереди, а не разом: сервер считает в одном процессе, и одновременные расчёты задерживали бы первый.
+const AHEAD = ["analytics", "finance", "overview", "events", "discount", "groups", "data"];
+let aheadRun = 0;
+async function loadAhead(first) {
+  const run = ++aheadRun;
+  try { await first; } catch (e) { /* ошибка уже показана на самой вкладке */ }
+  for (const name of AHEAD) {
+    if (run !== aheadRun || !S || !S.shops.length) return;
+    if (name === TAB.name) continue;              // открытая вкладка грузится сама
+    try { await (name === "overview" ? loadYesterday() : LOADERS[name]()); }
+    catch (e) { console.warn("Заранее не посчиталась вкладка", name, e.message); }
+  }
+}
+
+// в базе появились новые данные — старые расчёты выбрасываем и, когда запись закончилась, считаем снова
+const STAMP = { last: null, stale: false };
+function checkStamp() {
+  const changed = STAMP.last !== null && S.data_stamp !== STAMP.last;
+  STAMP.last = S.data_stamp;
+  if (changed) { READY.clear(); STAMP.stale = true; }
+  else if (STAMP.stale && !S.busy) { STAMP.stale = false; loadAhead(); }
+}
+
 // ---------------- состояние ----------------
 async function refresh() {
   try {
@@ -164,7 +227,7 @@ async function refresh() {
   if (!cw.options.length) cw.innerHTML = ["all", ...S.groups].map((g) => `<option value="${g}">${esc(GROUP_TITLES[g] || g)}</option>`).join("");
   const wasBusy = refresh.busy;
   refresh.busy = S.busy;
-  if (wasBusy && !S.busy) loadYesterday(true); else renderYesterday();
+  if (wasBusy && !S.busy) { READY.clear(); STAMP.stale = true; loadYesterday(true); } else renderYesterday();
   renderOverview();
   renderFoot();
   renderShops();
@@ -342,7 +405,8 @@ $("#shopSel").addEventListener("change", () => {
   renderYesterday();
   if (TAB.name === "overview" && slotData) renderSlots(slotData);
   if (TAB.name === "data") loadPreview();
-  if (["groups", "analytics", "finance", "discount", "events"].includes(TAB.name)) loadTab(TAB.name);
+  const first = ["groups", "analytics", "finance", "discount", "events"].includes(TAB.name) ? loadTab(TAB.name) : null;
+  loadAhead(first);
 });
 
 // ---------------- данные ----------------
@@ -853,6 +917,7 @@ async function tick() {
   tick.pending = true;
   try {
     await refresh();
+    if (S) checkStamp();
     if (TAB.name === "overview") { await loadSlots(); await loadYesterday(); }
     else if (TAB.failed && S && !TAB.busy) await loadTab(TAB.name);
   } finally { tick.pending = false; }
@@ -864,7 +929,8 @@ async function tick() {
     await refresh();
     if (!S) { $("#footBar").textContent = "Подключаюсь к серверу…"; await new Promise((r) => setTimeout(r, 2000)); }
   }
-  showTab(localStorage.getItem("tab") || "overview");
+  const first = showTab(localStorage.getItem("tab") || "overview");
+  if (S) { checkStamp(); loadAhead(first); }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
   setInterval(tick, 10000);
 })();

@@ -65,6 +65,26 @@ def api_ping(_):
     return {"ok": True}
 
 
+_stamp = {"conn": None, "path": None}
+_stamp_lock = threading.Lock()
+
+
+def data_stamp():
+    """Меняется, когда в базу что-то записали: страница по нему выбрасывает посчитанное заранее.
+
+    PRAGMA data_version растёт после чужой записи, но только в пределах одного соединения — поэтому оно
+    своё и постоянное. Время изменения файлов не годится: WAL трогается и без новых данных.
+    """
+    with _stamp_lock:
+        if _stamp["path"] != config.DB_PATH:
+            if _stamp["conn"]:
+                _stamp["conn"].close()
+            db.connect()                                   # база создана и в режиме WAL
+            _stamp["conn"] = sqlite3.connect(config.DB_PATH, check_same_thread=False, isolation_level=None)
+            _stamp["path"] = config.DB_PATH
+        return "%d.%d" % (os.getpid(), _stamp["conn"].execute("PRAGMA data_version").fetchone()[0])
+
+
 def api_state(_):
     latest = latest_version()
     st = {
@@ -84,6 +104,7 @@ def api_state(_):
         "now_msk": config.now_msk().strftime("%Y-%m-%d %H:%M"),
         "data_dir": config.DATA_DIR,
         "demo": os.environ.get("OZON_DATA_DEMO") == "1",
+        "data_stamp": data_stamp(),
     }
     st["overview"] = overview()
     return st
