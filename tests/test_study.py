@@ -7,6 +7,7 @@ import random
 import re
 import zipfile
 from datetime import date
+from unittest import mock
 
 from tests.base import DataTest
 from ozondata import config, db, study
@@ -151,6 +152,17 @@ class Study(DataTest):
         db.close_all()
         self.assertEqual(study.main(["--db", config.DB_PATH, "--no-save"]), 1)
         self.assertEqual(study.main(["--db", os.path.join(self.dir, "нет.db")]), 2)
+
+    def test_crash_is_saved(self):
+        """Сбой расчёта тоже попадает в архив — иначе в «Выгрузках» пусто и непонятно почему."""
+        fill(perms=2, groups=1)
+        db.close_all()
+        with mock.patch.object(study, "report", side_effect=ValueError("проверка")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(study.main(["--db", config.DB_PATH]), 1)
+        z = [x for x in os.listdir(config.EXPORT_DIR) if x.startswith("discount_study_")]
+        text = zipfile.ZipFile(os.path.join(config.EXPORT_DIR, z[0])).read("discount_study.md").decode("utf-8")
+        self.assertIn("ValueError: проверка", text)
 
     def test_detect(self):
         s = {d: 0 for d in range(10)}

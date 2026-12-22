@@ -24,6 +24,7 @@ import re
 import sqlite3
 import sys
 import time
+import traceback
 import zipfile
 from bisect import bisect_left
 from collections import Counter, defaultdict
@@ -1244,11 +1245,16 @@ def main(argv=None):
         log("Нет базы: %s. Укажите --db путь/к/ozon.db" % a.db)
         return 2
     t0 = time.time()
-    D = Data(a.db, datetime.now(MSK).date().toordinal(), a.batch_types)
-    if not D.disc:
-        log("В базе нет заказов FBO с известной оплатой покупателя — считать нечего.")
-        return 1
-    text = report(D)
+    log("База: %s, %d МБ" % (a.db, os.path.getsize(a.db) >> 20))
+    code = 0
+    try:
+        D = Data(a.db, datetime.now(MSK).date().toordinal(), a.batch_types)
+        if D.disc:
+            text = report(D)
+        else:
+            code, text = 1, "В базе нет заказов FBO с известной оплатой покупателя — считать нечего.\n" + "; ".join(D.notes)
+    except Exception:                # архив появляется и при сбое: по тексту ошибки видно, что исправить
+        code, text = 1, "Скрипт остановился с ошибкой. Пришлите этот текст разработчику.\n\n" + traceback.format_exc()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     print(text)
@@ -1259,8 +1265,8 @@ def main(argv=None):
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("discount_study.md", text)
         log("Отчёт: %s — в программе «Данные» → «Выгрузки»" % path)
-    log("Готово за %d с" % (time.time() - t0))
-    return 0
+    log("Готово за %d с" % (time.time() - t0) if not code else "НЕ ПОСЧИТАНО: причина — в тексте выше и в архиве")
+    return code
 
 
 if __name__ == "__main__":
