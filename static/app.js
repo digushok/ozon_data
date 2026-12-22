@@ -774,7 +774,7 @@ $("#grpMode").addEventListener("change", async (e) => {
 // ---------------- журнал ----------------
 async function loadJournal() {
   const d = await pgWait($("#runTable").rows.length ? null : "#runTable", "Загружаем журнал сборов", api("/api/runs", { limit: 50 }));
-  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история" };
+  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история", fresh: "по просьбе «Поставок»" };
   $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
     (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(shopNames(r.shops))}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
   $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));
