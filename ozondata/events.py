@@ -63,8 +63,13 @@ def ts(s):
     if not s:
         return None
     s = str(s).replace(" ", "T")
+    h = s[:19]
     try:
-        d = datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")
+        # обычный вид Озона — быстрым разбором: strptime на сотнях тысяч строк занимал половину всего журнала
+        if len(h) == 19 and h[4] == h[7] == "-" and h[10] == "T" and h[13] == h[16] == ":":
+            d = datetime.fromisoformat(h)
+        else:
+            d = datetime.strptime(h, "%Y-%m-%dT%H:%M:%S")
     except ValueError:
         try:
             d = datetime.strptime(s[:10], "%Y-%m-%d")
@@ -348,7 +353,7 @@ def detect_stock(f, cfg):
     prev, prev_low = None, {}
     for d, lst in days:
         cur, tot = {}, {}
-        t = min(ts(r["s"]) or msk_to_ts(d) for r in lst)
+        t = min(ts(s) or msk_to_ts(d) for s in {r["s"] for r in lst})
         for r in lst:
             a = r["a"] or 0
             cur.setdefault(r["sku"], {})[r["cluster_name"] or "?"] = a

@@ -108,6 +108,20 @@ def _fill_new_products(ctx, items, skus):
     groups.refresh_auto(ctx.code)
 
 
+def _keep_first_seen(shop, slot, rows):
+    """Повторный снимок в том же слоте (просьба «Цен»): цена не изменилась — время остаётся прежним, чтобы оно
+    означало, когда эту цену увидели впервые. Изменилась — новое время."""
+    cols = ("price", "marketing_seller_price")
+    old = {r["product_id"]: r for r in db.rows(
+        "SELECT product_id, snapshot_at, price, marketing_seller_price FROM snap_price WHERE shop=? AND slot=?",
+        (shop, slot))}
+    for r in rows:
+        o = old.get(r["product_id"])
+        if o and o["snapshot_at"] and all(o[c] == r[c] for c in cols):
+            r["snapshot_at"] = o["snapshot_at"]
+    return rows
+
+
 @register(name="prices", title="Цены и индекс цен", group="prices", kind="snapshot", schedule="prices",
           order=20, tables=["snap_price"])
 def run(ctx):
@@ -119,8 +133,9 @@ def run(ctx):
                             {"cursor": cursor, "filter": {"visibility": "ALL"}, "limit": 1000})
         items = r.get("items") or []
         _fill_new_products(ctx, items, skus)
-        n += db.upsert("snap_price", rfbs.keep(ctx.code, parse_prices(ctx.code, items, ctx.slot, ctx.snapshot_at,
-                                                                     ctx.date_msk, skus), "product_id"))
+        rows = rfbs.keep(ctx.code, parse_prices(ctx.code, items, ctx.slot, ctx.snapshot_at, ctx.date_msk, skus),
+                         "product_id")
+        n += db.upsert("snap_price", _keep_first_seen(ctx.code, ctx.slot, rows) if ctx.extra.get("fresh") else rows)
         cursor = r.get("cursor") or ""
         if not items or not cursor:
             break

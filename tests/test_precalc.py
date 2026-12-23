@@ -70,3 +70,24 @@ class PrecalcTest(DataTest):
         self.addCleanup(runner._active.clear)
         self.assertFalse(self.p.refresh({PATH: self.fn}))
         self.assertEqual(len(self.calls), 1)
+
+    def loop(self, last_active):
+        """Прогнать цикл: первый расчёт, потом одна запись в базу. → сколько раз пересчитано."""
+        import threading
+        from unittest import mock
+        stop, n, done = threading.Event(), [0], []
+
+        def version():
+            n[0] += 1
+            if n[0] >= 6:
+                stop.set()
+            return min(n[0], 2)
+
+        with mock.patch.object(precalc.fresh, "last_active", last_active), mock.patch.object(precalc, "QUIET", 0), \
+                mock.patch.object(self.p, "refresh", lambda routes: done.append(1) or True):
+            self.p.run(stop, {}, version, pause=.01)
+        return len(done)
+
+    def test_collect_for_prices_does_not_recalc_at_once(self):
+        self.assertEqual(self.loop(lambda: float("inf")), 1)         # писал сбор для «Цен» — позже
+        self.assertEqual(self.loop(lambda: float("-inf")), 2)        # обычный сбор — сразу

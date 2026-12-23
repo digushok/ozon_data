@@ -18,6 +18,7 @@
 import json
 import logging
 import re
+from functools import lru_cache
 from datetime import date, timedelta
 
 from . import config, db
@@ -33,16 +34,23 @@ RULES = ("action", "drop", "first_sale")
 
 def wquant(pairs, p):
     """Перцентиль по весам: pairs = [(значение, вес)]."""
+    return wquants(pairs, (p,))[0]
+
+
+def wquants(pairs, ps):
+    """Несколько перцентилей по весам (ps — по возрастанию) за одну сортировку."""
     pairs = sorted(x for x in pairs if x[1] > 0)
     tot = sum(w for _, w in pairs)
     if not tot:
-        return None
-    acc = 0
+        return [None] * len(ps)
+    out, acc = [], 0
     for v, w in pairs:
         acc += w
-        if acc >= p * tot - 1e-9:
-            return v
-    return pairs[-1][0]
+        while len(out) < len(ps) and acc >= ps[len(out)] * tot - 1e-9:
+            out.append(v)
+        if len(out) == len(ps):
+            break
+    return out + [pairs[-1][0]] * (len(ps) - len(out))
 
 
 # Как посчитано (колонка method в discount_curve и discount_recent): медиана, перцентили и unit_mean — по штукам
@@ -71,11 +79,11 @@ def _agg(items):
     paid = sum(cp * q for q, price, cp in known)
     base = sum(price * q for q, price, cp in known)
     units = out["units"]
-    m = wquant(pairs, 0.5)
+    p25, m, p75 = wquants(pairs, (0.25, 0.5, 0.75))
     mean = paid / base * 100
     unit_mean = sum(v * w for v, w in pairs) / units
-    return dict(out, paid_share_median=round(m, 2), paid_share_p25=round(wquant(pairs, 0.25), 2),
-                paid_share_p75=round(wquant(pairs, 0.75), 2), paid_share_mean=round(mean, 2),
+    return dict(out, paid_share_median=round(m, 2), paid_share_p25=round(p25, 2),
+                paid_share_p75=round(p75, 2), paid_share_mean=round(mean, 2),
                 ozon_disc_median=round(100 - m, 2), ozon_disc_mean=round(100 - mean, 2),
                 ozon_disc_unit_mean=round(100 - unit_mean, 2),
                 seller_price_avg=round(base / units, 2), buyer_price_avg=round(paid / units, 2))
@@ -301,6 +309,7 @@ def action_names(v):
     return [x for x in names if not NOT_ACTIONS.match(x)], [x for x in names if NOT_ACTIONS.match(x)]
 
 
+@lru_cache(maxsize=4096)
 def is_real_action(v):
     """Продана ли штука с настоящей акцией (не «Округление»). Общая проверка для скидки, витрины и соседних программ."""
     return bool(action_names(v)[0])

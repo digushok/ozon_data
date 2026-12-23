@@ -199,10 +199,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     targets = shops.resolve(shop_arg)
     chosen = collectors.select(what, schedule)
     if extra.get("fresh"):          # «prices» — это и группа: лишние блоки (стратегии, цена покупателя) не нужны
-        from . import fresh
-        chosen = [c for c in chosen if c.name in fresh.NAMES]
-    # свежие данные для соседней программы (fresh.py): только витрина за вчера и сегодня, без долгих расчётов
-    required = {"mart"} if extra.get("fresh") else _work_for(chosen, schedule)
+        chosen = [c for c in chosen if c.name in str(what).split(",")]
+    # свежие данные для соседней программы (fresh.py): она читает заказы, остатки и цены, витрина ей не нужна
+    required = set() if extra.get("fresh") else _work_for(chosen, schedule)
     started = config.now_utc()
     now_msk = config.now_msk()
     slot = slot or slot_of(now_msk, cfg["price_every_hours"])

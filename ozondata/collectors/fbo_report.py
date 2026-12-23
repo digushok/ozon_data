@@ -25,6 +25,7 @@ FIRST_DAYS = 364
 REFETCH_DAYS = 30
 WINDOW = 30
 WAIT_TIMEOUT = 1800
+FRESH_TIMEOUT = 240        # короткий отчёт для вкладки «Цены»: дольше не ждём
 
 # колонка CSV → поле; заголовки — как в отчёте ЛК
 COLS = {
@@ -150,6 +151,7 @@ def _first_done(shop):
 
 
 def _report(ctx, start, end):
+    timeout = FRESH_TIMEOUT if ctx.extra.get("fresh") else WAIT_TIMEOUT
     r = ctx.seller.post("/v1/report/postings/create", {
         "filter": {"processed_at_from": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                    "processed_at_to": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "delivery_schema": ["fbo"]},
@@ -165,8 +167,8 @@ def _report(ctx, start, end):
             return ctx.seller.download(info["file"])
         if st == "failed":
             raise ApiError(0, "Озон не сформировал отчёт: %s" % (info.get("error") or "ошибка"), "/v1/report/info")
-        if waited >= WAIT_TIMEOUT:
-            raise ApiError(0, "отчёт %s не готов за %d с" % (code, WAIT_TIMEOUT), "/v1/report/info")
+        if waited >= timeout:
+            raise ApiError(0, "отчёт %s не готов за %d с" % (code, timeout), "/v1/report/info")
         pause = min(30, 3 * (i + 1))
         ctx.seller.sleep(pause)
         waited += pause
@@ -180,6 +182,9 @@ def run(ctx):
     if ctx.extra.get("date_from"):
         from datetime import date
         days = (to.date() - date.fromisoformat(ctx.extra["date_from"][:10])).days + 1
+    elif ctx.extra.get("fresh"):            # просьба «Поставок» (fresh.py): только сколько платят сейчас
+        from ..fresh import REPORT_DAYS
+        days = REPORT_DAYS
     elif _first_done(ctx.code):
         days = max(int(ctx.settings["history_days"]), REFETCH_DAYS) + 1
     else:
@@ -203,7 +208,7 @@ def run(ctx):
                 continue
             raise
         end = a
-    first = apply_to_orders(ctx.code)
+    first = apply_to_orders(ctx.code, (start - timedelta(days=1)).strftime("%Y-%m-%d") if ctx.extra.get("fresh") else None)
     if first:
         ctx.extra["mart_from"] = min(first, ctx.extra.get("mart_from") or first)
     return n

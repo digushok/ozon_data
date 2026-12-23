@@ -8,12 +8,17 @@
 import logging
 from datetime import date, timedelta
 
-from .. import rfbs, db
+from .. import config, db, rfbs
 from . import register
 from .util import chunks, intv, num, step
 
 LOCAL_FIRST_DAYS = 14
+_asked = {}              # (база, магазин, SKU) → когда последний раз спросили остаток, UTC (fresh.stocks_at)
 log = logging.getLogger("ozondata.stocks")
+
+
+def asked_at(shop, sku):
+    return _asked.get((config.DB_PATH, shop, sku))
 
 
 def parse_stocks(shop, items, date_msk, snapshot_at):
@@ -77,7 +82,7 @@ def run_stocks(ctx):
     списка), остаток выглядел как 0, и «Поставки» считали партию распроданной. Теперь: все запросы → проверка, что
     у каждого SKU с остатком по карточке или с заказами есть строки (нет — переспросить мелкими порциями) → старый
     снимок этого дня заменяется новым. Упал запрос — за день ничего не пишется, остаётся прошлый полный снимок."""
-    skus = rfbs.active_skus(ctx.code)
+    skus = rfbs.live_skus(ctx.code, ctx.date_msk)
     only = fresh_only(ctx, skus)
     if only:
         skus = only
@@ -97,7 +102,10 @@ def run_stocks(ctx):
     # просьба по отдельным товарам: меняются только те, по которым Озон ответил; молчит о товаре с остатком или
     # заказами — прежние строки остаются
     drop = sorted((got | {x["sku"] for x in rows}) | (set(only) - expected_skus(ctx.code, ctx.date_msk))) if only else None
+    asked = {(config.DB_PATH, ctx.code, s): ctx.snapshot_at
+             for s in set(skus) | {intv(x) for x in ctx.extra.get("skus") or []}}
     if not rows and not drop:
+        _asked.update(asked)
         return 0
     c = db.connect()
     c.execute("BEGIN IMMEDIATE")
@@ -111,7 +119,9 @@ def run_stocks(ctx):
     except Exception:
         c.execute("ROLLBACK")
         raise
-    return db.upsert("snap_stock_cluster", rows)
+    n = db.upsert("snap_stock_cluster", rows)
+    _asked.update(asked)
+    return n
 
 
 def parse_local(shop, items, day):
@@ -136,7 +146,7 @@ def parse_local(shop, items, day):
 @register(name="local_sale", title="Локальность продаж по кластерам", group="stocks", kind="history",
           schedule="daily", order=51, tables=["hist_local_sale"])
 def run_local(ctx):
-    skus = rfbs.active_skus(ctx.code)
+    skus = rfbs.live_skus(ctx.code, ctx.date_msk)
     if not skus:
         return 0
     have = db.rows("SELECT 1 FROM hist_local_sale WHERE shop=? LIMIT 1", (ctx.code,))

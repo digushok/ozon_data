@@ -74,6 +74,29 @@ def active_skus(shop, sql="SELECT DISTINCT sku FROM dim_sku WHERE shop=?"):
     return [r["sku"] for r in db.rows(sql, (shop,)) if r["sku"] not in ex]
 
 
+LIVE_DAYS = 30           # товар с заказом FBO/FBS или с остатком за столько дней запрашивается, даже если он в архиве
+
+
+def live_skus(shop, today):
+    """active_skus без карточек старых партий: остаются товары из последнего списка магазина (Озон отдаёт в нём всё,
+    кроме архива), товары с остатком по карточке и те, что продавались или лежали на складах за LIVE_DAYS дней."""
+    from datetime import date, timedelta
+    since = (date.fromisoformat(today) - timedelta(days=LIVE_DAYS)).isoformat()
+    last = db.rows("SELECT MAX(started_at) t FROM run_methods WHERE shop=? AND collector='products' AND status='ok'",
+                   (shop,))[0]["t"]
+    live = {r["sku"] for r in db.rows(
+        """SELECT s.sku FROM dim_sku s LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
+           WHERE s.shop=? AND (p.product_id IS NULL OR COALESCE(p.stock_fbo,0)+COALESCE(p.stock_fbs,0)>0
+                               OR (COALESCE(p.is_archived,0)=0 AND COALESCE(p.collected_at,'')>=?))""",
+        (shop, last or ""))}
+    live |= {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM hist_posting_item WHERE shop=? AND date_msk>=?
+                                          AND scheme IN ('FBO','FBS')""", (shop, since))}
+    live |= {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM snap_stock_cluster WHERE shop=? AND date_msk>=? AND
+                                          COALESCE(available,0)+COALESCE(valid,0)+COALESCE(transit,0)
+                                          +COALESCE(requested,0)>0""", (shop, since))}
+    return [s for s in active_skus(shop) if s in live]
+
+
 # таблицы, из которых убираются строки товаров «только rFBS» (справочники товаров остаются — в них отметка;
 # себестоимость и ручные события — ввод пользователя, их не трогаем)
 PURGE_KEEP = {"dim_product", "dim_sku", "dim_cost"}
