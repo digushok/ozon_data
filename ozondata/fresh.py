@@ -51,6 +51,14 @@ def _age_min(at):
     return max(0.0, (config.now_utc() - min(ts)).total_seconds() / 60)
 
 
+def stocks_at(code, skus):
+    """Самый старый из последних снимков остатков этих товаров (UTC) — после частичного сбора время блока не годится."""
+    q = ",".join("?" * len(skus))
+    r = db.rows(f"SELECT MIN(t) t FROM (SELECT MAX(snapshot_at) t FROM snap_stock_cluster WHERE shop=? AND sku IN "
+                f"({q}) GROUP BY sku)", (code, *skus))
+    return r[0]["t"] if r else None
+
+
 def start(b, wait=False):
     s = _shop(b)
     code = s["code"]
@@ -60,7 +68,11 @@ def start(b, wait=False):
     if not orders.first_load_done(code, ["FBO"]):
         raise ValueError("«Статистика Ozon» ещё не закончила первую загрузку заказов этого магазина")
     max_age = float(b["max_age"]) if b.get("max_age") is not None else MAX_AGE_MIN
-    age = _age_min(last_ok(code))
+    skus = sorted({int(x) for x in b.get("skus") or [] if str(x).isdigit()})[:1000]
+    at = last_ok(code)
+    if skus:
+        at["stocks_cluster"] = stocks_at(code, skus)
+    age = _age_min(at)
     with _lock:
         j = _jobs.get(code)
         if j and j["running"]:
@@ -72,7 +84,7 @@ def start(b, wait=False):
 
     def work():
         try:
-            runner.run(code, ",".join(NAMES), trigger="fresh", extra={"fresh": True})
+            runner.run(code, ",".join(NAMES), trigger="fresh", extra=dict({"fresh": True}, **({"skus": skus} if skus else {})))
         except Exception as e:
             log.exception("%s: сбор свежих данных не удался", code)
             j["error"] = "%s: %s" % (type(e).__name__, e)

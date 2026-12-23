@@ -32,7 +32,7 @@
   `discount.is_real_action`.
 - Заявки на поставку FBO (только чтение) — сбор `collectors/supply.py` (закрытые не перезапрашиваются), витрины
   `mart_supply_eta` и `supply_lead_time` — `ozondata/supply.py`, для «Поставок» — `/api/supply`.
-- Свежие данные для соседей (2.3.0) — `ozondata/fresh.py`: `/api/fresh` {client_id|shop, max_age}, `/api/fresh/status`; короткий сбор
+- Свежие данные для соседей (2.3.0) — `ozondata/fresh.py`: `/api/fresh` {client_id|shop, max_age}, `/api/fresh/status`; `skus` (2.4.1) — остатки только этих товаров одним запросом (`stocks.fresh_only`); короткий сбор
   заказов (`since_of`), остатков и цен, витрина — за 2 дня. Просит вкладка «Цены» «Поставок» по сети Docker `ozon`.
 - Готовые расчёты (2.4.0) — `ozondata/precalc.py`: расчётные запросы страницы запоминаются (`precalc.json`, даты
   относительные) и пересчитываются после новых данных и полуночи. Новый расчётный маршрут — в `precalc.PATHS`,

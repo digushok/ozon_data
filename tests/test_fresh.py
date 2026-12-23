@@ -60,6 +60,31 @@ class FreshTest(DataTest):
         self.assertTrue(st["ready"])
         self.assertEqual(db.rows("SELECT COUNT(*) n FROM runs")[0]["n"], n)
 
+    def test_only_asked_skus_one_request(self):
+        """«Цены» называют товары партии: один запрос остатков, остальные строки снимка не трогаются."""
+        self.first()
+        rows = lambda: {(r["sku"], r["snapshot_at"]) for r in db.rows("SELECT sku, snapshot_at FROM snap_stock_cluster")}
+        before = rows()
+        skus = sorted({k for k, _t in before})[:2]
+        db.connect().execute("UPDATE snap_stock_cluster SET snapshot_at='2026-01-01T00:00:00Z'")
+        asked = []
+        real = Spy._v1_analytics_stocks
+
+        def spy(mock, b, q, r):
+            asked.append(b["skus"])
+            return real(mock, b, q, r)
+
+        Spy._v1_analytics_stocks = spy
+        try:
+            st = fresh.start({"shop": "M1", "max_age": 10, "skus": skus}, wait=True)
+        finally:
+            Spy._v1_analytics_stocks = real
+        self.assertEqual(st["errors"], [])
+        self.assertEqual(asked, [[str(x) for x in skus]])
+        after = rows()
+        self.assertEqual({k for k, _t in after}, {k for k, _t in before})
+        self.assertEqual({k for k, t in after if t != "2026-01-01T00:00:00Z"}, set(skus))
+
     def test_period_reaches_last_collect(self):
         """Программа стояла 5 дней — догружаются все 5, дыры в заказах нет."""
         self.first()
