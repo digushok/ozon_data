@@ -17,6 +17,7 @@ SELLER_METHOD_INTERVAL = {
     "/v1/supply-order/bundle": 1.0,          # лимит в документации не указан — бережно
     "/v1/supply-order/act/product/get": 2.1,   # 1.0 упирался в «лимит запросов в секунду»
     "/v2/products/stocks": 0.8,
+    "/v1/analytics/stocks": 2.0,             # лимит не опубликован, без паузы — 429
 }
 
 _limiters = {}

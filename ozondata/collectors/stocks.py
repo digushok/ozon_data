@@ -46,6 +46,17 @@ RECHECK_CHUNK = 10
 CHUNK = 100              # SKU в одном запросе (больше Озон не принимает)
 
 
+def fresh_only(ctx, skus):
+    """Просьба соседней программы только о своих товарах (extra skus): их и спрашиваем — одним запросом. Пока за
+    сегодня нет полного снимка — None: неполный снимок выглядел бы нулевым остатком у остальных."""
+    want = {intv(s) for s in ctx.extra.get("skus") or []} if ctx.extra.get("fresh") else set()
+    want = sorted(want & set(skus))
+    if not want or not db.rows("SELECT 1 FROM snap_stock_cluster WHERE shop=? AND date_msk=? LIMIT 1",
+                               (ctx.code, ctx.date_msk)):
+        return None
+    return want
+
+
 def expected_skus(shop, today):
     """SKU, по которым Озон точно должен вернуть строки остатков: остаток FBO по карточке (/v3/product/info/list)
     или заказы FBO за RECHECK_DAYS дней."""
@@ -67,6 +78,9 @@ def run_stocks(ctx):
     у каждого SKU с остатком по карточке или с заказами есть строки (нет — переспросить мелкими порциями) → старый
     снимок этого дня заменяется новым. Упал запрос — за день ничего не пишется, остаётся прошлый полный снимок."""
     skus = rfbs.active_skus(ctx.code)
+    only = fresh_only(ctx, skus)
+    if only:
+        skus = only
     rows = []
     for part in chunks(skus, CHUNK):
         r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
@@ -80,12 +94,19 @@ def run_stocks(ctx):
         still = sorted(set(miss) - {x["sku"] for x in rows})
         log.warning("%s: остатки — Озон не вернул %d SKU в общем запросе, переспросили; без строк осталось %d%s",
                     ctx.code, len(miss), len(still), (": " + ", ".join(map(str, still[:20]))) if still else "")
-    if not rows:
+    # просьба по отдельным товарам: меняются только те, по которым Озон ответил; молчит о товаре с остатком или
+    # заказами — прежние строки остаются
+    drop = sorted((got | {x["sku"] for x in rows}) | (set(only) - expected_skus(ctx.code, ctx.date_msk))) if only else None
+    if not rows and not drop:
         return 0
     c = db.connect()
     c.execute("BEGIN IMMEDIATE")
     try:
-        c.execute("DELETE FROM snap_stock_cluster WHERE shop=? AND date_msk=?", (ctx.code, ctx.date_msk))
+        if drop is None:
+            c.execute("DELETE FROM snap_stock_cluster WHERE shop=? AND date_msk=?", (ctx.code, ctx.date_msk))
+        for part in chunks(drop or [], 500):
+            c.execute("DELETE FROM snap_stock_cluster WHERE shop=? AND date_msk=? AND sku IN (%s)"
+                      % ",".join("?" * len(part)), (ctx.code, ctx.date_msk, *part))
         c.execute("COMMIT")
     except Exception:
         c.execute("ROLLBACK")
