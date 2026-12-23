@@ -8,7 +8,7 @@
 import logging
 from datetime import date, timedelta
 
-from .. import config, db, rfbs
+from .. import config, db, rfbs, stockflow
 from . import register
 from .util import chunks, intv, num, step
 
@@ -87,22 +87,23 @@ def run_stocks(ctx):
     if only:
         skus = only
     rows = []
+    at = config.iso(config.now_utc())        # не начало сбора: до остатков очередь доходит через минуты (2.6.0)
     for part in chunks(skus, CHUNK):
         r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
-        rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, ctx.snapshot_at)
+        rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, at)
     got = {x["sku"] for x in rows}
     miss = sorted((expected_skus(ctx.code, ctx.date_msk) & set(skus)) - got)
     if miss:
         for part in chunks(miss, RECHECK_CHUNK):
             r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
-            rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, ctx.snapshot_at)
+            rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, at)
         still = sorted(set(miss) - {x["sku"] for x in rows})
         log.warning("%s: остатки — Озон не вернул %d SKU в общем запросе, переспросили; без строк осталось %d%s",
                     ctx.code, len(miss), len(still), (": " + ", ".join(map(str, still[:20]))) if still else "")
     # просьба по отдельным товарам: меняются только те, по которым Озон ответил; молчит о товаре с остатком или
     # заказами — прежние строки остаются
     drop = sorted((got | {x["sku"] for x in rows}) | (set(only) - expected_skus(ctx.code, ctx.date_msk))) if only else None
-    asked = {(config.DB_PATH, ctx.code, s): ctx.snapshot_at
+    asked = {(config.DB_PATH, ctx.code, s): at
              for s in set(skus) | {intv(x) for x in ctx.extra.get("skus") or []}}
     if not rows and not drop:
         _asked.update(asked)
@@ -120,6 +121,7 @@ def run_stocks(ctx):
         c.execute("ROLLBACK")
         raise
     n = db.upsert("snap_stock_cluster", rows)
+    stockflow.sync(ctx.code)
     _asked.update(asked)
     return n
 

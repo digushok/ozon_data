@@ -440,6 +440,19 @@ $("#exBtn").addEventListener("click", async () => {
   } catch (e) { $("#exResult").innerHTML = ""; toast(e.message, true); }
   $("#exBtn").disabled = false;
 });
+$("#sfBtn").addEventListener("click", async () => {
+  const group = $("#sfGroup").value.trim();
+  if (!group) return toast("Впишите имя группы", true);
+  $("#sfBtn").disabled = true;
+  try {
+    const r = await fetch(`/download/stockflow?group=${encodeURIComponent(group)}&shop=${encodeURIComponent(shopSel() || "")}`);
+    if (!r.ok) throw new Error(new DOMParser().parseFromString(await r.text(), "text/html").body.textContent || "Ошибка");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob()); a.download = "stock_flow.xlsx"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  } catch (e) { toast(e.message, true); }
+  $("#sfBtn").disabled = false;
+});
 async function loadExports() {
   const d = await api("/api/exports");
   $("#exList").innerHTML = d.exports.length ? d.exports.map((x) => `<div><a class="link" href="/exports/${encodeURIComponent(x.name)}">${esc(x.name)}</a> <span class="muted">${(x.size / 1024).toFixed(0)} КБ</span></div>`).join("") : "Выгрузок пока нет.";

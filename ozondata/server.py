@@ -1,4 +1,5 @@
 """Веб-интерфейс (как у «Поставок Ozon»): HTTP-сервер на стандартной библиотеке + расписание в фоне."""
+import html
 import json
 import logging
 import mimetypes
@@ -762,6 +763,18 @@ class Handler(BaseHTTPRequestHandler):
 <p style="color:#777">Эту вкладку можно закрыть.</p></body>""" % (
                 "Других уведомлений нет." if not left else "Ещё уведомлений: %d — они на плашке в программах." % left),
                 ctype="text/html; charset=utf-8")
+        if p == "/download/stockflow":
+            from . import stockflow
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
+            try:
+                path = stockflow.make_xlsx(q.get("group"), q.get("shop") or None, int(q.get("days") or 7))
+            except ValueError as e:
+                return self._send(400, "<!doctype html><meta charset='utf-8'><p>%s</p>" % html.escape(str(e)),
+                                  ctype="text/html; charset=utf-8")
+            try:
+                return self._file(path, "stock_flow_%s.xlsx" % config.now_msk().strftime("%Y-%m-%d_%H-%M"))
+            finally:
+                os.remove(path)
         if p == "/download/ozon.db":
             return self._backup(["db"])
         if p == "/download/backup":
