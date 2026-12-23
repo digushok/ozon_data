@@ -55,5 +55,8 @@
   (всё после `products`; новый блок, читающий таблицы другого блока, — вписать туда), рекламный API и WB — по одному
   (`LANES`); у каждого блока свои клиенты (`made`), ход в шкале — по потоку (`runner._tl`); витрина магазина — сразу
   после его сбора (`finish_shop`). `http.RateLimiter.wait`: очередь метода отдельно от общего потока ключа.
+- Движение остатков (2.6.0) — `ozondata/stockflow.py`: журнал `stock_log` (каждый ответ `/v1/analytics/stocks` по SKU с точным
+  временем, `sync` — из сырых ответов), «вернулось» = конец − начало + продано − поступило; Excel —
+  `/download/stockflow?group=&shop=&days=`, вкладка «Данные». Тесты — `tests/test_stockflow.py`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

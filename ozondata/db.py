@@ -373,6 +373,18 @@ TABLES = [
         COLLECTED,
     ], period="date_msk", indexes=[("shop", "sku", "warehouse_id", "date_msk")], note="Остатки в реальном времени на момент сбора; один снимок в день (повторный сбор "
                                "в тот же день его обновляет)."),
+    T("stock_log", "Остатки FBO по товарам: каждый ответ Озона с точным временем (с 2.6.0)", "history",
+      "/v1/analytics/stocks", ["shop", "sku", "at"], [
+        SHOP, ("sku", "INTEGER", "SKU"), ("at", "TEXT", "Когда Озон ответил, UTC"),
+        ("available", "INTEGER", "Доступно к продаже, шт — сумма по складам"),
+        ("valid", "INTEGER", "Готовится к продаже, шт"), ("transit", "INTEGER", "В поставках в пути, шт"),
+        ("requested", "INTEGER", "В заявках на поставку, шт"),
+        ("replenishment", "INTEGER", "В перемещении между складами, шт"),
+        ("returns_in", "INTEGER", "В процессе возврата от покупателей, шт"),
+        ("not_sold", "INTEGER", "Снято с продажи, шт"), ("other", "INTEGER", "Прочее, шт"),
+        ("raw_id", "INTEGER", "Сырой ответ (raw_responses.id)"),
+    ], period="at", note="snap_stock_cluster хранит один снимок в день, здесь — все, вместе со сборами по просьбе вкладки "
+                         "«Цены» «Поставок». Нет строки — Озон в этом ответе о товаре промолчал."),
     T("hist_local_sale", "Локальность продаж по товарам и кластерам доставки, по дням", "history",
       "/v1/analytics/local-sale/items-clusters/info", ["shop", "date_msk", "sku", "cluster_to_id"], [
         SHOP, ("date_msk", "TEXT", "День"), ("sku", "INTEGER", "SKU"),
