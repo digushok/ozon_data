@@ -34,6 +34,9 @@
   `mart_supply_eta` и `supply_lead_time` — `ozondata/supply.py`, для «Поставок» — `/api/supply`.
 - Свежие данные для соседей (2.3.0) — `ozondata/fresh.py`: `/api/fresh` {client_id|shop, max_age}, `/api/fresh/status`; короткий сбор
   заказов (`since_of`), остатков и цен, витрина — за 2 дня. Просит вкладка «Цены» «Поставок» по сети Docker `ozon`.
+- Готовые расчёты (2.4.0) — `ozondata/precalc.py`: расчётные запросы страницы запоминаются (`precalc.json`, даты
+  относительные) и пересчитываются после новых данных и полуночи. Новый расчётный маршрут — в `precalc.PATHS`,
+  новое действие пользователя — в `precalc.CHANGES`.
 - Сверка методов — по сохранённым спецификациям `docs/api_specs/*.json.gz` и `docs/01_api_research.md`.
 - Уведомления о росте расхода на рекламу — `ozondata/adalert.py` (`ads_alert`, `snap_ad_spend`, `alerts.json` для соседей,
   `/api/alerts`, `/alerts/dismiss`); Windows-программа «Уведомления Ozon» — `notifier/` (своя сборка `notifier.yml`,

@@ -17,7 +17,7 @@ import datetime
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import backup, collectors, progress, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
+from . import backup, collectors, progress, competitors, config, db, export, groups, logs, precalc, probe, runner, scheduler, shops
 
 sys.path.insert(0, config.ROOT)
 import version  # noqa: E402
@@ -25,6 +25,7 @@ import version  # noqa: E402
 log = logging.getLogger("ozondata.server")
 STATIC = os.path.join(config.ROOT, "static")
 BG = {"probe": {}, "probe_prog": {}, "backup": {}, "collect": None}
+PRECALC = precalc.Precalc()
 
 
 def _bg(name, fn):
@@ -69,8 +70,8 @@ _stamp = {"conn": None, "path": None}
 _stamp_lock = threading.Lock()
 
 
-def data_stamp():
-    """Меняется, когда в базу что-то записали: страница по нему выбрасывает посчитанное заранее.
+def db_version():
+    """Меняется, когда в базу что-то записали: по нему пересчитывается посчитанное заранее.
 
     PRAGMA data_version растёт после чужой записи, но только в пределах одного соединения — поэтому оно
     своё и постоянное. Время изменения файлов не годится: WAL трогается и без новых данных.
@@ -104,7 +105,8 @@ def api_state(_):
         "now_msk": config.now_msk().strftime("%Y-%m-%d %H:%M"),
         "data_dir": config.DATA_DIR,
         "demo": os.environ.get("OZON_DATA_DEMO") == "1",
-        "data_stamp": data_stamp(),
+        # меняется, когда посчитано заново: страница выбрасывает то, что держит в памяти
+        "data_stamp": "%d.%d" % (os.getpid(), PRECALC.generation) if PRECALC.active else db_version(),
     }
     st["overview"] = overview()
     return st
@@ -803,7 +805,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
-            return self._send(200, fn(body))
+            try:
+                return self._send(200, PRECALC.serve(p, body, fn))
+            finally:
+                if p in precalc.CHANGES:
+                    PRECALC.invalidate()
         except (ValueError, KeyError) as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:
@@ -865,6 +871,7 @@ def main():
     from . import finance_precompute
     _bg("mart-upgrade", _guarded_rebuild)
     _bg("finance-days", lambda: finance_precompute.run(_finance_stop))
+    _bg("precalc", lambda: PRECALC.run(_finance_stop, ROUTES, db_version))
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()
     log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s (запуск %.1f с)", version.VERSION,
