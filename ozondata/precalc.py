@@ -15,7 +15,7 @@ import threading
 import time
 from datetime import date, timedelta
 
-from . import config, db, runner
+from . import config, db, fresh, runner
 
 log = logging.getLogger("ozondata.precalc")
 
@@ -30,6 +30,7 @@ CHANGES = {"/api/shop/save", "/api/shop/delete", "/api/settings", "/api/groups/m
 KEEP_DAYS = 7          # запрос, который столько дней не спрашивали, больше не пересчитывается
 LIMIT = 60             # сколько разных запросов помним
 QUIET = 15             # секунд без записей в базу, прежде чем пересчитывать
+LAZY = 1800            # после короткого сбора для «Цен» (fresh.py) — не сразу, а раз в полчаса: витрина не менялась
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}$")
 
 
@@ -145,15 +146,21 @@ class Precalc:
         """Следит за базой: появились новые данные или наступил новый день — пересчитать."""
         self.load()
         self.active = True
-        seen, changed, pending = None, 0.0, False
+        seen, due, pending, polled = None, 0.0, False, 0.0
         while not stop.is_set():
             try:
                 now = (version(), _today(), self.epoch)   # база, день, сохранения пользователя
+                clock = time.monotonic()
                 if now != seen:
-                    # при запуске программы считаем сразу
-                    changed = 0.0 if seen is None else time.monotonic()
-                    seen, pending = now, True
-                if pending and not runner.busy_shops() and time.monotonic() - changed >= QUIET:
+                    if seen and now[1:] == seen[1:] and fresh.last_active() >= polled:
+                        if not pending:                   # писал только сбор для «Цен» (или вместе с ним)
+                            due, pending = clock + LAZY, True
+                    else:
+                        # при запуске программы считаем сразу
+                        due, pending = 0.0 if seen is None else clock + QUIET, True
+                    seen = now
+                polled = clock
+                if pending and not runner.busy_shops() and time.monotonic() >= due:
                     pending = not self.refresh(routes)
             except Exception:
                 log.exception("Расчёт заранее: ошибка")
