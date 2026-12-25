@@ -415,8 +415,9 @@ async function loadData() {
   TABLES = d.tables;
   const KIND = { service: "служебная", dim: "справочник", snapshot: "снимок", history: "история", mart: "витрина" };
   const checked = new Set(JSON.parse(localStorage.getItem("exTables") || "[]"));
-  $("#tblList").innerHTML = TABLES.map((t) => `<label class="tbl"><input type="checkbox" value="${t.name}" ${checked.has(t.name) ? "checked" : ""}><div><b>${t.name}</b><span>${esc(t.title)} · ${KIND[t.kind] || t.kind}</span></div><span class="n">${t.rows.toLocaleString("ru-RU")}</span></label>`).join("");
-  $$("#tblList input").forEach((i) => i.addEventListener("change", saveChecked));
+  $("#tblList").innerHTML = TABLES.map((t) => `<label class="tbl"><input type="checkbox" value="${t.name}" ${checked.has(t.name) ? "checked" : ""}><div><b>${t.name}</b><span>${esc(t.title)} · ${KIND[t.kind] || t.kind}</span><span class="col hidden"></span></div><span class="n">${t.rows.toLocaleString("ru-RU")}</span></label>`).join("");
+  $$("#tblList input").forEach((i) => i.addEventListener("change", () => { saveChecked(); filterTables(); }));
+  filterTables();
   const pv = $("#pvTable");
   const keep = pv.value || "snap_price";
   pv.innerHTML = TABLES.map((t) => `<option value="${t.name}">${t.name} — ${esc(t.title)}</option>`).join("");
@@ -424,8 +425,38 @@ async function loadData() {
   loadPreview();
   loadExports();
 }
+// Поиск в выгрузке: по имени и названию таблицы, по именам и описаниям столбцов. Все слова запроса должны найтись.
+// Русское слово ищется по началу без окончания: «остаток» находит и «остатки».
+const findNorm = (s) => String(s ?? "").toLowerCase().replace(/ё/g, "е");
+function findWord(word) {
+  if (!/^[а-я]+$/.test(word)) return (text) => findNorm(text).includes(word);
+  const stem = word.slice(0, word.length >= 6 ? -2 : word.length >= 4 ? -1 : word.length);
+  const re = new RegExp("(^|[^а-я])" + stem);
+  return (text) => re.test(findNorm(text));
+}
+function filterTables() {
+  const words = findNorm($("#exQ").value).split(/\s+/).filter(Boolean).map(findWord);
+  const has = (text) => words.every((w) => w(text));
+  let shown = 0, hidden = 0;
+  $$("#tblList .tbl").forEach((el, n) => {
+    const t = TABLES[n];
+    const head = `${t.name} ${t.title}`;
+    const byHead = has(head);
+    const ok = byHead || has(`${head} ${t.columns.map((c) => `${c.name} ${c.desc}`).join(" ")}`);
+    el.classList.toggle("hidden", !ok);
+    el.style.order = byHead ? "" : "1";   // нашлось по названию — выше
+    // нашлось не по названию — показать, в каком столбце
+    const col = ok && !byHead ? t.columns.find((c) => words.some((w) => !w(head) && w(`${c.name} ${c.desc}`))) : null;
+    const note = el.querySelector(".col");
+    note.textContent = col ? `столбец ${col.name}: ${col.desc}` : "";
+    note.classList.toggle("hidden", !col);
+    if (ok) shown++; else if (el.querySelector("input").checked) hidden++;
+  });
+  $("#exFound").textContent = !words.length ? "" : (shown ? `найдено: ${shown}` : "ничего не найдено") + (hidden ? ` · ещё отмечено вне поиска: ${hidden}` : "");
+}
+$("#exQ").addEventListener("input", () => { if (TABLES) filterTables(); });
 function saveChecked() { localStorage.setItem("exTables", JSON.stringify($$("#tblList input:checked").map((i) => i.value))); }
-$("#exAll").addEventListener("click", () => { const all = $$("#tblList input"); const on = all.some((i) => !i.checked); all.forEach((i) => (i.checked = on)); saveChecked(); });
+$("#exAll").addEventListener("click", () => { const all = $$("#tblList .tbl:not(.hidden) input"); const on = all.some((i) => !i.checked); all.forEach((i) => (i.checked = on)); saveChecked(); filterTables(); });
 $$("#exFmt input").forEach((i) => i.addEventListener("change", () => $("#decWrap").classList.toggle("hidden", i.value !== "csv" || !i.checked)));
 $("#exBtn").addEventListener("click", async () => {
   const tables = $$("#tblList input:checked").map((i) => i.value);
