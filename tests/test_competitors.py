@@ -105,7 +105,10 @@ class CollectTest(DataTest):
         self.assertEqual(st["competitors_wb"], "error")
         self.assertEqual(st["prices"], "ok")
         self.assertEqual(r["status"], "partial")
-        rows = db.rows("SELECT status FROM snap_competitor_price WHERE shop='M1'")
+        self.assertEqual(st["competitors_ozon"], "ok")
+        ozon = db.rows("SELECT status, price FROM snap_competitor_price WHERE shop='M1' AND marketplace='ozon'")
+        self.assertEqual([(x["status"], x["price"]) for x in ozon], [("ok", 1250.5)])
+        rows = db.rows("SELECT status FROM snap_competitor_price WHERE shop='M1' AND marketplace='wb'")
         self.assertTrue(rows and all(x["status"] == "error" for x in rows))
         self.assertGreater(db.counts()["mart_daily_sku"], 0)
 
