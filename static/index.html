@@ -70,7 +70,7 @@
     </div>
     <div class="tiles" id="shopTiles"></div>
     <div class="card" style="margin-top:16px">
-      <div class="card-h"><div><h2>Снимки за 7 дней</h2><p class="sub">Каждый квадрат — слот расписания. Пропуск — программа была выключена; такие снимки не догоняются.</p></div></div>
+      <div class="card-h"><div><h2>Снимки за 2 дня</h2><p class="sub">Каждый квадрат — слот расписания. Пропуск — программа была выключена; такие снимки не догоняются.</p></div></div>
       <div id="slotGrid"></div>
       <div class="legend"><span><i style="background:var(--ok)"></i>собрано</span><span><i style="background:#e0a43a"></i>частично</span><span><i style="background:var(--err)"></i>ошибка</span><span><i class="missed" style="background:repeating-linear-gradient(45deg,#f3c7c3 0 3px,#fff 3px 6px)"></i>пропуск</span></div>
     </div>
@@ -373,7 +373,8 @@
         <div class="card-h"><div><h2>Расписание</h2><p class="sub">Время — московское. Программа работает круглосуточно; если сервер был выключен, пропущенные снимки отмечаются как пропуски.</p></div></div>
         <div class="form2">
           <label class="fld">Снимки цен и индекса цен, каждые N часов<input type="number" id="stEvery" min="1" max="24"></label>
-          <label class="fld">Ежедневный сбор, время<input type="time" id="stDaily"></label>
+          <label class="fld">Всё остальное, каждые N часов (0 — только раз в день)<input type="number" id="stRefresh" min="0" max="24"></label>
+          <label class="fld">Полный ежедневный сбор, время<input type="time" id="stDaily"></label>
           <label class="fld">Перекачивать историю за последние N дней<input type="number" id="stHist" min="1" max="90"></label>
           <label class="switch self-end"><input type="checkbox" id="stPaused"><span class="sw"></span>Пауза расписания</label>
         </div>

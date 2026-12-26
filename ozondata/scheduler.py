@@ -1,13 +1,17 @@
 """Встроенное расписание (программа работает на сервере круглосуточно, cron не нужен).
 
-- Цены и индекс цен: слоты 00:00, 03:00, 06:00 … по Москве (шаг — в настройках).
-  Если сервер включился в 07:40, слот 06:00 снимается сразу (с фактическим временем снимка),
+- Цены и индекс цен: каждый час по Москве (шаг — в настройках).
+  Если сервер включился в 07:40, слот 07:00 снимается сразу (с фактическим временем снимка),
   а более ранние слоты, которые проспали, записываются как missed — их не догоняем,
   потому что цену «на 03:00» задним числом узнать нельзя.
 - Ежедневный сбор: раз в день в заданное время (по умолчанию 06:30). Если в это время
   программа была выключена — запустится, как только включится, в тот же день.
   Пропущенные дни отмечаются missed; история (заказы, финансы) всё равно догрузится,
   потому что каждый день перекачиваются последние N дней.
+- Ежечасный повтор (refresh): то же, что в ежедневном сборе (кроме цен конкурентов), чтобы при открытии
+  всё было свежим. Начинается после первого ежедневного сбора; пропущенные часы не догоняются и не отмечаются.
+
+Долгие сборы (ежедневный и повтор) идут в отдельном потоке, по одному: снимки цен их не ждут.
 """
 import logging
 import threading
@@ -19,6 +23,7 @@ from . import config, db, runner, shops
 log = logging.getLogger("ozondata.scheduler")
 
 STATE = {"running": False, "last_tick": None, "next": {}}
+_heavy = []          # поток долгого сбора (не больше одного)
 
 
 def _parse_slot(s):
@@ -67,8 +72,26 @@ def _close(shop, kind, slot, res):
     _mark(shop, kind, slot, st, res["run_id"])
 
 
-def tick(now_msk=None, run=runner.run):
-    """Один шаг расписания. Возвращает список выполненных действий (для тестов и журнала)."""
+def _heavy_busy():
+    return any(t.is_alive() for t in _heavy)
+
+
+def _background(job):
+    def work():
+        try:
+            job()
+        except Exception:
+            log.exception("Ошибка расписания")
+        finally:
+            db.close_all()
+    t = threading.Thread(target=work, daemon=True, name="scheduler-heavy")
+    _heavy[:] = [t]
+    t.start()
+
+
+def tick(now_msk=None, run=runner.run, spawn=None):
+    """Один шаг расписания. Возвращает список действий (для тестов и журнала). Долгие сборы выполняет
+    spawn (в программе — фоновый поток), без него — сразу, по порядку."""
     cfg = config.settings()
     now_msk = now_msk or config.now_msk()
     STATE["last_tick"] = config.iso(config.now_utc())
@@ -76,10 +99,14 @@ def tick(now_msk=None, run=runner.run):
     every = int(cfg["price_every_hours"])
     due_price = runner.slot_of(now_msk, every)
     d_slot_dt = daily_slot(now_msk, cfg["daily_at"])
+    every_r = int(cfg["refresh_every_hours"])
+    due_refresh = every_r and runner.slot_of(now_msk, every_r)
     STATE["next"] = {
         "prices": _fmt(_parse_slot(due_price) + timedelta(hours=every)),
         "daily": _fmt(d_slot_dt if now_msk < d_slot_dt else d_slot_dt + timedelta(days=1)),
+        "refresh": _fmt(_parse_slot(due_refresh) + timedelta(hours=every_r)) if every_r else None,
     }
+    heavy = []
     if cfg.get("paused"):
         return done
     for shop in shops.all_shops(enabled_only=True):
@@ -95,29 +122,46 @@ def tick(now_msk=None, run=runner.run):
             res = run(code, "all", trigger="schedule", slot=due_price, schedule="prices")
             _close(code, "prices", due_price, res)
             done.append(("run", code, "prices", due_price))
-        # --- раз в день ---
-        if now_msk >= d_slot_dt:
-            today = _fmt(d_slot_dt)
-            if not _has(code, "daily", today):
-                last = _last_slot(code, "daily")
-                if last:
-                    t = _parse_slot(last) + timedelta(days=1)
-                    while _fmt(t) < today:
-                        if not _has(code, "daily", _fmt(t)):
-                            _mark(code, "daily", _fmt(t), "missed")
-                            done.append(("missed", code, "daily", _fmt(t)))
-                        t += timedelta(days=1)
-                res = run(code, "all", trigger="schedule", slot=due_price, schedule="daily")
-                _close(code, "daily", today, res)
-                done.append(("run", code, "daily", today))
+        # --- раз в день и ежечасный повтор ---
+        if not _heavy_busy():
+            heavy.extend(_due_heavy(code, now_msk, d_slot_dt, due_price, due_refresh, done))
+    if heavy:
+        def job(items=tuple(heavy)):
+            for code, kind, slot, price_slot, also in items:
+                res = run(code, "all", trigger="schedule", slot=price_slot, schedule=kind)
+                _close(code, kind, slot, res)
+                if also:                        # ежедневный сбор заменяет повтор этого часа
+                    _close(code, "refresh", also, res)
+        (spawn or (lambda f: f()))(job)
     return done
+
+
+def _due_heavy(code, now_msk, d_slot_dt, due_price, due_refresh, done):
+    """Что пора собрать долгим сбором: [(магазин, вид, слот, слот цен, слот повтора, который он заменяет)]."""
+    last = _last_slot(code, "daily")
+    today = _fmt(d_slot_dt)
+    if now_msk >= d_slot_dt and not _has(code, "daily", today):
+        if last:
+            t = _parse_slot(last) + timedelta(days=1)
+            while _fmt(t) < today:
+                if not _has(code, "daily", _fmt(t)):
+                    _mark(code, "daily", _fmt(t), "missed")
+                    done.append(("missed", code, "daily", _fmt(t)))
+                t += timedelta(days=1)
+        done.append(("run", code, "daily", today))
+        return [(code, "daily", today, due_price, due_refresh or None)]
+    # повтор — только после первого ежедневного: первую загрузку (год истории) делает он
+    if due_refresh and last and not _has(code, "refresh", due_refresh):
+        done.append(("run", code, "refresh", due_refresh))
+        return [(code, "refresh", due_refresh, due_price, None)]
+    return []
 
 
 def _loop(stop):
     log.info("Расписание запущено")
     while not stop.is_set():
         try:
-            for act in tick():
+            for act in tick(spawn=_background):
                 log.info("Расписание: %s", act)
         except Exception:
             log.exception("Ошибка расписания")

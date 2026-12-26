@@ -2,7 +2,8 @@
 
 Группа (what) — то, что можно указать в `collect --what`: products, prices, …
 kind: snapshot — сохраняется каждый запуск с отметкой слота; history — догрузка за период с upsert.
-schedule: prices — по слотам каждые N часов; daily — раз в день.
+schedule: prices — по слотам каждые N часов; daily — раз в день и ещё раз в refresh_every_hours часов
+(расписание «refresh»), кроме открытых карточек чужих сайтов (PUBLIC) — их часто спрашивать нельзя.
 needs: возможность магазина (из проверки доступа); без неё сборщик пропускается со статусом skipped.
 """
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ class Collector:
 
 
 REGISTRY = []
+PUBLIC = ("wb_public", "ozon_public")      # без ключей, с сайтов Ozon и WB: при частых запросах блокируют
 
 
 def register(**kw):
@@ -55,7 +57,10 @@ def select(what="all", schedule=None):
     for c in REGISTRY:
         if wanted is not None and c.group not in wanted and c.name not in wanted:
             continue
-        if schedule and c.schedule != schedule:
+        if schedule == "refresh":
+            if c.schedule != "daily" or c.api in PUBLIC:
+                continue
+        elif schedule and c.schedule != schedule:
             continue
         out.append(c)
     if wanted is not None:

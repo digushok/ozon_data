@@ -69,6 +69,7 @@ class ProbeTest(DataTest):
 class SchedulerTest(DataTest):
     def test_missed_slots_not_caught_up(self):
         self.add_shops(1)
+        config.save_settings({"price_every_hours": 3, "refresh_every_hours": 0})
         calls = []
 
         def fake_run(code, what, trigger, slot, schedule):
@@ -89,6 +90,42 @@ class SchedulerTest(DataTest):
         st = {r["slot"]: r["status"] for r in db.rows("SELECT * FROM snapshot_slots WHERE kind='prices'")}
         self.assertEqual(st["2026-12-04T03:00"], "missed")
         self.assertEqual(st["2026-12-04T09:00"], "ok")
+
+
+    def test_hourly_refresh(self):
+        self.add_shops(1)
+        calls = []
+
+        def fake_run(code, what, trigger, slot, schedule):
+            calls.append((schedule, slot))
+            return {"status": "ok", "run_id": len(calls)}
+
+        t = lambda h, m=0: datetime(2026, 12, 4, h, m, tzinfo=config.MSK)  # noqa: E731
+        scheduler.tick(t(5), run=fake_run)          # до первого ежедневного повтора нет
+        self.assertEqual(calls, [("prices", "2026-12-04T05:00")])
+        scheduler.tick(t(6, 30), run=fake_run)      # ежедневный заменяет повтор своего часа
+        scheduler.tick(t(6, 40), run=fake_run)
+        self.assertEqual([c[0] for c in calls[1:]], ["prices", "daily"])
+        scheduler.tick(t(7), run=fake_run)
+        self.assertEqual(calls[3:], [("prices", "2026-12-04T07:00"), ("refresh", "2026-12-04T07:00")])
+
+    def test_refresh_skips_public_sites_and_old_settings(self):
+        from ozondata import collectors
+        names = {c.name for c in collectors.select("all", "refresh")}
+        self.assertIn("postings", names)
+        self.assertIn("finance", names)
+        self.assertFalse(names & {"competitors_wb", "competitors_ozon", "prices"})
+        config.write_json(config.SETTINGS_PATH, {"price_every_hours": 3})     # настройки прошлой версии
+        self.assertEqual(config.settings()["price_every_hours"], 1)
+        config.save_settings({"price_every_hours": 3})
+        self.assertEqual(config.settings()["price_every_hours"], 3)
+
+    def test_refresh_keeps_only_stock_raw(self):
+        self.add_shops(1)
+        r = runner.run("M1", "products,postings,stocks_cluster", schedule="refresh", opener=MockOzon(),
+                       sleep=lambda s: None)
+        methods = {x["method"] for x in db.rows("SELECT method FROM raw_responses WHERE run_id=?", (r["run_id"],))}
+        self.assertEqual(methods, {"/v1/analytics/stocks"})
 
 
 class LiveMartTest(DataTest):
