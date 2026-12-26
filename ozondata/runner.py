@@ -173,7 +173,7 @@ def _work_for(chosen, schedule=None):
 
 def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, opener=None, sleep=time.sleep,
         extra=None):
-    """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily' — только сборщики этого расписания."""
+    """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily'|'refresh' — только сборщики этого расписания."""
     owned = not db.connected()
     codes = sorted({s["code"] for s in shops.resolve(shop_arg)})
     with _locks_guard:
@@ -231,8 +231,12 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     def run_one(shop, base, c, caps, made):
         code = shop["code"]
         # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
-        ctx = dataclasses.replace(base, seller=SellerClient(shop, run_id, opener=opener, sleep=sleep),
-                                  perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep),
+        # ежечасный повтор перекачивает те же дни: сырые ответы не копим (их пишет ежедневный сбор), кроме
+        # остатков — по ним строится журнал stock_log
+        keep = schedule != "refresh" or c.name == "stocks_cluster"
+        ctx = dataclasses.replace(base,
+                                  seller=SellerClient(shop, run_id, opener=opener, sleep=sleep, save_raw=keep),
+                                  perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep, save_raw=keep),
                                   ozon_card=OzonCardClient(opener=opener, sleep=sleep),
                                   wb=WbClient(shop, run_id, opener=opener, sleep=sleep))
         made.extend([ctx.seller, ctx.perf, ctx.wb, ctx.ozon_card])

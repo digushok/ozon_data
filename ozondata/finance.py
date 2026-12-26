@@ -191,7 +191,7 @@ def costs(shop):
 def sync_cabinet_costs(shop):
     """Себестоимость из ЛК по последнему снимку цен → dim_cost_cabinet. → True, если что-то изменилось.
 
-    В ЛК её указывают в цене товара (net_price в /v5/product/info/prices); снимок цен — раз в 3 часа.
+    В ЛК её указывают в цене товара (net_price в /v5/product/info/prices); снимок цен — раз в час.
     """
     last = db.rows("""SELECT p.sku, p.product_id, p.offer_id, p.net_price, p.slot FROM snap_price p
                       JOIN (SELECT product_id, MAX(slot) slot FROM snap_price WHERE shop=? GROUP BY product_id) m

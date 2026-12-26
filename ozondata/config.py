@@ -77,8 +77,9 @@ def ensure_dirs():
 
 
 DEFAULT_SETTINGS = {
-    "price_every_hours": 3,       # снимки цен и индекса цен: 0, 3, 6 … 21 ч по Москве
-    "daily_at": "06:30",          # всё остальное — раз в день в это время (по Москве)
+    "price_every_hours": 1,       # снимки цен и индекса цен: каждый N-й час по Москве
+    "refresh_every_hours": 1,     # всё остальное (кроме цен конкурентов) — тоже каждые N часов; 0 — только раз в день
+    "daily_at": "06:30",          # полный ежедневный сбор в это время (по Москве)
     "history_days": 14,           # сколько последних дней истории перекачивать каждый день
     "group_by": "created",
     "schemes": ["FBO"],           # какие схемы торговли анализировать: FBO, FBS (rFBS программа не учитывает)        # автогруппы SKU: created — по дате создания карточки, name — по названию
@@ -127,22 +128,30 @@ def clean_schemes(v):
     return [x for x in ("FBO", "FBS") if x in (v or [])] or ["FBO"]
 
 
+def _saved_settings():
+    s = dict(DEFAULT_SETTINGS)
+    saved = read_json(SETTINGS_PATH, {})
+    s.update(saved)
+    if saved and "refresh_every_hours" not in saved:     # настройки до 2.9.0: прежние «каждые 3 часа» → каждый час
+        s["price_every_hours"] = DEFAULT_SETTINGS["price_every_hours"]
+    return s
+
+
 def settings():
     with _lock:
-        s = dict(DEFAULT_SETTINGS)
-        s.update(read_json(SETTINGS_PATH, {}))
+        s = _saved_settings()
         s["schemes"] = clean_schemes(s.get("schemes"))
         return s
 
 
 def save_settings(new):
     with _lock:
-        s = dict(DEFAULT_SETTINGS)
-        s.update(read_json(SETTINGS_PATH, {}))
+        s = _saved_settings()
         for k, v in new.items():
             if k in DEFAULT_SETTINGS:
                 s[k] = v
         s["price_every_hours"] = max(1, min(24, int(s["price_every_hours"])))
+        s["refresh_every_hours"] = max(0, min(24, int(s["refresh_every_hours"])))
         s["history_days"] = max(1, min(90, int(s["history_days"])))
         s["schemes"] = clean_schemes(s.get("schemes"))
         if s.get("group_by") not in ("created", "name"):

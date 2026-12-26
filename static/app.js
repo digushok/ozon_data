@@ -325,7 +325,7 @@ function renderOverview() {
   const sc = S.scheduler || {};
   const st = S.settings;
   $("#schedSub").textContent = st.paused ? "Расписание на паузе — собирается только кнопкой" :
-    `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
+    `Цены — каждые ${st.price_every_hours} ч, ${st.refresh_every_hours ? `остальное — каждые ${st.refresh_every_hours} ч, полный сбор` : "остальное"} — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ${st.refresh_every_hours ? `остальное ${(sc.next || {}).refresh?.slice(11) || "—"}, ` : ""}ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
   const cur = S.current || {};
   const act = Object.entries(cur.active || {});
   const what = act.length ? act.map(([s, cs]) => esc(shopName(s.split("#")[0])) + " / " + [].concat(cs).map((c) => esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(", ")).join(" · ")
@@ -369,7 +369,7 @@ const fmtSlot = (s) => s ? s.slice(8, 10) + "." + s.slice(5, 7) + " " + s.slice(
 let slotData;
 async function loadSlots() {
   try {
-    slotData = await api("/api/slots", { days: 7 });
+    slotData = await api("/api/slots", { days: 2 });
     renderSlots(slotData);
   } catch (err) {
     $("#slotGrid").textContent = "Не удалось обновить снимки. Повторим автоматически.";
@@ -378,7 +378,7 @@ async function loadSlots() {
 function renderSlots(d) {
   const code = shopSel();
   const by = {};
-  d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[shopName(x.shop) + " · " + (x.kind === "prices" ? "цены" : "ежедневный")] ||= []).push(x); });
+  d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[shopName(x.shop) + " · " + ({ prices: "цены", refresh: "повтор" }[x.kind] || "ежедневный")] ||= []).push(x); });
   const keys = Object.keys(by).sort();
   $("#slotGrid").innerHTML = keys.length ? keys.map((k) => `<div class="row tight"><span class="small" style="width:150px">${esc(k)}</span><div class="slotbar">${by[k].map((x) => `<i class="${x.status}" title="${esc(fmtSlot(x.slot) + " — " + (STATUS[x.status] || [0, x.status])[1])}"></i>`).join("")}</div></div>`).join("") : `<div class="muted small">Пока нет снимков.</div>`;
 }
@@ -906,6 +906,7 @@ function renderSettings() {
   const st = S.settings;
   if (document.activeElement && document.activeElement.closest("#tab-settings .form2")) return;
   $("#stEvery").value = st.price_every_hours;
+  $("#stRefresh").value = st.refresh_every_hours;
   $("#stDaily").value = st.daily_at;
   $("#stHist").value = st.history_days;
   $("#stPaused").checked = !!st.paused;
@@ -928,7 +929,7 @@ function renderSettings() {
 }
 $("#stSave").addEventListener("click", async () => {
   try {
-    await api("/api/settings", { price_every_hours: +$("#stEvery").value, daily_at: $("#stDaily").value, history_days: +$("#stHist").value, paused: $("#stPaused").checked });
+    await api("/api/settings", { price_every_hours: +$("#stEvery").value, refresh_every_hours: +$("#stRefresh").value, daily_at: $("#stDaily").value, history_days: +$("#stHist").value, paused: $("#stPaused").checked });
     toast("Сохранено");
     refresh();
   } catch (e) { toast(e.message, true); }
