@@ -11,7 +11,7 @@ import threading
 from .. import competitors, config, db
 from ..http import ApiError
 from . import register
-from .util import chunks
+from .util import chunks, step
 
 log = logging.getLogger(__name__)
 BATCH = 20
@@ -73,3 +73,37 @@ def run_competitors(ctx):
             sum(1 for r in rows if r["status"] == "error"), len(rows), errors[0].message), "WB")
     return n
 
+
+
+@register(name="competitors_ozon", title="Цены конкурентов Ozon", group="competitors", kind="snapshot",
+          schedule="daily", api="ozon_public", order=96, tables=["snap_competitor_price"])
+def run_ozon(ctx):
+    items = db.rows("""SELECT group_key, article FROM dim_competitor
+                       WHERE shop=? AND marketplace='ozon' AND COALESCE(active,1)=1
+                       ORDER BY article, group_key""", (ctx.code,))
+    if not items:
+        return 0
+    cards = {}
+    total = len({item["article"] for item in items})
+    stop_reason = None
+    for item in items:
+        sku = item["article"]
+        if sku in cards:
+            continue
+        step(ctx, len(cards), total, "Карточки Ozon")
+        card = {"status": stop_reason} if stop_reason else ctx.ozon_card.detail(sku)
+        if card["status"] in ("blocked", "limited"):
+            stop_reason = card["status"]
+        cards[sku] = card
+    rows = [dict(cards[item["article"]], shop=ctx.code, group_key=item["group_key"], marketplace="ozon",
+                 article=item["article"], slot=ctx.slot, snapshot_at=ctx.snapshot_at, date_msk=ctx.date_msk)
+            for item in items]
+    for row in rows:
+        for key in ("price", "name", "in_stock"):
+            row.setdefault(key, None)
+    count = db.upsert("snap_competitor_price", rows)
+    failed = [c["status"] for c in cards.values() if c["status"] not in ("ok", "not_found", "out_of_stock")]
+    if failed:
+        raise ApiError(0, "Не получили цену Ozon по %d из %d SKU (%s)" %
+                       (len(failed), total, ", ".join(sorted(set(failed)))), "Ozon")
+    return count

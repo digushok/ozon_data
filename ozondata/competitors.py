@@ -2,7 +2,7 @@
 
 Список задаёт продавец в карточке группы («Группы SKU»). Каждый день сборщик `competitors` сохраняет цены
 конкурентов WB в snap_competitor_price; медиана и минимум по группе попадают в витрину (comp_wb_*) и в журнал
-событий (competitor_price). Конкурентов на Ozon хранить можно, но их цены не собираются: открытого API нет.
+событий (competitor_price). Для Ozon используется отдельный снимок публичной карточки.
 """
 import re
 from collections import defaultdict
@@ -20,7 +20,7 @@ def parse_input(text, marketplace=None):
     """Ссылка или артикул → (marketplace, article, url). Без ссылки число считается nm_id на WB."""
     s = (text or "").strip()
     if not s:
-        raise ValueError("Вставьте ссылку на товар WB или его артикул (nm_id)")
+        raise ValueError("Вставьте ссылку на товар Ozon или WB либо номер товара")
     m = _WB_URL.search(s) or _WB_SHORT.search(s)
     if m:
         return "wb", m.group(1), s
@@ -30,7 +30,7 @@ def parse_input(text, marketplace=None):
     if re.fullmatch(r"\d{3,15}", s):
         mp = marketplace if marketplace in MARKETPLACES else "wb"
         return mp, s, None
-    raise ValueError("Не понял ссылку: нужна вида wildberries.ru/catalog/<артикул>/… или сам артикул числом")
+    raise ValueError("Не понял ссылку: нужна ссылка ozon.ru/product/…, wildberries.ru/catalog/… или номер товара")
 
 
 # ---------------- разбор ответа WB ----------------
@@ -132,7 +132,7 @@ def listing(shop, group=None):
                             AND marketplace=? AND article=? AND date_msk<=? AND status='ok' AND price>0
                             ORDER BY slot DESC LIMIT 1""", k + (d7,))
             r["week_ago"] = wk[0] if wk else None
-        r["collect"] = r["marketplace"] == "wb"
+        r["collect"] = r["marketplace"] in MARKETPLACES
     return out
 
 
