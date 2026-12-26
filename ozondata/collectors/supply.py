@@ -13,8 +13,10 @@
 """
 import json
 import logging
+from datetime import date, timedelta
 
 from .. import config, db
+from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
 from .util import chunks, intv
@@ -59,23 +61,75 @@ def bundle(ctx, bundle_id):
 
 
 def accepted_qty(ctx, supply_id):
-    """{sku: принято шт} по актам приёмки поставки (несколько актов — сумма)."""
-    r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id})
+    """{sku: принято шт} по актам приёмки поставки (несколько актов — сумма). Актов с товарами ещё нет — None
+    («неизвестно», а не «принято 0»): заявка не закрывается и акт запрашивается при следующем сборе."""
+    if ctx.extra.get("acts_paused"):           # Озон уже ответил «слишком часто» — остальные акты в следующий раз
+        return None
+    try:
+        r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id}, retries=2)
+    except ApiError as e:
+        # лимит запросов или сбой у одного акта не останавливает сбор остальных заявок: акт спросим в следующий раз.
+        # На лимит (429) Озон просит ждать по минуте на запрос — до конца сбора акты больше не спрашиваем (1.21.1)
+        log.warning("акт поставки %s: %s", supply_id, e)
+        if e.status == 429:
+            ctx.extra["acts_paused"] = True
+            log.warning("%s: лимит актов приёмки — остальные акты в следующем сборе", ctx.code)
+        return None
     out = {}
     for act in r.get("supply_acts") or []:
         if act.get("type") not in (None, "", "ACCEPTANCE", "UNSPECIFIED"):
             continue
         for it in act.get("items") or []:
-            sku = intv((it.get("sku_info") or {}).get("sku"))
+            sku = intv((it.get("sku_info") or {}).get("sku") or it.get("sku"))
             if sku:
                 out[sku] = out.get(sku, 0) + (intv(it.get("fact_quantity")) or 0)
-    return out
+    return out or None
+
+
+ACT_WAIT_DAYS = 30    # акта нет столько дней после завершения заявки — больше не спрашиваем (у старых его нет вовсе)
+RECHECK_DAYS = 90     # до 1.16.1 пустой акт записывался как «принято 0» и заявка закрывалась — такие перепроверяем
+
+
+def _empty_acts(shop):
+    """Закрытые принятые заявки за RECHECK_DAYS дней, где по всем поставкам записано «принято 0» (не пусто): акт, скорее
+    всего, был пустой. Закрытые без акта (пусто, 1.21.1) не перепроверяются."""
+    since = (config.now_utc().date() - timedelta(days=RECHECK_DAYS)).isoformat()
+    return {r["order_id"] for r in db.rows(
+        f"""SELECT order_id FROM hist_supply_order WHERE shop=? AND is_closed=1 AND state IN ({",".join("?" * len(ACTS_AFTER))})
+            AND COALESCE(created_date_msk, accepted_date, '9999') >= ?
+            GROUP BY order_id HAVING SUM(COALESCE(qty_declared, 0)) > 0 AND SUM(qty_accepted) = 0""",
+        (shop, *sorted(ACTS_AFTER), since))}
 
 
 def _cluster_names(shop):
-    return {r["cluster_id"]: r["cluster_name"] for r in db.rows(
+    """Название кластера размещения: из справочника /v1/cluster/list (dim_cluster), иначе — из снимка остатков
+    (там свои ID кластеров, совпадают редко)."""
+    out = {r["cluster_id"]: r["cluster_name"] for r in db.rows(
         """SELECT cluster_id, cluster_name FROM snap_stock_cluster WHERE shop=? AND cluster_name IS NOT NULL
            ORDER BY date_msk""", (shop,))}
+    out.update({r["macrolocal_cluster_id"]: r["cluster_name"] for r in db.rows(
+        "SELECT macrolocal_cluster_id, cluster_name FROM dim_cluster WHERE cluster_name IS NOT NULL")})
+    return out
+
+
+def clusters(ctx):
+    """Справочник кластеров → dim_cluster. Ошибка — не беда: останется прошлый справочник."""
+    rows = []
+    for kind in ("CLUSTER_TYPE_OZON", "CLUSTER_TYPE_CIS"):
+        try:
+            r = ctx.seller.post("/v1/cluster/list", {"cluster_type": kind})
+        except ApiError as e:                       # справочник необязателен; «Остановить» (BaseException) — дальше
+            log.warning("%s: /v1/cluster/list %s — %s", ctx.code, kind, e)
+            continue
+        for c in r.get("clusters") or []:
+            mid = intv(c.get("macrolocal_cluster_id"))
+            if not mid:
+                continue
+            whs = sorted({intv(w.get("warehouse_id")) for lc in c.get("logistic_clusters") or []
+                          for w in lc.get("warehouses") or [] if intv(w.get("warehouse_id"))})
+            rows.append({"macrolocal_cluster_id": mid, "cluster_id": intv(c.get("id")), "cluster_name": c.get("name"),
+                         "cluster_type": c.get("type") or kind, "warehouse_ids": ",".join(str(w) for w in whs)})
+    return db.upsert("dim_cluster", rows)
 
 
 def parse_order(shop, o, names):
@@ -127,7 +181,7 @@ def _accepted(shop, oid):
 
 
 @register(name="supply_orders", title="Заявки на поставку FBO", group="supply", kind="history", schedule="daily",
-          order=55, tables=["hist_supply_order", "hist_supply_order_item", "hist_supply_order_state",
+          order=55, tables=["hist_supply_order", "hist_supply_order_item", "hist_supply_order_state", "dim_cluster",
                             "mart_supply_eta", "supply_lead_time", "supply_arrival"])
 def run(ctx):
     from .. import supply
@@ -135,7 +189,9 @@ def run(ctx):
     now = config.iso(config.now_utc())
     closed = {r["order_id"] for r in db.rows(
         "SELECT DISTINCT order_id FROM hist_supply_order WHERE shop=? AND is_closed=1", (shop,))}
+    closed -= _empty_acts(shop)
     ids = [i for i in list_ids(ctx) if i not in closed]
+    clusters(ctx)
     names = _cluster_names(shop)
     n = 0
     for part in chunks(ids, GET_PAGE):
@@ -146,6 +202,17 @@ def run(ctx):
     log.info("%s: заявки на поставку — обновлено %d из %d (закрытых не трогали: %d)", shop, n, len(ids) + len(closed),
              len(closed))
     return n
+
+
+def _act_too_old(o):
+    """Заявка завершена больше ACT_WAIT_DAYS дней назад: акта уже не будет — закрываем с «принято» неизвестно."""
+    if o.get("state") != "COMPLETED":
+        return False
+    t = str(o.get("state_updated_date") or "")[:10]
+    try:
+        return bool(t) and (config.now_utc().date() - date.fromisoformat(t)).days > ACT_WAIT_DAYS
+    except ValueError:
+        return False
 
 
 def _save(ctx, o, names, now):
@@ -165,6 +232,8 @@ def _save(ctx, o, names, now):
         acc = None
         if o.get("state") in ACTS_AFTER and r["supply_id"]:
             acc = accepted_qty(ctx, r["supply_id"])
+            if acc is None and (ctx.extra.get("acts_paused") or not _act_too_old(o)):
+                done = False                       # акт пустой — спросим ещё раз
         elif o.get("state") == "COMPLETED":
             done = False
         by = {}

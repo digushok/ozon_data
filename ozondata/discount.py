@@ -18,6 +18,7 @@
 import json
 import logging
 import re
+from functools import lru_cache
 from datetime import date, timedelta
 
 from . import config, db
@@ -33,16 +34,23 @@ RULES = ("action", "drop", "first_sale")
 
 def wquant(pairs, p):
     """Перцентиль по весам: pairs = [(значение, вес)]."""
+    return wquants(pairs, (p,))[0]
+
+
+def wquants(pairs, ps):
+    """Несколько перцентилей по весам (ps — по возрастанию) за одну сортировку."""
     pairs = sorted(x for x in pairs if x[1] > 0)
     tot = sum(w for _, w in pairs)
     if not tot:
-        return None
-    acc = 0
+        return [None] * len(ps)
+    out, acc = [], 0
     for v, w in pairs:
         acc += w
-        if acc >= p * tot - 1e-9:
-            return v
-    return pairs[-1][0]
+        while len(out) < len(ps) and acc >= ps[len(out)] * tot - 1e-9:
+            out.append(v)
+        if len(out) == len(ps):
+            break
+    return out + [pairs[-1][0]] * (len(ps) - len(out))
 
 
 # Как посчитано (колонка method в discount_curve и discount_recent): медиана, перцентили и unit_mean — по штукам
@@ -71,11 +79,11 @@ def _agg(items):
     paid = sum(cp * q for q, price, cp in known)
     base = sum(price * q for q, price, cp in known)
     units = out["units"]
-    m = wquant(pairs, 0.5)
+    p25, m, p75 = wquants(pairs, (0.25, 0.5, 0.75))
     mean = paid / base * 100
     unit_mean = sum(v * w for v, w in pairs) / units
-    return dict(out, paid_share_median=round(m, 2), paid_share_p25=round(wquant(pairs, 0.25), 2),
-                paid_share_p75=round(wquant(pairs, 0.75), 2), paid_share_mean=round(mean, 2),
+    return dict(out, paid_share_median=round(m, 2), paid_share_p25=round(p25, 2),
+                paid_share_p75=round(p75, 2), paid_share_mean=round(mean, 2),
                 ozon_disc_median=round(100 - m, 2), ozon_disc_mean=round(100 - mean, 2),
                 ozon_disc_unit_mean=round(100 - unit_mean, 2),
                 seller_price_avg=round(base / units, 2), buyer_price_avg=round(paid / units, 2))
@@ -167,6 +175,7 @@ def start_of(orders, drop_pct, manual=None, rule="action", snap_days=None, snap_
 
 
 def rebuild(shop):
+    from itertools import groupby
     cfg = config.settings()
     drop = float(cfg["promo_drop_pct"])
     manual = cfg.get("launch_dates") or {}
@@ -176,27 +185,22 @@ def rebuild(shop):
                      (shop,)):
         snap.setdefault(r["sku"], set()).add(r["date_msk"])
     snap_first = db.rows("SELECT MIN(date_msk) d FROM snap_action WHERE shop=?", (shop,))[0]["d"]
-    groups = {r["sku"]: r["group_key"] for r in db.rows(
-        "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-    # оплата: customer_price > 0 — известна; отчёт ЛК показал «Оплачено покупателем» 0 — явный ноль (cp = 0);
-    # иначе неизвестна (cp = None). В API заказов 0 значит «не отдано», поэтому ноль берём только из отчёта.
-    rows = db.rows("""SELECT i.sku, i.created_at, i.date_msk, i.quantity q, i.price, i.actions,
-                             CASE WHEN i.customer_price > 0 THEN i.customer_price
-                                  WHEN r.paid_total = 0 THEN 0.0 END cp
-                      FROM hist_posting_item i
-                      LEFT JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
-                      WHERE i.shop=? AND i.scheme='FBO' AND COALESCE(i.status,'') NOT LIKE 'cancelled%'
-                      AND i.date_msk IS NOT NULL ORDER BY i.created_at""", (shop,))
+    # Сортировка в SQLite. В Python хранится одна партия, а не все строки заказов.
+    sql = """SELECT g.group_key, i.sku, i.created_at, i.date_msk, i.quantity q, i.price, i.actions,
+                    CASE WHEN i.customer_price > 0 THEN i.customer_price WHEN r.paid_total = 0 THEN 0.0 END cp
+             FROM hist_posting_item i
+             LEFT JOIN sku_groups g ON g.shop=i.shop AND g.sku=i.sku
+             LEFT JOIN hist_fbo_report r ON r.shop=i.shop AND r.posting_number=i.posting_number AND r.sku=i.sku
+             WHERE i.shop=? AND i.scheme='FBO' AND COALESCE(i.status,'') NOT LIKE 'cancelled%'
+             AND i.date_msk IS NOT NULL """
+    rows = db.stream(sql + " AND g.group_key IS NOT NULL ORDER BY g.group_key, i.created_at", (shop,))
     cats = _category(shop)
-    by_group = {}
-    for r in rows:
-        g = groups.get(r["sku"])
-        if g is not None:
-            by_group.setdefault(g, []).append(r)
     batches, curve, starts = [], [], []
     shop_days = {}
     stamp = config.iso(config.now_utc())
-    for g, lst in by_group.items():
+    for g, group in groupby(rows, lambda r: r["group_key"]):
+        db.checkpoint()
+        lst = list(group)
         orders = [(r["created_at"], r["date_msk"], r["sku"], r["price"], float(r["q"] or 1), _has_action(r["actions"]))
                   for r in lst]
         core = core_skus(orders)
@@ -216,7 +220,9 @@ def rebuild(shop):
                         "action_start_date": act, "presale_days": presale, "collected_at": stamp})
         d0 = date.fromisoformat(start)
         per_day, per_sku = {}, {}
-        for r in lst:
+        for i, r in enumerate(lst):
+            if i % 256 == 0:
+                db.checkpoint()
             n = (date.fromisoformat(r["date_msk"]) - d0).days
             if n > MAX_DAY:
                 continue
@@ -245,7 +251,9 @@ def rebuild(shop):
     y = config.now_msk().date() - timedelta(days=1)
     for days in (14, 28):
         a0 = (y - timedelta(days=days - 1)).isoformat()
-        a = _agg([(float(r["q"] or 1), r["price"], r["cp"]) for r in rows if a0 <= r["date_msk"] <= y.isoformat()])
+        recent_rows = db.stream(sql + " AND i.date_msk BETWEEN ? AND ? ORDER BY i.created_at",
+                                (shop, a0, y.isoformat()))
+        a = _agg([(float(r["q"] or 1), r["price"], r["cp"]) for r in recent_rows])
         if a and a["units"]:
             recent.append({"shop": shop, "days": days, "date_from": a0, "date_to": y.isoformat(),
                            "units": a["units"], "paid_share_median": a["paid_share_median"],
@@ -268,20 +276,15 @@ def rebuild(shop):
                         "disc_change_p75": round(wquant(ch, 0.75), 2),
                         "orders_change_median": round(median(oc), 1) if oc else None, "collected_at": stamp})
     c = db.connect()
-    c.execute("BEGIN IMMEDIATE")
-    try:
+    with db.transaction(c):
         for t in ("discount_batch", "discount_curve", "discount_recent", "discount_event_effect"):
             c.execute("DELETE FROM %s WHERE shop=?" % t, (shop,))
-        c.execute("COMMIT")
-    except Exception:
-        c.execute("ROLLBACK")
-        raise
-    db.upsert("discount_batch", batches)
-    _save_starts(shop, starts)
-    for i in range(0, len(curve), 5000):
-        db.upsert("discount_curve", curve[i:i + 5000])
-    db.upsert("discount_recent", recent)
-    db.upsert("discount_event_effect", effects)
+        db.upsert("discount_batch", batches)
+        _save_starts(shop, starts)
+        for i in range(0, len(curve), 5000):
+            db.upsert("discount_curve", curve[i:i + 5000])
+        db.upsert("discount_recent", recent)
+        db.upsert("discount_event_effect", effects)
     log.info("%s: скидка Озона — партий %d, точек кривой %d", shop, len(batches), len(curve))
     return len(batches)
 
@@ -306,6 +309,7 @@ def action_names(v):
     return [x for x in names if not NOT_ACTIONS.match(x)], [x for x in names if NOT_ACTIONS.match(x)]
 
 
+@lru_cache(maxsize=4096)
 def is_real_action(v):
     """Продана ли штука с настоящей акцией (не «Округление»). Общая проверка для скидки, витрины и соседних программ."""
     return bool(action_names(v)[0])
@@ -364,8 +368,11 @@ def view(b):
     """Для вкладки «Скидка»: партии, кривая выбранной группы, прошлые партии того же типа, среднее по магазину."""
     shop = b["shop"]
     batches = db.rows("SELECT * FROM discount_batch WHERE shop=? ORDER BY start_date DESC", (shop,))
-    g = b.get("group") or (batches[0]["group_key"] if batches else None)
-    out = {"batches": batches, "group": g, "recent": db.rows("SELECT * FROM discount_recent WHERE shop=? ORDER BY days",
+    from .events import TYPES
+    g = b.get("group")
+    if not any(row["group_key"] == g for row in batches):
+        g = batches[0]["group_key"] if batches else None
+    out = {"types": TYPES, "batches": batches, "group": g, "recent": db.rows("SELECT * FROM discount_recent WHERE shop=? ORDER BY days",
                                                               (shop,)),
            "effects": db.rows("SELECT * FROM discount_event_effect WHERE shop=? ORDER BY type, hours", (shop,)),
            "shop_curve": db.rows("""SELECT day_n, units, paid_share_median, paid_share_p25, paid_share_p75,
@@ -378,7 +385,7 @@ def view(b):
     out["curve"] = db.rows("""SELECT day_n, date_msk, units, paid_share_median, paid_share_p25, paid_share_p75,
                                      ozon_disc_median, ozon_disc_mean, seller_price_avg, buyer_price_avg
                               FROM discount_curve WHERE shop=? AND level='group' AND item=? ORDER BY day_n""", (shop, g))
-    out["skus"] = db.rows("""SELECT item sku, day_n, units, ozon_disc_median FROM discount_curve
+    out["skus"] = [] if b.get("compact") else db.rows("""SELECT item sku, day_n, units, ozon_disc_median FROM discount_curve
                              WHERE shop=? AND level='sku' AND group_key=? ORDER BY item, day_n""", (shop, g))
     past = [x for x in batches if x["group_key"] != g and cur and x["category"] == cur["category"]
             and x["start_date"] < (cur["start_date"] or "")][:5]

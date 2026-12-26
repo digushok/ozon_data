@@ -9,6 +9,9 @@
   на слабом процессоре новое TLS-соединение на каждый запрос и несжатый JSON — основная потеря времени.
   Если задан прокси (HTTPS_PROXY), запросы идут обычным путём через urllib.
 """
+from contextlib import contextmanager
+import queue
+import socket
 import gzip
 import http.client
 import json
@@ -43,6 +46,36 @@ class ApiError(Exception):
         return self.status in (401, 403)
 
 
+class Stopped(BaseException):
+    """Сбор остановлен кнопкой. BaseException — чтобы «except Exception» в сборщиках его не глотал."""
+
+
+def stoppable(sleep, event):
+    """Пауза, которую прерывает остановка сбора: event выставлен — Stopped (и до паузы, и во время неё).
+    У функции есть .check() — проверка перед каждым запросом к Озону."""
+    def check():
+        if event.is_set():
+            raise Stopped()
+
+    def f(delay):
+        check()
+        if sleep is time.sleep:
+            if event.wait(max(0.0, delay)):
+                raise Stopped()
+        else:
+            sleep(delay)
+            check()
+    f.check = check
+    return f
+
+
+def check_stop(sleep):
+    """Перед запросом: сбор остановлен — дальше не идём."""
+    c = getattr(sleep, "check", None)
+    if c:
+        c()
+
+
 class RateLimiter:
     """Не чаще rate запросов в секунду в целом и не чаще min_interval для отдельных методов."""
 
@@ -54,15 +87,24 @@ class RateLimiter:
         self.last_method = {}
 
     def wait(self, method, sleep=time.sleep):
+        """Сначала очередь метода (у редких методов — раз в минуту), потом общий поток запросов ключа.
+        Ожидание медленного метода не держит общий поток: параллельные блоки в это время делают свои запросы
+        (до 1.19.0 одна «Аналитика» с паузой 61 с задерживала все остальные запросы магазина)."""
+        mi = self.per_method.get(method)
+        if mi:
+            with self.lock:
+                now = time.monotonic()
+                tm = max(now, self.last_method.get(method, -1e9) + mi)
+                self.last_method[method] = tm
+            delay = tm - time.monotonic()
+            if delay > 0:
+                sleep(delay)
         with self.lock:
             now = time.monotonic()
             t = max(now, self.last + self.interval)
-            mi = self.per_method.get(method)
-            if mi:
-                t = max(t, self.last_method.get(method, -1e9) + mi)
             self.last = t
-            if mi:
-                self.last_method[method] = t
+            if mi:     # интервал метода считается от настоящей отправки
+                self.last_method[method] = max(self.last_method.get(method, t), t)
         delay = t - time.monotonic()
         if delay > 0:
             sleep(delay)
@@ -99,6 +141,9 @@ def _keepalive(url, method, data, hdrs, timeout):
     path = (u.path or "/") + ("?" + u.query if u.query else "")
     hdrs = dict(hdrs, **{"Accept-Encoding": "gzip", "Connection": "keep-alive"})
     for fresh in (False, True):
+        stop = getattr(_pool, 'stop', None)
+        if stop is not None and stop.is_set():
+            raise Stopped()
         c = conns.get(key)
         reused = c is not None and not fresh
         if c is None or fresh:
@@ -124,6 +169,95 @@ def _keepalive(url, method, data, hdrs, timeout):
             conns.pop(key, None)
             if not reused:      # сервер закрыл простаивавшее соединение — один раз пробуем новое
                 raise
+
+
+@contextmanager
+def interruptible_io(event, context=None):
+    """Один сетевой поток на активный блок. Сеть не пишет ни в БД, ни в файлы.
+    При остановке прерываем сокет. DNS/прокси могут завершиться позже, ответ отбрасываем.
+    """
+    # Сохраняем имя запуска и его блок для журналов и обработчиков запросов.
+    name = threading.current_thread().name
+    collector = getattr(context, "collector", None)
+    tasks = queue.SimpleQueue()
+    connections = {}
+    worker = None
+
+    def serve():
+        _pool.conns = connections
+        _pool.stop = event
+        if context is not None:
+            context.collector = collector
+        try:
+            while True:
+                task = tasks.get()
+                if task is None:
+                    return
+                fn, result = task
+                if event.is_set():
+                    return
+                try:
+                    result.put((True, fn()))
+                except BaseException as exc:
+                    result.put((False, exc))
+                finally:
+                    del fn, result, task
+        finally:
+            for conn in list(connections.values()):
+                conn.close()
+
+    def exchange(fn):
+        nonlocal worker
+        if event.is_set():
+            raise Stopped()
+        if worker is None:
+            worker = threading.Thread(target=serve, name=name, daemon=True)
+            worker.start()
+        result = queue.SimpleQueue()
+        tasks.put((fn, result))
+        while not event.is_set():
+            try:
+                ok, item = result.get(timeout=.05)
+            except queue.Empty:
+                continue
+            if event.is_set():
+                break
+            if ok:
+                return item
+            raise item
+        raise Stopped()
+
+    _pool.exchange = exchange
+    try:
+        yield
+    finally:
+        del _pool.exchange
+        tasks.put(None)
+        if event.is_set():
+            for conn in list(connections.values()):
+                sock = conn.sock
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+        elif worker is not None:
+            worker.join()
+
+
+def _exchange(fn):
+    dispatch = getattr(_pool, "exchange", None)
+    return dispatch(fn) if dispatch else fn()
+
+
+def _open(req, timeout, opener):
+    try:
+        resp = opener(req, timeout) if opener else urllib.request.urlopen(req, timeout=timeout, context=_CTX)
+        with resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.read() or b"", dict(e.headers or {})
 
 
 def _parse(raw):
@@ -156,25 +290,24 @@ def request(url, method="POST", headers=None, body=None, timeout=90, retries=6,
     attempt = 0
     use_pool = opener is None and _direct(urlsplit(url).scheme, urlsplit(url).hostname or "")
     while True:
+        check_stop(sleep)
         attempt += 1
         status, raw, rh, err = None, b"", {}, None
         if use_pool:
             try:
-                status, raw, rh = _keepalive(url, method, data, hdrs, timeout)
+                status, raw, rh = _exchange(lambda: _keepalive(url, method, data, hdrs, timeout))
             except (_NET_ERRORS + (zlib.error,)) as e:
                 err = e
                 use_pool = False        # повтор — обычным путём, без постоянного соединения
         else:
             req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
             try:
-                resp = opener(req, timeout) if opener else urllib.request.urlopen(req, timeout=timeout, context=_CTX)
-                with resp:
-                    status, raw, rh = resp.status, resp.read(), dict(resp.headers)
-            except urllib.error.HTTPError as e:
-                status, raw, rh = e.code, e.read() or b"", dict(e.headers or {})
+                status, raw, rh = _exchange(lambda: _open(req, timeout, opener))
             except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, OSError) as e:
                 err = e
+        check_stop(sleep)
         parsed = _parse(raw) if status is not None else None
+        check_stop(sleep)
         if on_response and status is not None:
             on_response(status, parsed, raw, rh)
         retry_after = None

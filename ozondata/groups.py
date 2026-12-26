@@ -161,13 +161,67 @@ def unlinked(shop):
                                       AND p.rfbs_only=1)""", (shop,))
 
 
+REQUEST_DAYS = 60     # сколько дней после создания карточки ищутся по файлу «Характеристик»
+
+
+def chars_requests(shop, path=None):
+    """Заявки «+ Новая партия» из «Характеристик Ozon» для магазина: [{offer_id, product_id, group}].
+    Файл чужой — только читаем; нет файла или он битый — пусто. Магазин — по коду «Статистики» или по Client-Id."""
+    import json
+    from datetime import datetime, timedelta
+    path = path or config.CHARS_GROUPS
+    try:
+        with open(path, encoding="utf-8") as f:
+            items = (json.load(f) or {}).get("items") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    from . import shops
+    s = shops.get(shop) or {}
+    cid = str(s.get("client_id") or "").strip()
+    cutoff = (datetime.now() - timedelta(days=REQUEST_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+    out = []
+    for x in items:
+        if not isinstance(x, dict) or not str(x.get("group") or "").strip():
+            continue
+        mine = x.get("shop") == shop if x.get("shop") else (cid and str(x.get("client_id") or "").strip() == cid)
+        if mine and str(x.get("at") or "") >= cutoff:
+            out.append({"offer_id": str(x.get("offer_id") or ""), "product_id": int(x.get("product_id") or 0),
+                        "group": str(x["group"]).strip()})
+    return out
+
+
+def apply_chars_requests(shop, have):
+    """Карточки новой партии из «Характеристик» → их группа (ручная). Уже ручную группу не трогаем: её мог
+    поправить пользователь. have — {sku: {group_key, source}}; дополняется. → сколько записано."""
+    reqs = chars_requests(shop)
+    if not reqs:
+        return 0
+    by_pid = {r["product_id"]: r["group"] for r in reqs if r["product_id"]}
+    by_off = {r["offer_id"].lower(): r["group"] for r in reqs if r["offer_id"]}
+    now = config.iso(config.now_utc())
+    rows = []
+    for r in db.rows("SELECT sku, product_id, offer_id FROM dim_sku WHERE shop=?", (shop,)):
+        g = by_pid.get(r["product_id"]) or by_off.get(str(r["offer_id"] or "").lower())
+        cur = have.get(r["sku"])
+        if not g or (cur and (cur["source"] == "manual" or cur["group_key"] == g)):
+            continue
+        rows.append({"shop": shop, "sku": r["sku"], "offer_id": r["offer_id"], "group_key": g, "source": "manual",
+                     "collected_at": now})
+        have[r["sku"]] = {"sku": r["sku"], "group_key": g, "source": "manual"}
+    if rows:
+        db.upsert("sku_groups", rows)
+    return len(rows)
+
+
 def refresh_auto(shop, recompute=False):
-    """Определить автогруппы для карточек без группы (recompute — все автоматические заново). Ручные не трогаем."""
+    """Определить автогруппы для карточек без группы (recompute — все автоматические заново). Ручные не трогаем.
+    Сначала — группы новых партий из «Характеристик Ozon» (apply_chars_requests)."""
     m = mode()
     have = {r["sku"]: r for r in db.rows("SELECT sku, group_key, source FROM sku_groups WHERE shop=?", (shop,))}
     if recompute:
         db.connect().execute("DELETE FROM sku_groups WHERE shop=? AND source='auto'", (shop,))
         have = {k: v for k, v in have.items() if v["source"] == "manual"}
+    n_req = apply_chars_requests(shop, have)
     cards = _cards(shop)
     # карточку без данных товара (пришла из цен раньше, чем из «Товаров») не группируем: иначе группа
     # определится по неполным данным и потом уже не поменяется
@@ -175,7 +229,7 @@ def refresh_auto(shop, recompute=False):
     if not new:
         refresh_names(shop)
         sync_mart(shop)
-        return 0
+        return n_req
     info = {r["sku"]: r for r in cards}
     existing = [{"group_key": v["group_key"], "type_id": info[k]["type_id"],
                  "created_date": created_date(info[k]["created_at"])}
@@ -185,7 +239,7 @@ def refresh_auto(shop, recompute=False):
                                   "group_key": keys[r["sku"]], "source": "auto"} for r in new if keys.get(r["sku"])])
     refresh_names(shop)
     sync_mart(shop)
-    return n
+    return n + n_req
 
 
 def set_mode(new_mode):

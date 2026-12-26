@@ -15,11 +15,13 @@ SELLER_METHOD_INTERVAL = {
     "/v3/supply-order/list": 2.1,     # 1800 в час
     "/v3/supply-order/get": 2.1,
     "/v1/supply-order/bundle": 1.0,          # лимит в документации не указан — бережно
-    "/v1/supply-order/act/product/get": 1.0,
+    "/v1/supply-order/act/product/get": 2.1,   # 1.0 упирался в «лимит запросов в секунду»
     "/v2/products/stocks": 0.8,
+    "/v1/analytics/stocks": 2.0,             # лимит не опубликован, без паузы — 429
 }
 
 _limiters = {}
+_perf_tokens = {}       # (client_id, secret, opener) → (токен, до когда)
 _limiters_lock = threading.Lock()
 _demo = None
 
@@ -67,6 +69,7 @@ class SellerClient:
     def call(self, verb, path, body=None, retries=6):
         if not self.configured:
             raise http.ApiError(0, "не заданы Client-Id и API-ключ", path)
+        http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
         self.counter.n += 1
 
@@ -88,6 +91,7 @@ class SellerClient:
 
     def download(self, url, retries=6):
         """Файл готового отчёта (ссылка из /v1/report/info) — без ключей, байты как есть."""
+        http.check_stop(self.sleep)
         self.counter.n += 1
         _, _, rawb, _ = http.request(url, "GET", {"Accept": "*/*"}, None, opener=self.opener,
                                      label="файл отчёта", retries=retries, sleep=self.sleep)
@@ -117,6 +121,12 @@ class PerformanceClient:
     def _token(self):
         if self.token and time.time() < self.token_until:
             return self.token
+        key = (self.shop.get("perf_client_id"), self.shop.get("perf_client_secret"), id(self.opener))
+        with _limiters_lock:          # токен общий на аккаунт: у каждого блока свой клиент, токен — один
+            hit = _perf_tokens.get(key)
+        if hit and time.time() < hit[1]:
+            self.token, self.token_until = hit
+            return self.token
         if not self.configured:
             raise http.ApiError(0, "не заданы client_id и client_secret Performance API", "/api/client/token")
         self.counter.n += 1
@@ -127,12 +137,15 @@ class PerformanceClient:
             opener=self.opener, label="/api/client/token", sleep=self.sleep)
         self.token = parsed["access_token"]
         self.token_until = time.time() + int(parsed.get("expires_in") or 1800) - 120
+        with _limiters_lock:
+            _perf_tokens[key] = (self.token, self.token_until)
         return self.token
 
     def call(self, verb, path, params=None, body=None, raw_bytes=False):
         url = config.PERF_BASE + path
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
+        http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
         self.counter.n += 1
         captured = {}
@@ -190,6 +203,7 @@ class WbClient:
         last = None
         for base in dict.fromkeys([config.WB_CARD_URL, config.WB_CARD_FALLBACK]):
             path = urllib.parse.urlsplit(base).path
+            http.check_stop(self.sleep)
             self.limiter.wait("wb", self.sleep)
             self.counter.n += 1
 

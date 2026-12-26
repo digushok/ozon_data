@@ -8,11 +8,97 @@ let S = null;            // последнее состояние с серве�
 let TABLES = [];
 let editing = null;      // код магазина в форме
 
-async function api(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+// ---------------- готовые ответы ----------------
+// Расчёты, посчитанные заранее, лежат в памяти страницы: вкладка открывается без ожидания. Сбрасываются, когда
+// что-то сохранили, в базе появились новые данные или прошло 5 минут.
+const CACHED = /^\/api\/(analytics(\/meta|\/overview)?|finance(\/costs)?|events|discount|groups|tables|competitors)$/;
+const PASSIVE = /^\/api\/(state|progress|slots|log|runs|run|probe\/results|alerts(\/dismiss)?|backup\/info|backup\/status|coverage|exports|preview|yesterday)$/;
+const READY = new Map();
+
+async function api(path, body, signal) {
+  if (CACHED.test(path)) return cachedApi(path, body, signal);
+  if (PASSIVE.test(path)) return send(path, body, signal);
+  READY.clear();                                  // сохранение или запуск: старые расчёты не годятся
+  try { return await send(path, body, signal); } finally { READY.clear(); }
+}
+
+async function cachedApi(path, body, signal) {
+  const key = path + JSON.stringify(body || {});
+  let hit = READY.get(key);
+  if (!hit || Date.now() - hit.at > 300e3) {
+    // общий запрос без signal: отмена одним получателем не должна отменять расчёт для другого
+    hit = { at: Date.now(), res: send(path, body) };
+    READY.set(key, hit);
+    if (READY.size > 60) READY.delete(READY.keys().next().value);
+    const mine = hit, forget = () => { if (READY.get(key) === mine) READY.delete(key); };
+    hit.res.then((d) => { if (d.waiting) forget(); }, forget);
+  }
+  const d = await hit.res;
+  signal?.throwIfAborted();
+  return structuredClone(d);
+}
+
+// тот же ответ под вторым запросом: вкладка после первой загрузки спрашивает уже с выбранными фильтрами
+function alsoReady(path, body, same) {
+  const hit = READY.get(path + JSON.stringify(body));
+  if (hit) READY.set(path + JSON.stringify(same), hit);
+}
+
+async function send(path, body, signal) {
+  const r = await fetch(path, { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   const d = await r.json().catch(() => ({ error: "Сервер не ответил" }));
   if (!r.ok || d.error) throw new Error(d.error || ("Ошибка " + r.status));
   return d;
+}
+
+// ===== Единая шкала прогресса — одинаковая во всех программах Ozon (стили .pg в style.css) =====
+// pgHtml({title, text, pct, elapsed, left, note, state, flat, stop}): pct — 0…100 или null (неизвестно: бегущая полоса);
+// elapsed/left — секунды; state — "ok" | "err"; note — строка под полосой вместо «прошло…»; stop — HTML ссылки «Остановить».
+const pgClock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const pgEsc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function pgHtml(o) {
+  const known = o.pct != null && o.pct > 0 || o.state === "ok";
+  const pct = o.state === "ok" ? 100 : Math.max(0, Math.min(100, o.pct || 0));
+  const t = o.note != null ? o.note : o.elapsed == null ? "" : o.state === "ok" ? "заняло " + pgClock(o.elapsed)
+    : "прошло " + pgClock(o.elapsed) + (o.state === "err" ? "" : o.left != null && known ? " · осталось ~" + pgClock(o.left) : known && o.elapsed > 3 && pct >= 3 ? " · осталось ~" + pgClock(o.elapsed * (100 - pct) / pct) : "");   // ошибка — без «осталось»
+  return `<div class="pg${o.flat ? " flat" : ""}${o.state ? " " + o.state : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${known ? ` aria-valuenow="${Math.floor(pct)}"` : ""}>
+    <div class="pg-h"><b>${pgEsc(o.title || "Работаю")}</b><span>${pgEsc(o.text || "")}</span>${known ? `<b class="pg-pct">${Math.floor(pct)}%</b>` : ""}${o.stop || ""}</div>
+    <div class="pg-bar${known ? "" : " indet"}"><i style="width:${known ? Math.max(1.5, pct).toFixed(1) : 34}%"></i></div>${t ? `<div class="pg-t">${pgEsc(t)}</div>` : ""}</div>`;
+}
+// pgWait(el, title, promise, text): ожидание одного ответа без счёта. Шкала появляется через 0,4 с (быстрый ответ — без мигания),
+// «прошло» идёт каждую секунду. Возвращает результат promise; содержимое el после — забота вызывающего.
+async function pgWait(el, title, promise, text) {
+  const el0 = typeof el === "string" ? document.querySelector(el) : el;
+  const t0 = Date.now();
+  const draw = () => {
+    if (!el0) return;
+    const h = pgHtml({ title, text, pct: null, elapsed: (Date.now() - t0) / 1000, flat: true });
+    el0.innerHTML = el0.tagName === "TABLE" ? `<tbody><tr><td>${h}</td></tr></tbody>` : h;      // в таблице — строкой
+  };
+  const show = setTimeout(draw, 400), tick = setInterval(() => { if (Date.now() - t0 > 400) draw(); }, 1000);
+  try { return await promise; } finally { clearTimeout(show); clearInterval(tick); }
+}
+// ===== конец единой шкалы =====
+// Строка загрузки раздела (Финансы, Скидка, Аналитика): reportStatus(id, «Что · подробности», сделано, всего).
+// Без всего — бегущая полоса и «прошло»; с ним — проценты и «осталось ~». Пустой текст — убрать.
+const RS = {};
+function reportStatus(id, message, done, total) {
+  const box = $(id);
+  if (!box) return;
+  clearInterval((RS[id] || {}).tick);
+  if (!message) { box.hidden = true; box.replaceChildren(); delete RS[id]; return; }
+  const st = RS[id] && RS[id].message.split(" · ")[0] === message.split(" · ")[0] ? RS[id] : { t0: Date.now() };
+  Object.assign(st, { message, done, total });
+  RS[id] = st;
+  const draw = () => {
+    const [title, ...rest] = st.message.split(" · ");
+    box.innerHTML = pgHtml({ flat: true, title, text: rest.join(" · "), pct: st.total > 0 ? 100 * st.done / st.total : null,
+      elapsed: (Date.now() - st.t0) / 1000 });
+  };
+  box.hidden = false;
+  draw();
+  // текст ошибки, записанный поверх шкалы, не затирается: шкалы в блоке нет — часы останавливаются
+  st.tick = setInterval(() => (box.isConnected && !box.hidden && box.querySelector(".pg") ? draw() : clearInterval(st.tick)), 1000);
 }
 
 function toast(msg, err) {
@@ -34,7 +120,7 @@ const fmtTime = (iso) => {
 };
 const STATUS = {
   ok: ["ok", "собрано"], partial: ["warn", "частично"], error: ["err", "ошибка"], failed: ["err", "ошибка"],
-  running: ["run", "идёт"], interrupted: ["warn", "прерван"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
+  running: ["run", "идёт"], interrupted: ["warn", "прерван"], stopped: ["warn", "остановлен"], missed: ["err", "пропуск"], skipped: ["plain", "пропущено"],
   no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"],
 };
 const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; return `<span class="chip ${c}">${esc(t)}</span>`; };
@@ -47,7 +133,14 @@ const COLLECTOR_TITLES = { price_details: "Цена покупателя", posti
 const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB", reviews: "Отзывы и вопросы покупателей (подписка «Управление отзывами» / Premium Pro / Premium Plus)" };
 
 // ---------------- вкладки ----------------
-$$(".tabs button, .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); showTab(b.dataset.tab); }));
+$$(".tabs button[data-tab], .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); moreMenu(false); showTab(b.dataset.tab); }));
+// редкие разделы — в меню «Ещё» (на компьютере)
+function moreMenu(open) {
+  $("#tabMoreMenu").classList.toggle("hidden", !open);
+  $("#tabMoreBtn").setAttribute("aria-expanded", open ? "true" : "false");
+}
+$("#tabMoreBtn").addEventListener("click", (e) => { e.stopPropagation(); moreMenu($("#tabMoreMenu").classList.contains("hidden")); });
+document.addEventListener("click", (e) => { if (!e.target.closest("#tabMore")) moreMenu(false); });
 // телефон: разделы — в меню под кнопкой ☰
 function openMenu(open) {
   $("#mnav").classList.toggle("hidden", !open);
@@ -57,13 +150,22 @@ function openMenu(open) {
 $("#burger").addEventListener("click", (e) => { e.stopPropagation(); openMenu($("#mnav").classList.contains("hidden")); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#mnav")) openMenu(false); });
 function showTab(name) {
-  $$(".tabs button, .mnav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $$(".tabs button[data-tab], .mnav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  const extra = $(`#tabMoreMenu button[data-tab="${name}"]`);
+  $("#tabMoreBtn").classList.toggle("on", !!extra);
+  $("#tabMoreBtn").textContent = (extra ? extra.textContent : "Ещё") + " ▾";
   $("#curTab").textContent = ($(`.tabs button[data-tab="${name}"]`) || {}).textContent || "";
   window.scrollTo(0, 0);
-  if (name === "overview") loadYesterday();
+  let yesterday = null;
+  if (name === "overview" && S) {
+    yesterday = loadYesterday();
+    if (slotData) renderSlots(slotData);
+    loadSlots();
+  }
   $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
   localStorage.setItem("tab", name);
-  loadTab(name);
+  const tab = loadTab(name);
+  return yesterday || tab;
 }
 
 // Загрузка вкладки. Если сервер ещё запускается или был занят и вкладка не загрузилась, она
@@ -71,18 +173,44 @@ function showTab(name) {
 const LOADERS = { analytics: () => loadAnalytics(), data: () => loadData(), groups: () => loadGroups(),
                   journal: () => loadJournal(), settings: () => loadProbe(),
                   events: () => loadEvents(), discount: () => loadDiscount(), finance: () => loadFinance() };
-const TAB = { name: null, failed: false, busy: false };
+const TAB = { run: 0, name: null, failed: false, busy: false };
 async function loadTab(name) {
-  TAB.name = name; TAB.failed = false;
+  const run = ++TAB.run;
+  TAB.name = name; TAB.failed = false; TAB.busy = false;
   const fn = LOADERS[name];
   if (!fn) return;
   if (!S) { TAB.failed = true; return; }       // состояния сервера ещё нет — загрузим, как только появится
   TAB.busy = true;
   try { await fn(); }
   catch (e) {
-    if (TAB.name === name) TAB.failed = true;
+    if (TAB.run === run) TAB.failed = true;
     console.warn("Вкладка", name, "не загрузилась:", e.message);
-  } finally { TAB.busy = false; }
+  } finally { if (TAB.run === run) TAB.busy = false; }
+}
+
+// ---------------- расчёт заранее ----------------
+// Открытая вкладка считается первой, затем по очереди остальные: сначала «Аналитика», потом «Финансы».
+// По очереди, а не разом: сервер считает в одном процессе, и одновременные расчёты задерживали бы первый.
+const AHEAD = ["analytics", "finance", "overview", "events", "discount", "groups", "data"];
+let aheadRun = 0;
+async function loadAhead(first) {
+  const run = ++aheadRun;
+  try { await first; } catch (e) { /* ошибка уже показана на самой вкладке */ }
+  for (const name of AHEAD) {
+    if (run !== aheadRun || !S || !S.shops.length) return;
+    if (name === TAB.name) continue;              // открытая вкладка грузится сама
+    try { await (name === "overview" ? loadYesterday() : LOADERS[name]()); }
+    catch (e) { console.warn("Заранее не посчиталась вкладка", name, e.message); }
+  }
+}
+
+// в базе появились новые данные — старые расчёты выбрасываем и, когда запись закончилась, считаем снова
+const STAMP = { last: null, stale: false };
+function checkStamp() {
+  const changed = STAMP.last !== null && S.data_stamp !== STAMP.last;
+  STAMP.last = S.data_stamp;
+  if (changed) { READY.clear(); STAMP.stale = true; }
+  else if (STAMP.stale && !S.busy) { STAMP.stale = false; loadAhead(); }
 }
 
 // ---------------- состояние ----------------
@@ -91,7 +219,7 @@ async function refresh() {
     S = await api("/api/state");
   } catch (e) { return; }
   const sel = $("#shopSel");
-  const cur = sel.value || localStorage.getItem("shop") || "";
+  const cur = sel.options.length ? sel.value : localStorage.getItem("shop") || "";
   sel.innerHTML = `<option value="">Все магазины</option>` + S.shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
   sel.value = S.shops.some((s) => s.code === cur) ? cur : "";
   $("#noShops").classList.toggle("hidden", S.shops.length > 0);
@@ -99,11 +227,57 @@ async function refresh() {
   if (!cw.options.length) cw.innerHTML = ["all", ...S.groups].map((g) => `<option value="${g}">${esc(GROUP_TITLES[g] || g)}</option>`).join("");
   const wasBusy = refresh.busy;
   refresh.busy = S.busy;
-  if (wasBusy && !S.busy) loadYesterday(true); else renderYesterday();
+  if (wasBusy && !S.busy) { READY.clear(); STAMP.stale = true; loadYesterday(true); } else renderYesterday();
   renderOverview();
   renderFoot();
   renderShops();
   renderSettings();
+}
+
+// ---------------- шкала сбора и проверки доступа ----------------
+// Проценты считает сервер: шаги — по времени прошлых сборов магазина, внутри долгого шага — по дням и окнам,
+// которые уже загружены. Страница спрашивает раз в 1,5 с, пока идёт сбор или проверка.
+const PROG = { data: null, timer: null };
+const clock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+function pbar(pct) { return `<div class="pg-bar"><i style="width:${Math.max(1.5, Math.min(100, pct)).toFixed(1)}%"></i></div>`; }
+function pollProgress() {
+  if (PROG.timer) return;
+  const tick = async () => {
+    if (PROG.loading || document.hidden) return;
+    PROG.loading = true;
+    try { PROG.data = await api("/api/progress"); } catch (e) { return; }
+    finally { PROG.loading = false; }
+    renderProgress();
+    const d = PROG.data;
+    if (!Object.keys(d.collect || {}).length && !Object.keys(d.probe || {}).length && !(d.busy_shops || []).length) {
+      clearInterval(PROG.timer); PROG.timer = null; PROG.data = null;
+      refresh();
+    }
+  };
+  PROG.timer = setInterval(tick, 1500);
+  tick();
+}
+function renderProgress() {
+  const d = PROG.data || {};
+  const col = Object.entries(d.collect || {});
+  if (col.length) {
+    const many = {};          // у магазина может идти несколько сборов сразу — тогда в заголовке «что собирается»
+    col.forEach(([, p]) => { many[p.shop] = (many[p.shop] || 0) + 1; });
+    $("#runNow").innerHTML = col.map(([key, p]) => {
+      const code = p.shop || key.split("#")[0];
+      const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || COLLECTOR_TITLES[p.what] || p.what)}</span>` : "";
+      const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(готово ${p.i} из ${p.n})</span>` : ""}`;
+      const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
+      const stopping = (d.stopping || []).includes(p.run_id);
+      const stop = p.run_id == null ? "" : stopping ? `<span class="pg-x">останавливаю…</span>` : `<span class="pg-x prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Записанные данные сохранятся. Пересчёт продолжится при следующем сборе">Остановить</span>`;
+      return `<div class="pg"><div class="pg-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю сбор…" : step}</span><b class="pg-pct">${Math.floor(p.pct)}%</b>${stop}</div>
+        ${pbar(p.pct)}
+        <div class="pg-t">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
+    }).join("");
+  } else if (!S.busy) $("#runNow").innerHTML = "";
+  const pr = Object.entries(d.probe || {});
+  const pb = $("#probeProg");
+  if (pb) pb.innerHTML = pr.map(([code, p]) => { const pct = 100 * p.done / Math.max(p.total, 1); return `<div class="pg"><div class="pg-h"><b>Проверка доступа: ${esc(shopName(code))}</b><span>${esc(p.text || "")}</span><b class="pg-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="pg-t">проверено методов: ${p.done} из ${p.total} · прошло ${clock(p.elapsed)}</div></div>`; }).join("");
 }
 
 // ---------------- обзор: вчера против того же дня неделей раньше ----------------
@@ -154,15 +328,15 @@ function renderOverview() {
     `Цены — каждые ${st.price_every_hours} ч, остальное — ежедневно в ${st.daily_at} (МСК). Следующие: цены ${(sc.next || {}).prices?.slice(11) || "—"}, ежедневный ${(sc.next || {}).daily?.replace("T", " ") || "—"}`;
   const cur = S.current || {};
   const act = Object.entries(cur.active || {});
-  const what = act.length ? act.map(([s, c]) => esc(shopName(s)) + " / " + esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(" · ")
+  const what = act.length ? act.map(([s, cs]) => esc(shopName(s.split("#")[0])) + " / " + [].concat(cs).map((c) => esc(COLLECTOR_TITLES[c] || GROUP_TITLES[c] || c)).join(", ")).join(" · ")
     : cur.shop ? esc(shopName(cur.shop)) + " / " + esc(cur.collector || "") : "";
-  $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
-  // сбор занят только у своего магазина: другой магазин можно собирать одновременно
+  if (S.busy && PROG.data && Object.keys(PROG.data.collect || {}).length) renderProgress();
+  else $("#runNow").innerHTML = S.busy ? `${chip("running")} Идёт сбор${what ? ": " + what : ""}` : (S.probe_running.length ? `${chip("running")} Проверка доступа: ${esc(shopNames(S.probe_running.join(",")))}` : "");
+  if (S.busy || S.probe_running.length) pollProgress();
+  // сборы идут параллельно, и у того же магазина тоже (с 1.17.0): кнопка не блокируется
   const busy = S.busy_shops || [];
-  const sel = shopSel();
-  const blocked = sel ? busy.includes(sel) : busy.length > 0;
-  $("#collectBtn").disabled = blocked;
-  $("#collectBtn").title = blocked ? (sel ? "У этого магазина уже идёт сбор" : "Идёт сбор магазина " + shopNames(busy.join(",")) + " — выберите другой магазин вверху, чтобы собрать его") : "";
+  $("#collectBtn").disabled = false;
+  $("#collectBtn").title = busy.length ? "Сейчас идёт сбор (" + shopNames(busy.join(",")) + "). Новый сбор пойдёт параллельно; шаг, который уже собирается, он не повторит" : "";
   const code = shopSel();
   const list = S.shops.filter((s) => !code || s.code === code);
   $("#shopTiles").innerHTML = list.map((s) => {
@@ -192,8 +366,16 @@ function renderOverview() {
 }
 const fmtSlot = (s) => s ? s.slice(8, 10) + "." + s.slice(5, 7) + " " + s.slice(11) : "—";
 
+let slotData;
 async function loadSlots() {
-  const d = await api("/api/slots", { days: 7 });
+  try {
+    slotData = await api("/api/slots", { days: 7 });
+    renderSlots(slotData);
+  } catch (err) {
+    $("#slotGrid").textContent = "Не удалось обновить снимки. Повторим автоматически.";
+  }
+}
+function renderSlots(d) {
   const code = shopSel();
   const by = {};
   d.slots.filter((x) => !code || x.shop === code).forEach((x) => { (by[shopName(x.shop) + " · " + (x.kind === "prices" ? "цены" : "ежедневный")] ||= []).push(x); });
@@ -201,23 +383,41 @@ async function loadSlots() {
   $("#slotGrid").innerHTML = keys.length ? keys.map((k) => `<div class="row tight"><span class="small" style="width:150px">${esc(k)}</span><div class="slotbar">${by[k].map((x) => `<i class="${x.status}" title="${esc(fmtSlot(x.slot) + " — " + (STATUS[x.status] || [0, x.status])[1])}"></i>`).join("")}</div></div>`).join("") : `<div class="muted small">Пока нет снимков.</div>`;
 }
 
+$("#runNow").addEventListener("click", async (e) => {
+  const b = e.target.closest(".prog-stop");
+  if (!b) return;
+  b.outerHTML = `<span class="muted small">останавливаю…</span>`;
+  try {
+    const r = await api("/api/collect/stop", { run_id: +b.dataset.run });
+    toast(r.stopped.length ? "Остановка запрошена. Записанные данные сохранятся" : "Этот сбор уже закончился");
+  } catch (err) { toast(err.message, true); }
+});
 $("#collectBtn").addEventListener("click", async () => {
   try {
-    await api("/api/collect", { shop: shopSel() || "all", what: $("#collectWhat").value });
-    toast("Сбор запущен");
+    const r = await api("/api/collect", { shop: shopSel() || "all", what: $("#collectWhat").value });
+    toast((r.parallel || []).length ? "Сбор запущен параллельно с идущим" : "Сбор запущен");
     setTimeout(tick, 800);
   } catch (e) { toast(e.message, true); }
 });
-$("#shopSel").addEventListener("change", () => { localStorage.setItem("shop", shopSel()); renderOverview(); renderYesterday(); loadSlots(); const t = localStorage.getItem("tab"); if (t === "groups") loadGroups(); if (t === "data") loadPreview(); if (t === "analytics") loadAnalytics(); });
+$("#shopSel").addEventListener("change", () => {
+  localStorage.setItem("shop", shopSel());
+  renderOverview();
+  renderYesterday();
+  if (TAB.name === "overview" && slotData) renderSlots(slotData);
+  if (TAB.name === "data") loadPreview();
+  const first = ["groups", "analytics", "finance", "discount", "events"].includes(TAB.name) ? loadTab(TAB.name) : null;
+  loadAhead(first);
+});
 
 // ---------------- данные ----------------
 async function loadData() {
-  const d = await api("/api/tables");
+  const d = await pgWait(TABLES && TABLES.length ? null : "#tblList", "Загружаем список таблиц", api("/api/tables"));
   TABLES = d.tables;
   const KIND = { service: "служебная", dim: "справочник", snapshot: "снимок", history: "история", mart: "витрина" };
   const checked = new Set(JSON.parse(localStorage.getItem("exTables") || "[]"));
-  $("#tblList").innerHTML = TABLES.map((t) => `<label class="tbl"><input type="checkbox" value="${t.name}" ${checked.has(t.name) ? "checked" : ""}><div><b>${t.name}</b><span>${esc(t.title)} · ${KIND[t.kind] || t.kind}</span></div><span class="n">${t.rows.toLocaleString("ru-RU")}</span></label>`).join("");
-  $$("#tblList input").forEach((i) => i.addEventListener("change", saveChecked));
+  $("#tblList").innerHTML = TABLES.map((t) => `<label class="tbl"><input type="checkbox" value="${t.name}" ${checked.has(t.name) ? "checked" : ""}><div><b>${t.name}</b><span>${esc(t.title)} · ${KIND[t.kind] || t.kind}</span><span class="col hidden"></span></div><span class="n">${t.rows.toLocaleString("ru-RU")}</span></label>`).join("");
+  $$("#tblList input").forEach((i) => i.addEventListener("change", () => { saveChecked(); filterTables(); }));
+  filterTables();
   const pv = $("#pvTable");
   const keep = pv.value || "snap_price";
   pv.innerHTML = TABLES.map((t) => `<option value="${t.name}">${t.name} — ${esc(t.title)}</option>`).join("");
@@ -225,21 +425,64 @@ async function loadData() {
   loadPreview();
   loadExports();
 }
+// Поиск в выгрузке: по имени и названию таблицы, по именам и описаниям столбцов. Все слова запроса должны найтись.
+// Русское слово ищется по началу без окончания: «остаток» находит и «остатки».
+const findNorm = (s) => String(s ?? "").toLowerCase().replace(/ё/g, "е");
+function findWord(word) {
+  if (!/^[а-я]+$/.test(word)) return (text) => findNorm(text).includes(word);
+  const stem = word.slice(0, word.length >= 6 ? -2 : word.length >= 4 ? -1 : word.length);
+  const re = new RegExp("(^|[^а-я])" + stem);
+  return (text) => re.test(findNorm(text));
+}
+function filterTables() {
+  const words = findNorm($("#exQ").value).split(/\s+/).filter(Boolean).map(findWord);
+  const has = (text) => words.every((w) => w(text));
+  let shown = 0, hidden = 0;
+  $$("#tblList .tbl").forEach((el, n) => {
+    const t = TABLES[n];
+    const head = `${t.name} ${t.title}`;
+    const byHead = has(head);
+    const ok = byHead || has(`${head} ${t.columns.map((c) => `${c.name} ${c.desc}`).join(" ")}`);
+    el.classList.toggle("hidden", !ok);
+    el.style.order = byHead ? "" : "1";   // нашлось по названию — выше
+    // нашлось не по названию — показать, в каком столбце
+    const col = ok && !byHead ? t.columns.find((c) => words.some((w) => !w(head) && w(`${c.name} ${c.desc}`))) : null;
+    const note = el.querySelector(".col");
+    note.textContent = col ? `столбец ${col.name}: ${col.desc}` : "";
+    note.classList.toggle("hidden", !col);
+    if (ok) shown++; else if (el.querySelector("input").checked) hidden++;
+  });
+  $("#exFound").textContent = !words.length ? "" : (shown ? `найдено: ${shown}` : "ничего не найдено") + (hidden ? ` · ещё отмечено вне поиска: ${hidden}` : "");
+}
+$("#exQ").addEventListener("input", () => { if (TABLES) filterTables(); });
 function saveChecked() { localStorage.setItem("exTables", JSON.stringify($$("#tblList input:checked").map((i) => i.value))); }
-$("#exAll").addEventListener("click", () => { const all = $$("#tblList input"); const on = all.some((i) => !i.checked); all.forEach((i) => (i.checked = on)); saveChecked(); });
+$("#exAll").addEventListener("click", () => { const all = $$("#tblList .tbl:not(.hidden) input"); const on = all.some((i) => !i.checked); all.forEach((i) => (i.checked = on)); saveChecked(); filterTables(); });
 $$("#exFmt input").forEach((i) => i.addEventListener("change", () => $("#decWrap").classList.toggle("hidden", i.value !== "csv" || !i.checked)));
 $("#exBtn").addEventListener("click", async () => {
   const tables = $$("#tblList input:checked").map((i) => i.value);
   if (!tables.length) return toast("Отметьте таблицы", true);
   const fmt = $("#exFmt input:checked").value;
   $("#exBtn").disabled = true;
-  $("#exResult").innerHTML = `<div class="muted small">Готовлю файлы…</div>`;
+  $("#exResult").innerHTML = "";
   try {
-    const r = await api("/api/export", { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value });
+    const r = await pgWait("#exResult", "Готовлю файлы", api("/api/export", { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value }), tables.length > 1 ? `таблиц: ${tables.length}` : tables[0]);
     $("#exResult").innerHTML = `<div class="banner"><b>Готово.</b> ${r.files.map((f) => `${esc(f.table)}: ${f.rows.toLocaleString("ru-RU")}`).join(" · ")} — <a class="link" href="${r.download}">скачать архив</a></div>`;
     loadExports();
   } catch (e) { $("#exResult").innerHTML = ""; toast(e.message, true); }
   $("#exBtn").disabled = false;
+});
+$("#sfBtn").addEventListener("click", async () => {
+  const group = $("#sfGroup").value.trim();
+  if (!group) return toast("Впишите имя группы", true);
+  $("#sfBtn").disabled = true;
+  try {
+    const r = await fetch(`/download/stockflow?group=${encodeURIComponent(group)}&shop=${encodeURIComponent(shopSel() || "")}`);
+    if (!r.ok) throw new Error(new DOMParser().parseFromString(await r.text(), "text/html").body.textContent || "Ошибка");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob()); a.download = "stock_flow.xlsx"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  } catch (e) { toast(e.message, true); }
+  $("#sfBtn").disabled = false;
 });
 async function loadExports() {
   const d = await api("/api/exports");
@@ -258,9 +501,9 @@ const BK_NOTE = {
 function bkShow(on) { $("#bkModal").classList.toggle("hidden", !on); }
 $("#bkOpen").addEventListener("click", async () => {
   bkShow(true);
-  $("#bkList").innerHTML = `<span class="muted small">Считаю размеры…</span>`;
+  $("#bkList").innerHTML = "";
   try {
-    const d = await api("/api/backup/info");
+    const d = await pgWait("#bkList", "Считаю размеры", api("/api/backup/info"));
     $("#bkList").innerHTML = d.parts.map((p) => {
       const sz = p.key === "shops" ? `${d.shops} шт.` : (p.size ? "≈ " + fmtSize(p.size) + (p.files ? `, файлов: ${p.files.toLocaleString("ru-RU")}` : "") : "нет");
       const warn = p.key === "keys" ? `<span class="warn-text bk-warn">⚠ Файл даёт доступ к кабинетам Озона. Храните архив в закрытом месте и никому не пересылайте.</span>` : "";
@@ -271,13 +514,32 @@ $("#bkOpen").addEventListener("click", async () => {
 $("#bkCancel").addEventListener("click", () => bkShow(false));
 $("#bkModal").addEventListener("click", (e) => { if (e.target.id === "bkModal") bkShow(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") bkShow(false); });
-$("#bkDb").addEventListener("click", () => { bkShow(false); toast("Готовлю копию базы — скачивание начнётся само"); });
+// копия собирается в фоне со шкалой (база в сотни МБ — минуты), готовая — скачивается сама
+async function bkRun(parts) {
+  bkShow(false);
+  const box = $("#bkProg");
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="pg"><div class="pg-h"><b>Резервная копия</b><span>начинаю</span></div>${pbar(0)}</div>`;
+  let job;
+  try { job = (await api("/api/backup/start", { parts: parts.join(",") })).job; } catch (e) { box.classList.add("hidden"); return toast(e.message, true); }
+  const t = setInterval(async () => {
+    let st;
+    try { st = await api("/api/backup/status", { job }); } catch (e) { return; }
+    const pct = st.state === "done" ? 100 : 100 * st.done / Math.max(st.total, 1);
+    const left = st.done > 0 && st.elapsed > 2 && st.state === "run" ? ` · осталось ~${clock(st.elapsed * (st.total - st.done) / st.done)}` : "";
+    box.innerHTML = `<div class="pg"><div class="pg-h"><b>Резервная копия</b><span>${esc(st.state === "done" ? "готово — скачивание началось" : st.text || "")}</span><b class="pg-pct">${Math.floor(pct)}%</b></div>${pbar(pct)}<div class="pg-t">${fmtSize(st.done)} из ≈ ${fmtSize(st.total)} · прошло ${clock(st.elapsed)}${left}</div></div>`;
+    if (st.state === "run") return;
+    clearInterval(t);
+    if (st.state === "done") location.href = "/download/backup?job=" + encodeURIComponent(job);
+    else toast(st.error || "Копия не собралась", true);
+    setTimeout(() => box.classList.add("hidden"), 6000);
+  }, 1000);
+}
+$("#bkDb").addEventListener("click", (e) => { e.preventDefault(); bkRun(["db"]); });
 $("#bkGo").addEventListener("click", () => {
   const parts = $$("#bkList input:checked").map((i) => i.value);
   if (!parts.length) return toast("Отметьте, что скачать", true);
-  bkShow(false);
-  toast(parts.length > 1 ? "Собираю архив — скачивание начнётся само, большая база — до нескольких минут" : "Готовлю копию — скачивание начнётся само");
-  location.href = "/download/backup?parts=" + encodeURIComponent(parts.join(","));
+  bkRun(parts);
 });
 $("#pvTable").addEventListener("change", loadPreview);
 async function loadPreview() {
@@ -305,7 +567,8 @@ async function loadGroups() {
   const code = shopSel() || gs.value || all[0].code;
   gs.value = code;
   if (GR.shop !== code) { GR.sel.clear(); GR.shop = code; }
-  const d = await api("/api/groups", { shop: code });
+  const d = await pgWait(GR.loaded === code ? null : "#grpItems", "Загружаем группы SKU", api("/api/groups", { shop: code }), shopName(code));
+  GR.loaded = code;
   GR.data = d;
   const gm = $("#grpMode");
   gm.innerHTML = Object.entries(d.modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
@@ -554,8 +817,6 @@ function renameInAnalytics(shop, from, to) {
       localStorage.removeItem(k);
     }
   }
-  const gs = $("#anGroup");
-  if (gs.value === from) { gs.add(new Option(to, to)); gs.value = to; }
 }
 
 $("#grpRename").addEventListener("click", async () => {
@@ -575,12 +836,12 @@ $("#grpMode").addEventListener("change", async (e) => {
 
 // ---------------- журнал ----------------
 async function loadJournal() {
-  const d = await api("/api/runs", { limit: 50 });
-  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история" };
+  const d = await pgWait($("#runTable").rows.length ? null : "#runTable", "Загружаем журнал сборов", api("/api/runs", { limit: 50 }));
+  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история", fresh: "по просьбе «Поставок»" };
   $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
     (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(shopNames(r.shops))}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
   $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));
-  const cov = await api("/api/coverage", {});
+  const cov = await pgWait($("#covTable").rows.length ? null : "#covTable", "Считаю полноту данных", api("/api/coverage", {}));
   const n = (v) => (v ? v.toLocaleString("ru-RU") : "");
   $("#covTable").innerHTML = `<thead><tr><th>Магазин</th><th>Источник</th><th>С даты</th><th class="r">Дней</th><th class="r">Есть</th><th class="r">Успешно, пусто</th><th class="r">Пропуск</th><th class="r">Нет доступа</th><th>Последний день</th></tr></thead><tbody>` +
     (cov.items.length ? cov.items.map((c) => `<tr><td>${esc(shopName(c.shop))}</td><td>${esc(c.collector)}</td><td>${esc(c.first_date)}</td><td class="r">${c.days}</td><td class="r">${n(c.days_data)}</td><td class="r">${n(c.days_empty)}</td><td class="r">${n(c.days_missing)}</td><td class="r">${n(c.days_no_access)}</td><td class="status">${(([k, t]) => `<span class="chip ${k}">${t}</span>`)({ data: ["ok", "есть"], empty: ["plain", "успешно, пусто"], missing: ["err", "пропуск"], no_access: ["warn", "нет доступа"], not_configured: ["plain", "не настроено"] }[c.last_status] || ["plain", esc(c.last_status)])}</td></tr>`).join("") : `<tr class="empty"><td colspan="9">Наблюдения записываются с версии 1.8.0 — появятся после первого сбора</td></tr>`) + "</tbody>";
@@ -608,6 +869,7 @@ function openShop(code) {
   $("#sfKey").value = "";
   $("#sfPerfId").value = s.perf_client_id || "";
   $("#sfPerfSecret").value = "";
+  $("#keyHelp").open = !code;   // новый магазин — подсказка о ключах сразу открыта
   $("#sfEnabled").checked = code ? !!s.enabled : true;
   $("#sfDelete").classList.toggle("hidden", !code);
   $("#shopForm").classList.remove("hidden");
@@ -632,7 +894,7 @@ $("#sfDelete").addEventListener("click", async () => {
   refresh();
 });
 $("#probeBtn").addEventListener("click", async () => {
-  try { await api("/api/probe", { shop: shopSel() || "all" }); toast("Проверка запущена"); pollProbe(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/probe", { shop: shopSel() || "all" }); toast("Проверка запущена"); pollProbe(); pollProgress(); } catch (e) { toast(e.message, true); }
 });
 function pollProbe() {
   const t = setInterval(async () => {
@@ -643,16 +905,17 @@ function pollProbe() {
 }
 async function loadProbe() {
   const d = await api("/api/probe/results", { shop: shopSel() });
-  if (!d.results.length) { $("#probeBox").innerHTML = `<div class="muted small">Проверки ещё не было.</div>`; return; }
+  if (!d.results.length) { $("#probeBox").innerHTML = S.probe_running.length ? `<div id="probeProg"></div>` : `<div class="muted small">Проверки ещё не было.</div>`; renderProgress(); return; }
   const by = {};
   d.results.forEach((r) => (by[r.shop] ||= []).push(r));
-  $("#probeBox").innerHTML = (S.probe_running.length ? `<div class="row tight">${chip("running")} идёт проверка: ${esc(shopNames(S.probe_running.join(",")))}</div>` : "") + Object.entries(by).map(([code, rows]) => {
+  $("#probeBox").innerHTML = (S.probe_running.length ? `<div id="probeProg"></div>` : "") + Object.entries(by).map(([code, rows]) => {
     const s = S.shops.find((x) => x.code === code) || {};
     const caps = s.caps || {};
     return `<h3 style="margin:16px 0 6px">${esc(shopName(code))} <span class="muted small">проверено ${fmtTime(caps.checked_at)}</span></h3>
       <div class="caps" style="margin-bottom:8px">${CAPS.map(([k, t]) => `<span class="chip ${caps[k] ? "ok" : "plain"}">${t}${caps[k] ? "" : ": нет"}</span>`).join("")}</div>
       <div class="scroll"><table class="grid"><thead><tr><th>Блок</th><th>Метод</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.block)}</td><td class="mono">${esc(r.method)}</td><td class="status">${r.status === "ok" ? '<span class="chip ok">доступно</span>' : chip(r.status)}</td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`;
   }).join("");
+  renderProgress();
 }
 function renderSettings() {
   const st = S.settings;
@@ -669,6 +932,10 @@ function renderSettings() {
   $("#stEvD").value = st.promo_drop_pct;
   $("#stEvR").value = st.start_rule || "action";
   $("#stEvC").value = st.event_competitor_pct;
+  $("#stAdOn").checked = st.ads_alert_on !== false;
+  $("#stAdF").value = st.ads_alert_factor;
+  $("#stAdM").value = st.ads_alert_min_rub;
+  $("#stAdD").value = st.ads_alert_days;
   if (!document.activeElement?.closest(".schemes")) $$("input[name=scheme]").forEach((c) => { c.checked = (st.schemes || ["FBO"]).includes(c.value); });
   $("#about").innerHTML = `<div class="upd ${S.latest ? "new" : ""}">Версия <b>${esc(S.version)}</b> от ${esc(S.release_date)}${S.latest ? ` — доступна <b>${esc(S.latest)}</b>: OMV → Compose → Files → ozon_data → Pull, затем Up` : ""}</div>
     <p class="muted small">Папка данных: <span class="mono">${esc(S.data_dir)}</span></p>
@@ -686,7 +953,8 @@ $("#stEvSave").addEventListener("click", async () => {
   try {
     await api("/api/settings", { event_windows_hours: $("#stEvH").value, event_price_pct: +$("#stEvP").value,
       event_buyer_pct: +$("#stEvB").value, stock_low_days: +$("#stEvS").value, promo_drop_pct: +$("#stEvD").value, start_rule: $("#stEvR").value,
-      event_competitor_pct: +$("#stEvC").value });
+      event_competitor_pct: +$("#stEvC").value, ads_alert_on: $("#stAdOn").checked, ads_alert_factor: +$("#stAdF").value,
+      ads_alert_min_rub: +$("#stAdM").value, ads_alert_days: +$("#stAdD").value });
     toast("Сохранено — журнал событий и скидка пересчитываются");
     refresh();
   } catch (e) { toast(e.message, true); }
@@ -708,9 +976,14 @@ function renderFoot() {
 }
 
 async function tick() {
-  await refresh();
-  if ((localStorage.getItem("tab") || "overview") === "overview") loadSlots();
-  else if (TAB.failed && S && !TAB.busy) loadTab(TAB.name);
+  if (tick.pending || document.hidden) return;
+  tick.pending = true;
+  try {
+    await refresh();
+    if (S) checkStamp();
+    if (TAB.name === "overview") { await loadSlots(); await loadYesterday(); }
+    else if (TAB.failed && S && !TAB.busy) await loadTab(TAB.name);
+  } finally { tick.pending = false; }
 }
 
 (async function init() {
@@ -719,7 +992,116 @@ async function tick() {
     await refresh();
     if (!S) { $("#footBar").textContent = "Подключаюсь к серверу…"; await new Promise((r) => setTimeout(r, 2000)); }
   }
-  showTab(localStorage.getItem("tab") || "overview");
-  loadSlots();
+  const first = showTab(localStorage.getItem("tab") || "overview");
+  if (S) { checkStamp(); loadAhead(first); }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
   setInterval(tick, 10000);
+})();
+
+
+// ---------- плашка: резкий рост расхода на рекламу (общая для всех программ, «Понятно» скрывает везде) ----------
+async function loadAdAlerts() {
+  try {
+    const r = await api("/api/alerts", { ui_url: location.origin + location.pathname.replace(/\/[^/]*$/, "") });
+    renderAdAlerts(r.alerts || []);
+  } catch (e) { /* не мешаем работе */ }
+}
+function renderAdAlerts(list) {
+  const box = $("#adAlerts");
+  if (!box) return;
+  box.innerHTML = list.length ? `<div class="banner err adal"><div class="adal-h"><b>Резкий рост расхода на рекламу</b>
+    <button class="btn small" data-adall="1">Понятно, скрыть все</button></div>
+    ${list.map((a) => `<div class="adal-row"><span>${esc(a.text)}</span><button class="btn small" data-adid="${esc(a.id)}">Понятно</button></div>`).join("")}</div>` : "";
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-adid],[data-adall]");
+  if (!b) return;
+  try {
+    const r = await api("/api/alerts/dismiss", b.dataset.adall ? { all: true } : { ids: [b.dataset.adid] });
+    renderAdAlerts(r.alerts || []);
+  } catch (err) { toast(err.message, true); }
+});
+loadAdAlerts();
+setInterval(() => { if (!document.hidden) loadAdAlerts(); }, 120000);
+
+/* ── Удобства интерфейса (общие для программ Ozon) ──
+   1) шапка длинной таблицы остаётся на экране при прокрутке страницы;
+   2) длинное пояснение под заголовком карточки — первая фраза и «?» (по нажатию — весь текст). */
+(function () {
+  const topH = () => {
+    let h = 0;
+    for (const el of document.querySelectorAll(window.UIX_BARS || ".top, header.top, .topbar")) {
+      const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+      // закреплённая полоса считается, только когда она и правда прижата к верху экрана
+      if ((cs.position === "sticky" || cs.position === "fixed") && r.height && r.top <= (parseFloat(cs.top) || 0) + 1) h = Math.max(h, r.bottom);
+    }
+    return Math.max(0, h);
+  };
+  let queued = false;
+  function stick() {
+    queued = false;
+    const off = topH();
+    for (const t of document.querySelectorAll(window.UIX_TABLES || "table.grid")) {
+      const head = t.tHead;
+      if (!head || !t.offsetParent) continue;
+      const box = t.parentElement;      // таблица в своей прокрутке по высоте — там шапка уже своя
+      if (box && box.clientHeight + 2 < t.offsetHeight && getComputedStyle(box).overflowY !== "visible") continue;
+      const r = t.getBoundingClientRect(), hh = head.getBoundingClientRect().height;
+      const tall = r.height > hh * 6 && r.height > 320;
+      const y = tall ? Math.min(Math.max(0, off - r.top), r.height - hh * 3) : 0;
+      if (y > 0) {
+        head.classList.add("stuck");
+        head.style.transform = "translateY(" + y + "px)";
+      } else if (head.classList.contains("stuck")) {
+        head.classList.remove("stuck");
+        head.style.transform = "";
+      }
+    }
+  }
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(stick); } };
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  document.addEventListener("click", () => setTimeout(later, 50), true);
+
+  const LIMIT = 120;
+  function firstSentence(s) {
+    const m = s.match(/^(.{20,}?[.!?])\s+(?=[А-ЯЁA-Z«(])/);
+    return m && m[1].length < s.length - 15 ? m[1] : null;
+  }
+  function fold(p) {
+    if (p.dataset.fold || p.id || p.children.length) return;
+    const full = p.textContent.trim();
+    if (full.length <= LIMIT) return;
+    const first = firstSentence(full);
+    if (!first) return;
+    p.dataset.fold = "1";
+    p.textContent = "";
+    const short = document.createElement("span");
+    short.textContent = first;
+    const rest = document.createElement("span");
+    rest.className = "fold-rest";
+    rest.textContent = " " + full.slice(first.length).trim();
+    rest.hidden = true;
+    const q = document.createElement("button");
+    q.type = "button";
+    q.className = "fold-q";
+    q.textContent = "?";
+    q.title = "Подробнее";
+    q.setAttribute("aria-expanded", "false");
+    q.onclick = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      rest.hidden = !rest.hidden;
+      q.textContent = rest.hidden ? "?" : "×";
+      q.title = rest.hidden ? "Подробнее" : "Свернуть";
+      q.setAttribute("aria-expanded", String(!rest.hidden));
+    };
+    p.append(short, rest, " ", q);
+  }
+  function foldAll() { document.querySelectorAll(window.UIX_FOLD || "p.sub, .card-h p").forEach(fold); }
+  let foldQueued = false;
+  const foldLater = () => { if (!foldQueued) { foldQueued = true; setTimeout(() => { foldQueued = false; foldAll(); later(); }, 60); } };
+  function start() { foldAll(); new MutationObserver(foldLater).observe(document.body, { childList: true, subtree: true }); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  window.uixFold = foldAll;
+  window.uixStick = later;
 })();

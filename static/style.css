@@ -47,6 +47,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 8px 24px 150px; }
 .banner { padding: 12px 16px; border-radius: var(--r-md); background: var(--accent-soft); color: #0b5e4a; margin-bottom: 16px; }
 .banner.warn { background: var(--warn-soft); color: var(--warn); }
 .banner.err { background: var(--err-soft); color: var(--err); }
+.adal .adal-h { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 6px; }
+.adal .adal-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 0; border-top: 1px solid rgba(0,0,0,.06); }
 
 /* ---------- кнопки ---------- */
 .btn { border: 0; background: var(--field); padding: 8px 14px; border-radius: var(--r-sm); cursor: pointer; white-space: nowrap; font-weight: 500; color: var(--ink); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: background .15s, box-shadow .15s, transform .05s; }
@@ -80,8 +82,8 @@ select { cursor: pointer; }
 .fld { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 .fld input, .fld select { color: var(--ink); font-size: 14px; font-weight: 400; }
 /* переключатель */
-.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-size: 14px; user-select: none; }
-.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-size: 14px; user-select: none; }
+.switch input { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; }   /* не уводит страницу вбок на телефоне */
 .switch .sw { width: 38px; height: 22px; border-radius: 999px; background: #d5d7e2; position: relative; transition: background .2s; flex: none; }
 .switch .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .2); transition: transform .2s; }
 .switch input:checked + .sw { background: var(--accent); }
@@ -158,6 +160,8 @@ details.card[open] > summary { margin-bottom: 12px; }
 .changes { margin-top: 12px; }
 .changes summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .changes .ver { margin-top: 12px; }
+.keyhelp p { margin: 8px 0 0; }
+.keyhelp ol { margin: 4px 0 0; padding-left: 20px; line-height: 1.5; }
 .changes .ver b { font-size: 14px; }
 .changes .ver span { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
 .changes ul { margin: 4px 0 0; padding-left: 20px; color: var(--ink2); }
@@ -209,6 +213,8 @@ details.card[open] > summary { margin-bottom: 12px; }
 .slotbar i.missed { background: repeating-linear-gradient(45deg, #f3c7c3 0 3px, #fff 3px 6px); box-shadow: inset 0 0 0 1px #eba59f; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .legend i { width: 10px; height: 10px; display: inline-block; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+.tbl-find { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 10px; }
+.tbl-find input { flex: 1 1 260px; max-width: 460px; padding: 9px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--field); }
 .tbl-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
 .tbl { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--field); cursor: pointer; }
 .tbl input { margin-top: 3px; flex: none; width: 16px; height: 16px; }
@@ -277,6 +283,12 @@ main { padding-bottom: 60px; }
   .tabs button { white-space: nowrap; padding: 7px 14px; }
 }
 .heat tr.total td { background: #f5f6fa; border-bottom: 2px solid var(--line); }
+/* сегодняшний (неполный) день */
+.heat td.part, .heat th.part, .heat tr.total td.part { background: repeating-linear-gradient(135deg, #f6f7fa 0 6px, #eef0f5 6px 12px); color: var(--muted); font-style: italic; }
+.part-band { fill: #eef0f5; opacity: .7; }
+.part-msg { color: var(--muted); margin: 4px 0 0; max-width: 760px; }
+.tip .part-note { display: block; color: var(--muted); font-style: italic; font-size: 12px; }
+.pc-days b.part { color: var(--muted); font-style: italic; font-weight: 400; }
 .chart-legend i.dash, .sw i.dash, .tip i.dash { width: 16px; height: 0; border: 0; border-top: 2px dashed #3d4150; border-radius: 0; }
 .tip .tot { border-bottom: 1px solid var(--line); padding-bottom: 3px; margin-bottom: 3px; }
 
@@ -288,7 +300,9 @@ main { padding-bottom: 60px; }
 .pick-btn::after { content: "▾"; position: absolute; right: 12px; color: var(--muted); }
 .pick-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: min(520px, 92vw); background: var(--card); border-radius: var(--r-md); box-shadow: 0 8px 32px rgba(20, 22, 31, .18); padding: 10px; }
 .pick-pop input[type=search] { width: 100%; padding: 9px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--field); }
-.pick-acts { display: flex; gap: 14px; align-items: center; padding: 8px 4px; font-size: 13px; }
+.pick-acts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 4px; font-size: 13px; }
+.pick-acts .link { white-space: nowrap; }
+.pick-acts .link.on { font-weight: 700; text-decoration: underline; }
 .pick-acts #anPickN { margin-left: auto; }
 .pick-list { max-height: 360px; overflow-y: auto; }
 .pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: var(--r-sm); cursor: pointer; }
@@ -360,15 +374,9 @@ main { padding-bottom: 60px; }
   .gb-it .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 /* ---------- аналитика: несколько показателей ---------- */
-.met-btn { width: 300px; }
 .pick-row.met { padding: 7px 8px; }
 .pick-row.met .mn { flex: 1; font-size: 13px; }
-.pick-row em, .ph em, .tbl-m em { font-style: normal; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; margin-right: 6px; vertical-align: 1px; }
-.chart .panel { position: relative; }
-.chart .panel + .panel { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
-.chart .ph { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 0 0 2px 4px; font-size: 13px; }
-.chart .ph span { color: var(--muted); font-size: 12px; }
-.chart .empty.sm { padding: 26px 0; }
+.pick-row em { font-style: normal; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; margin-right: 6px; vertical-align: 1px; }
 .chart .sr { transition: opacity .15s; }
 .chart .sr.dim { opacity: .13; }
 .chart .sr.hi path { stroke-width: 3.5; }
@@ -533,7 +541,8 @@ details.more > summary { cursor: pointer; color: var(--accent); font-weight: 500
 #fnCosts input.ed { box-shadow: inset 0 0 0 1px var(--accent); }
 #fnCosts input.miss { box-shadow: inset 0 0 0 1px var(--warn); background: var(--warn-soft); }
 #fnCostQ { width: 100%; max-width: 360px; margin-bottom: 10px; }
-#taxTable select { min-width: 280px; }
+#taxTable select { min-width: 300px; }
+.tax-note { max-width: 340px; white-space: normal; margin-top: 5px; }
 #taxTable input { width: 90px; text-align: right; }
 #taxTable input:disabled { opacity: .35; }
 @media (max-width: 760px) { .kpis .kpi { min-width: 0; flex: 1 1 100%; padding: 10px 14px; } .kpis .kpi b { font-size: 20px; } }
@@ -554,3 +563,60 @@ table.cmp tr.dim { opacity: .55; }
 table.cmp .cmp-note { width: 100%; max-width: 320px; margin-top: 4px; font-size: 12px; padding: 2px 6px; }
 table.cmp .nowrap { white-space: nowrap; }
 table.cmp .cmp-price { width: 90px; text-align: right; padding: 2px 6px; }
+
+/* шкала хода: сбор, проверка доступа, резервная копия */
+/* ===== Единая шкала прогресса — одинаковая во всех программах Ozon (Поставки, Статистика, Аналитика, Характеристики) =====
+   .pg — карточка: заголовок «что делаю · подробность · NN%», полоса, «прошло · осталось ~». .pg.flat — без рамки (внутри карточки).
+   Цвет — акцент программы: --pg-accent в :root (нет — синий Озона). Полоса без процентов (.indet) — бегущая: работа идёт, сколько осталось, неизвестно. .ok — готово, .err — ошибка. */
+.pg { --pg: var(--pg-accent, #005bff); background: #fff; border: 1px solid #e3e6ee; border-radius: 12px; padding: 10px 14px; margin: 8px 0; text-align: left; }
+.pg.flat { background: none; border: 0; border-radius: 0; padding: 0; }
+.pg-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; line-height: 1.35; }
+.pg-h > b:first-child { font-weight: 600; color: #1a1d24; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+.pg-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5d6475; }
+.pg-pct { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--pg); }
+.pg-bar { position: relative; height: 8px; border-radius: 999px; background: #e8ecf3; overflow: hidden; margin: 7px 0 5px; }
+.pg-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--pg); transition: width .6s linear; }
+.pg-bar.indet > i { position: absolute; left: 0; top: 0; width: 34% !important; animation: pg-run 1.4s ease-in-out infinite; }
+.pg.ok .pg-bar > i { background: #1a9b5b; } .pg.ok .pg-pct { color: #1a9b5b; }
+.pg.err .pg-bar > i { background: #d64545; } .pg.err .pg-pct { color: #d64545; }
+.pg-t { font-size: 12px; color: #7a8191; font-variant-numeric: tabular-nums; }
+.pg-x { margin-left: 8px; font-size: 12px; color: #5d6475; cursor: pointer; text-decoration: underline; }
+@keyframes pg-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .pg-bar > i { transition: none; } .pg-bar.indet > i { animation: none; width: 100% !important; opacity: .35; } }
+@media (max-width: 620px) { .pg { padding: 9px 11px; } .pg-h { flex-wrap: wrap; } .pg-h > span { flex-basis: 100%; order: 3; white-space: normal; } }
+/* ===== конец единой шкалы ===== */
+:root { --pg-accent: #0e8a6d; }   /* Статистика — зелёная, как вся программа */
+
+/* Телефон: выпадающие списки и строки сведений не шире экрана (Обзор — «Что собрать», Данные — таблица, Скидка) */
+@media (max-width: 700px) {
+  .card-h .actions { max-width: 100%; min-width: 0; }
+  .card-h .actions select, #collectWhat, #pvTable { max-width: 100%; min-width: 0; }
+  #dsInfo { flex-wrap: wrap; }
+  #dsInfo > span { white-space: normal; min-width: 0; }
+}
+
+/* Удобства интерфейса: закреплённая шапка таблицы и «?» у длинных пояснений */
+thead.stuck { position: relative; z-index: 4; }
+thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, #e6e8ef); }
+.fold-q { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0;
+  margin-left: 2px; border: 0; border-radius: 50%; background: var(--field, #eef0f5); color: var(--muted, #6b7280);
+  font: 600 11px/1 inherit; cursor: pointer; vertical-align: 1px; }
+.fold-q:hover { background: var(--line, #e2e5ec); color: var(--ink, #111); }
+
+/* меню «Ещё» для редких разделов */
+.tabs .more { position: relative; display: flex; }
+.tabs .more-menu { position: absolute; top: calc(100% + 8px); right: 0; min-width: 180px; z-index: 30; display: flex; flex-direction: column;
+  gap: 2px; padding: 6px; background: var(--card); border-radius: var(--r-md, 14px); box-shadow: 0 8px 28px rgba(20, 22, 31, .16); }
+.tabs .more-menu.hidden { display: none; }
+.tabs .more-menu button { text-align: left; border-radius: var(--r-sm, 10px); padding: 9px 14px; }
+.tabs .more-menu button.on { background: var(--field); box-shadow: none; }
+
+/* «Что собрать»: длинные названия не растягивают поле на полэкрана */
+@media (min-width: 701px) { #collectWhat { width: 300px; max-width: 300px; } }
+
+.report-status:not([hidden]) { display:flex; align-items:center; gap:12px; padding:14px 0; flex-wrap:wrap }
+.report-status .pg { flex: 1 1 320px; max-width: 560px; }
+#dsSummary .kpis { margin:10px 0 16px }
+#dsGroup { max-width:min(52vw, 360px) }
+#dsCompareLabel:not([hidden]) { display:block; margin:14px 0 6px }
+#tab-discount.loading .card:not(:first-child) { visibility:hidden }

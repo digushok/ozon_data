@@ -79,12 +79,13 @@ def rebuild(shop):
         x.update(stock_supplies=len(days), stock_median_days=wquant([(d, 1) for d in days], 0.5),
                  stock_max_days=max(days))
     c = db.connect()
-    c.execute("DELETE FROM supply_arrival WHERE shop=?", (shop,))
-    db.upsert("supply_arrival", arrival)
-    c.execute("DELETE FROM mart_supply_eta WHERE shop=?", (shop,))
-    c.execute("DELETE FROM supply_lead_time WHERE shop=?", (shop,))
-    db.upsert("mart_supply_eta", eta_rows)
-    db.upsert("supply_lead_time", lead)
+    with db.transaction(c):
+        c.execute("DELETE FROM supply_arrival WHERE shop=?", (shop,))
+        db.upsert("supply_arrival", arrival)
+        c.execute("DELETE FROM mart_supply_eta WHERE shop=?", (shop,))
+        c.execute("DELETE FROM supply_lead_time WHERE shop=?", (shop,))
+        db.upsert("mart_supply_eta", eta_rows)
+        db.upsert("supply_lead_time", lead)
     return len(eta_rows)
 
 
@@ -104,29 +105,62 @@ def _acceptance_start(shop):
     return out
 
 
-def _sold(shop, wh, sku, since, until):
-    """Продано (заказано, без отмен) со склада wh с момента since по until — эти штуки ушли из доступного остатка."""
-    r = db.rows("""SELECT SUM(i.quantity) q FROM hist_posting_item i JOIN hist_posting p
-                   ON p.shop=i.shop AND p.posting_number=i.posting_number
-                   WHERE i.shop=? AND i.sku=? AND p.warehouse_id=? AND COALESCE(p.status,'')<>'cancelled'
-                   AND COALESCE(p.in_process_at, p.created_at) > ? AND COALESCE(p.in_process_at, p.created_at) <= ?""",
-                (shop, sku, wh, since, until))
-    return int(r[0]["q"] or 0) if r else 0
+def _sold_at(shop, whs, sku, since, times):
+    """Накопительные продажи к каждому снимку за один проход по заказам."""
+    if not times or not whs:
+        return {}
+    cutoffs = sorted(set(times))
+    sales = db.stream("""SELECT COALESCE(p.in_process_at, p.created_at) at_time, i.quantity q
+                         FROM hist_posting_item i JOIN hist_posting p
+                           ON p.shop=i.shop AND p.posting_number=i.posting_number
+                         WHERE i.shop=? AND i.sku=? AND p.warehouse_id IN (%s)
+                           AND COALESCE(p.status,'')<>'cancelled'
+                           AND COALESCE(p.in_process_at, p.created_at)>?
+                           AND COALESCE(p.in_process_at, p.created_at)<=?
+                         ORDER BY at_time""" % ",".join("?" * len(whs)),
+                      [shop, sku] + list(whs) + [since, cutoffs[-1]])
+    row = next(sales, None)
+    out, qty = {}, 0
+    for t in cutoffs:
+        while row is not None and row["at_time"] <= t:
+            qty += row["q"] or 0
+            row = next(sales, None)
+        out[t] = int(qty)
+    return out
+
+
+def _cluster_warehouses(shop):
+    """Кластер размещения (ID из заявок) → склады остатков. Справочник dim_cluster (/v1/cluster/list): его склады,
+    склады снимка с тем же ID кластера или названием; без справочника — склады снимка с тем же ID."""
+    snap = db.rows("SELECT DISTINCT cluster_id, cluster_name, warehouse_id FROM snap_stock_cluster WHERE shop=? "
+                   "AND warehouse_id IS NOT NULL AND warehouse_id <> 0", (shop,))
+    out = {}
+    for r in snap:
+        out.setdefault(r["cluster_id"], set()).add(r["warehouse_id"])
+    for d in db.rows("SELECT macrolocal_cluster_id, cluster_id, cluster_name, warehouse_ids FROM dim_cluster"):
+        whs = {int(w) for w in str(d["warehouse_ids"] or "").split(",") if w.strip().isdigit()}
+        name = (d["cluster_name"] or "").strip().lower()
+        whs |= {r["warehouse_id"] for r in snap if (d["cluster_id"] and r["cluster_id"] == d["cluster_id"])
+                or (name and (r["cluster_name"] or "").strip().lower() == name)}
+        if whs:
+            out[d["macrolocal_cluster_id"]] = whs
+    return out
 
 
 def arrivals(shop, stamp=None):
     """По поставке и SKU: начало приёмки и день, когда доступный остаток на складе назначения вырос на привезённое.
 
     Рост = доступно сейчас − доступно в последнем снимке до начала приёмки + продано с этого склада между снимками
-    (проданное успело уйти из остатка). Снимки раз в день: день «в продаже» — первый снимок, где рост ≥ ждём шт."""
+    (проданное успело уйти из остатка). Снимки раз в день: день «в продаже» — первый снимок, где рост ≥ ждём шт.
+    Склада хранения нет (кросс-докинг: Озон отдаёт `storage_warehouse` только для прямых поставок) — по всему
+    кластеру поставки: остаток всех его складов, продажи с них (1.21.0)."""
     stamp = stamp or config.iso(config.now_utc())
     start = _acceptance_start(shop)
     if not start:
         return []
-    snaps = [r["date_msk"] for r in db.rows("SELECT DISTINCT date_msk FROM snap_stock_cluster WHERE shop=? "
-                                            "ORDER BY date_msk", (shop,))]
     at = {r["date_msk"]: r["at"] for r in db.rows(
         "SELECT date_msk, MIN(snapshot_at) at FROM snap_stock_cluster WHERE shop=? GROUP BY date_msk", (shop,))}
+    snaps = sorted(at)
     rows = db.rows("""SELECT o.order_id, o.order_number, o.supply_id, o.state, o.cluster_id, o.cluster_name,
                              o.storage_warehouse_id, o.storage_warehouse_name, i.sku, i.offer_id, i.qty_declared,
                              i.qty_accepted
@@ -136,8 +170,10 @@ def arrivals(shop, stamp=None):
                    [shop] + list(NOT_ARRIVED))
     rows = [r for r in rows if r["order_id"] in start]
     stock = {}
+    cl_wh = _cluster_warehouses(shop)
     out = []
     for r in rows:
+        db.checkpoint()
         t0, src = start[r["order_id"]]
         q = r["qty_accepted"] if r["qty_accepted"] is not None else r["qty_declared"]
         x = {"shop": shop, "order_id": r["order_id"], "supply_id": r["supply_id"], "sku": r["sku"],
@@ -150,15 +186,22 @@ def arrivals(shop, stamp=None):
              "stock_rise": None, "sold_since": None, "stock_rise_share": None, "days_to_stock": None,
              "overlap_orders": None, "computed_at": stamp}
         out.append(x)
-        wh = r["storage_warehouse_id"]
-        if not wh:
+        wh, cid = r["storage_warehouse_id"], r["cluster_id"]
+        if wh:
+            whs, where, arg = [wh], "warehouse_id=?", wh
+        elif cid and cl_wh.get(cid):
+            whs = sorted(cl_wh[cid])
+            where, arg = "warehouse_id IN (%s)" % ",".join("?" * len(whs)), whs
+        else:
             x["status"] = "неизвестен склад"
             continue
-        key = (wh, r["sku"])
+        x["_place"] = (wh, cid) if wh else (None, cid)
+        key = (x["_place"], r["sku"])
         if key not in stock:
             have = {s["date_msk"]: s["av"] for s in db.rows(
                 """SELECT date_msk, SUM(COALESCE(available,0)) av FROM snap_stock_cluster
-                   WHERE shop=? AND sku=? AND warehouse_id=? GROUP BY date_msk""", (shop, r["sku"], wh))}
+                   WHERE shop=? AND sku=? AND %s GROUP BY date_msk""" % where,
+                [shop, r["sku"]] + (arg if isinstance(arg, list) else [arg]))}
             stock[key] = [(d, at[d], have.get(d, 0)) for d in snaps]   # нет строки в снимке — на складе 0
         series = stock[key]
         before = [s for s in series if s[1] and s[1] <= t0]
@@ -168,10 +211,11 @@ def arrivals(shop, stamp=None):
         d0, at0, base = before[-1]
         x.update(stock_before_date=d0, stock_before=base)
         rise = sold = None
+        sales = _sold_at(shop, whs, r["sku"], at0, [t for _, t, _ in series if t and t > t0])
         for d, at1, av in series:
             if not at1 or at1 <= t0:
                 continue
-            sold = _sold(shop, wh, r["sku"], at0, at1)
+            sold = sales.get(at1, 0)
             rise = av - base + sold
             if rise > 0 and x["first_rise_date"] is None:
                 x["first_rise_date"] = d
@@ -189,14 +233,19 @@ def arrivals(shop, stamp=None):
         else:
             x["status"] = "приёмка, остаток не вырос"
     # другие заявки того же SKU на тот же склад, принимаемые одновременно, — их прирост смешивается
+    nearby = {}
+    for x in out:
+        nearby.setdefault((x["sku"], x.get("_place")), []).append(x)
     for x in out:
         if not x["stock_before_date"]:
             continue
         end = x["stocked_date"] or "9999"
-        other = sorted({str(y["order_id"]) for y in out if y["order_id"] != x["order_id"] and y["sku"] == x["sku"]
-                        and y["storage_warehouse_id"] == x["storage_warehouse_id"]
+        other = sorted({str(y["order_id"]) for y in nearby[(x["sku"], x.get("_place"))]
+                        if y["order_id"] != x["order_id"]
                         and x["stock_before_date"] <= (y["acceptance_started_date"] or "") <= end})
         x["overlap_orders"] = ",".join(other) or None
+    for x in out:
+        x.pop("_place", None)
     return out
 
 

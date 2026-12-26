@@ -1,4 +1,5 @@
 """Веб-интерфейс (как у «Поставок Ozon»): HTTP-сервер на стандартной библиотеке + расписание в фоне."""
+import html
 import json
 import logging
 import mimetypes
@@ -17,14 +18,15 @@ import datetime
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import backup, collectors, competitors, config, db, export, groups, logs, probe, runner, scheduler, shops
+from . import backup, collectors, progress, competitors, config, db, export, groups, logs, precalc, probe, runner, scheduler, shops
 
 sys.path.insert(0, config.ROOT)
 import version  # noqa: E402
 
 log = logging.getLogger("ozondata.server")
 STATIC = os.path.join(config.ROOT, "static")
-BG = {"probe": {}, "collect": None}
+BG = {"probe": {}, "probe_prog": {}, "backup": {}, "collect": None}
+PRECALC = precalc.Precalc()
 
 
 def _bg(name, fn):
@@ -33,6 +35,8 @@ def _bg(name, fn):
             fn()
         except Exception:
             log.exception("Фоновая задача %s упала", name)
+        finally:
+            db.close_all()
     threading.Thread(target=wrap, daemon=True, name=name).start()
 
 
@@ -63,6 +67,26 @@ def api_ping(_):
     return {"ok": True}
 
 
+_stamp = {"conn": None, "path": None}
+_stamp_lock = threading.Lock()
+
+
+def db_version():
+    """Меняется, когда в базу что-то записали: по нему пересчитывается посчитанное заранее.
+
+    PRAGMA data_version растёт после чужой записи, но только в пределах одного соединения — поэтому оно
+    своё и постоянное. Время изменения файлов не годится: WAL трогается и без новых данных.
+    """
+    with _stamp_lock:
+        if _stamp["path"] != config.DB_PATH:
+            if _stamp["conn"]:
+                _stamp["conn"].close()
+            db.connect()                                   # база создана и в режиме WAL
+            _stamp["conn"] = sqlite3.connect(config.DB_PATH, check_same_thread=False, isolation_level=None)
+            _stamp["path"] = config.DB_PATH
+        return "%d.%d" % (os.getpid(), _stamp["conn"].execute("PRAGMA data_version").fetchone()[0])
+
+
 def api_state(_):
     latest = latest_version()
     st = {
@@ -82,6 +106,8 @@ def api_state(_):
         "now_msk": config.now_msk().strftime("%Y-%m-%d %H:%M"),
         "data_dir": config.DATA_DIR,
         "demo": os.environ.get("OZON_DATA_DEMO") == "1",
+        # меняется, когда посчитано заново: страница выбрасывает то, что держит в памяти
+        "data_stamp": "%d.%d" % (os.getpid(), PRECALC.generation) if PRECALC.active else db_version(),
     }
     st["overview"] = overview()
     return st
@@ -124,6 +150,15 @@ def overview():
     return out
 
 
+def api_progress(_):
+    """Ход сбора и проверки доступа — страница спрашивает раз в 1–2 с, пока что-то идёт."""
+    probe_p = {c: {"done": v.get("done", 0), "total": v.get("total", 1), "text": v.get("text", ""),
+                   "elapsed": round(time.time() - v.get("began", time.time()))}
+               for c, v in list(BG["probe_prog"].items())}
+    return {"collect": progress.snapshot(), "probe": probe_p, "busy_shops": runner.busy_shops(),
+            "stopping": runner.stopping()}
+
+
 def api_shop_save(b):
     s = shops.save(b)
     return {"shop": shops.public(s)}
@@ -142,10 +177,15 @@ def api_probe(b):
         BG["probe"][s["code"]] = True
 
         def go(s=s):
+            BG["probe_prog"][s["code"]] = {"done": 0, "total": 1, "text": "", "began": time.time()}
+
+            def on_step(done, total, text, code=s["code"]):
+                BG["probe_prog"][code] = dict(BG["probe_prog"].get(code) or {}, done=done, total=total, text=text)
             try:
-                probe.run(s)
+                probe.run(s, on_step=on_step)
             finally:
                 BG["probe"][s["code"]] = False
+                BG["probe_prog"].pop(s["code"], None)
         _bg("probe-" + s["code"], go)
     return {"started": [s["code"] for s in targets]}
 
@@ -161,13 +201,29 @@ def api_probe_results(b):
 
 def api_collect(b):
     shop, what = b.get("shop") or "all", b.get("what") or "all"
-    busy = runner.is_busy(shop)
-    if busy:
-        names = ", ".join((shops.get(c) or {}).get("name") or c for c in busy)
-        return {"error": "У магазина %s уже идёт сбор — дождитесь окончания (другие магазины можно собирать)" % names}
     collectors.select(what)       # проверка названий до запуска
+    # с 1.17.0 сборы идут параллельно, и у того же магазина тоже: лимит запросов к Озону общий на ключ,
+    # а шаг, который уже идёт в другом сборе этого магазина, новый сбор не повторяет, а дожидается
+    busy = runner.is_busy(shop)
     _bg("collect", lambda: runner.run(shop, what, trigger="manual"))
-    return {"started": True}
+    return {"started": True, "parallel": busy}
+
+
+def api_collect_stop(b):
+    """Кнопка «Остановить»: run_id — один сбор, shop — все сборы магазина, ничего — все идущие сборы."""
+    stopped = runner.stop(b.get("run_id"), b.get("shop"))
+    return {"stopped": stopped}
+
+
+def api_fresh(b):
+    """Соседняя программа просит свежие заказы, остатки и цены магазина ({shop} или {client_id}, max_age — минут)."""
+    from . import fresh
+    return fresh.start(b)
+
+
+def api_fresh_status(b):
+    from . import fresh
+    return fresh.status(b)
 
 
 def api_supply(b):
@@ -225,15 +281,70 @@ def api_preview(b):
     return {"columns": cols, "rows": rows}
 
 
+_archive_lock = threading.Lock()
+
+
 def api_export(b):
+    with _archive_lock:
+        return _export(b)
+
+
+def _export(b):
     res = export.export(b.get("tables") or ["all"], b.get("format") or "csv", b.get("from") or None,
                         b.get("to") or None, b.get("shops") or None, b.get("decimal") or ",")
     res["download"] = "/exports/" + os.path.basename(res["zip"])
     return res
 
 
+def api_alerts(b):
+    from . import adalert
+    if b.get("ui_url"):
+        adalert.remember_ui(b["ui_url"])
+    return {"alerts": adalert.active()}
+
+
+def api_alerts_dismiss(b):
+    from . import adalert
+    return adalert.dismiss(b)
+
+
 def api_backup_info(_):
     return backup.info()
+
+
+def api_backup_start(b):
+    """Собрать копию в фоне со шкалой; когда готово — /download/backup?job=…"""
+    parts = backup.parse_parts(b.get("parts") or "")
+    for jid, j in list(BG["backup"].items()):     # прошлую несказанную копию — удалить
+        if j["state"] != "run":
+            if j.get("path"):
+                backup._remove(j["path"])
+            BG["backup"].pop(jid, None)
+    jid = "%x" % int(time.time() * 1000)
+    job = {"state": "run", "done": 0, "total": 1, "text": "Начинаю", "began": time.time()}
+    BG["backup"][jid] = job
+
+    def on_step(done, total, text):
+        job.update(done=done, total=total, text=text)
+
+    def go():
+        try:
+            with _archive_lock:
+                job["path"], job["name"], job["ctype"] = backup.make(parts, on_step=on_step)
+            job.update(state="done", done=job["total"])
+        except Exception as e:
+            log.error("Ошибка резервной копии:\n%s", traceback.format_exc())
+            job.update(state="error", error="%s: %s" % (type(e).__name__, e))
+    _bg("backup-" + jid, go)
+    return {"job": jid}
+
+
+def api_backup_status(b):
+    j = BG["backup"].get(str(b.get("job") or ""))
+    if not j:
+        return {"state": "gone"}
+    return {"state": j["state"], "done": j["done"], "total": j["total"], "text": j["text"],
+            "elapsed": round(time.time() - j["began"]), "error": j.get("error")}
 
 
 def api_exports(_):
@@ -300,6 +411,8 @@ def api_analytics_meta(b):
         args.append(shop)
     return {"metrics": [{"id": m[0], "title": m[1], "unit": m[2],
                          "agg": "ratio" if isinstance(m[3], tuple) else m[3]} for m in mart.METRICS],
+            "themes": [{"title": t, "metrics": [{"id": m, "short": short, "good": good} for m, short, good in ms]}
+                       for t, ms in mart.THEMES],
             "skus": db.rows(q + " ORDER BY group_key, sku", args)}
 
 
@@ -315,21 +428,34 @@ def api_analytics(b):
                        b.get("group") or None, config.settings()["schemes"])
 
 
+def api_analytics_overview(b):
+    from . import mart
+    return mart.overview(b.get("shop") or None, b["metrics"], b["from"], b["to"], b.get("keys") or None,
+                         config.settings()["schemes"])
+
+
 def api_settings(b):
-    old = config.settings().get("schemes")
+    old = config.settings().copy()
     s = config.save_settings(b)
-    if any(k in b for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
-                            "promo_drop_pct", "event_competitor_pct", "start_rule")):
+    if any(old.get(k) != s.get(k) for k in ("event_windows_hours", "event_price_pct", "event_buyer_pct", "stock_low_days",
+                            "promo_drop_pct", "event_competitor_pct", "start_rule", "ads_alert_on",
+                            "ads_alert_factor", "ads_alert_min_rub", "ads_alert_days")):
         from . import runner
-        threading.Thread(target=lambda: [runner.derived(x["code"]) for x in shops.all_shops()], daemon=True).start()
-    if s.get("schemes") != old:
-        threading.Thread(target=_rebuild_all_marts, daemon=True).start()
+        _queue_rebuild("events", lambda: [runner.derived(x["code"]) for x in shops.all_shops()])
+    if s.get("schemes") != old.get("schemes"):
+        _queue_rebuild("schemes", _rebuild_all_marts)
     return {"settings": s}
+
+
+# поднять, когда меняется расчёт витрины (а не только колонки) — после обновления она пересчитается за всё собранное
+MART_LOGIC = 3   # 1 — штуки и себестоимость без отдельных начислений за логистику (1.21.x);
+#               2 — продажи по оплате покупателя + баллы, реклама по русскому описанию типа (1.21.3);
+#               3 — расход «оплата за заказ» из JSON «все товары» (adv_money_spent, 1.23.1)
 
 
 def _mart_signature():
     t = next(t for t in db.TABLES if t["name"] == "mart_daily_sku")
-    return ",".join(sorted(c[0] for c in t["columns"]))
+    return ",".join(sorted(c[0] for c in t["columns"])) + "|logic=%d" % MART_LOGIC
 
 
 def _rebuild_if_new_metrics():
@@ -352,6 +478,11 @@ def _rebuild_if_new_metrics():
 
 def _guarded_rebuild():
     t0 = time.monotonic()
+    try:
+        from .collectors import ads
+        ads.fix_cpo_rows()
+    except Exception:
+        log.exception("Исправление строк «оплата за заказ» не удалось")
     try:
         _rebuild_if_new_metrics()
     except Exception:
@@ -385,7 +516,7 @@ def _guarded_rebuild():
 def _rebuild_all_marts():
     """Схемы поменялись или в витрине новые показатели — пересчитать за всё, что собрано.
 
-    По месяцам, начиная с последнего: свежие дни в «Аналитике» готовы через секунды, а между месяцами
+    По две недели, начиная с последних дней: свежие дни в «Аналитике» готовы через секунды, а между частями
     база свободна для сбора и страницы (пересчёт года одним куском держал память и запись минутами).
     """
     from . import mart
@@ -400,13 +531,7 @@ def _rebuild_all_marts():
             if not first:
                 mart.rebuild(s["code"])
                 continue
-            start = datetime.date.fromisoformat(first)
-            end = today
-            while end >= start:
-                frm = max(start, end.replace(day=1))
-                mart.rebuild(s["code"], frm.isoformat(), end.isoformat())
-                end = frm - timedelta(days=1)
-                time.sleep(0.2)
+            mart.rebuild(s["code"], first, today.isoformat())
             log.info("%s: витрина пересчитана с %s за %.0f с", s["code"], first, time.monotonic() - t0)
         except Exception:
             log.exception("Витрина %s не пересчиталась", s["code"])
@@ -448,11 +573,31 @@ def api_derived_rebuild(b):
 
 
 def api_finance(b):
-    from . import finance
-    shop = b["shop"]
-    return {"summary": finance.summary(shop, b["from"], b["to"]),
-            "items": finance.by_items(shop, b["from"], b["to"], b.get("level") or "group"),
-            "tax_modes": finance.TAX_MODES}
+    from . import finance, finance_precompute
+    shop, start, end = b["shop"], b["from"], b["to"]
+    with _fin_guard:
+        if "fin-" + shop in _fin_active:
+            return {"waiting": "Обновляем себестоимость и налоги…"}
+    c = db.connect()
+    with c:
+        c.execute("BEGIN")
+        args = shop, start, end
+        info = db.rows("""SELECT count(*) n, MAX(mart_pending) pending FROM fin_days
+                          WHERE shop=? AND date_msk BETWEEN ? AND ?""", args)[0]
+        if info["pending"] or not info["n"]:
+            if shop in runner.busy_shops():
+                return {"waiting": "Идёт сбор данных…"}
+            if info["pending"]:
+                return {"notice": "Сбор прерван. Запустите сбор финансов для завершения расчёта."}
+            return {"notice": "За выбранный период начисления ещё не загружены."}
+        amounts, pending = finance_precompute.read(*args)
+        if pending:
+            return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending,
+                    "done": info["n"] - pending, "total": info["n"]}
+        days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
+        return {"summary": finance.summary(*args, prepared=amounts),
+                "items": finance.by_items(*args, b.get("level") or "group"),
+                "missing": max(0, days - info["n"]), "tax_modes": finance.TAX_MODES}
 
 
 def api_finance_costs(b):
@@ -460,9 +605,34 @@ def api_finance_costs(b):
     return {"items": finance.cost_list(b["shop"])}
 
 
+_fin_guard = threading.Lock()
+_fin_active = set()
+_fin_pending = set()
+
+
 def _fin_rebuild(code):
     from . import finance
-    threading.Thread(target=lambda: _safe(finance.rebuild_mart, code), daemon=True, name="fin-" + code).start()
+    _queue_rebuild("fin-" + code, lambda: finance.rebuild_mart(code))
+
+
+def _queue_rebuild(code, fn):
+    """При нескольких правках оставляем один повтор с последними настройками."""
+    with _fin_guard:
+        if code in _fin_active:
+            _fin_pending.add(code)
+            return
+        _fin_active.add(code)
+
+    def refresh():
+        while True:
+            _safe(fn)
+            with _fin_guard:
+                if code not in _fin_pending:
+                    _fin_active.discard(code)
+                    return
+                _fin_pending.remove(code)
+
+    threading.Thread(target=refresh, daemon=True, name=code).start()
 
 
 def _safe(fn, *a):
@@ -470,6 +640,8 @@ def _safe(fn, *a):
         fn(*a)
     except Exception:
         log.exception("Пересчёт не удался")
+    finally:
+        db.close_all()
 
 
 def api_finance_costs_save(b):
@@ -493,22 +665,28 @@ ROUTES = {
     "/api/ping": api_ping, "/api/state": api_state,
     "/api/shop/save": api_shop_save, "/api/shop/delete": api_shop_delete,
     "/api/probe": api_probe, "/api/probe/results": api_probe_results,
-    "/api/collect": api_collect, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/run": api_run, "/api/slots": api_slots,
+    "/api/collect": api_collect, "/api/collect/stop": api_collect_stop, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/fresh": api_fresh, "/api/fresh/status": api_fresh_status, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
     "/api/competitors": api_competitors, "/api/competitor/save": api_competitor_save,
     "/api/competitor/active": api_competitor_active, "/api/competitor/note": api_competitor_note,
     "/api/competitor/delete": api_competitor_delete, "/api/competitor/price": api_competitor_price,
-    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics, "/api/yesterday": api_yesterday,
+    "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
+    "/api/analytics/overview": api_analytics_overview, "/api/yesterday": api_yesterday,
     "/api/settings": api_settings, "/api/log": api_log,
     "/api/events": api_events, "/api/event/save": api_event_save, "/api/event/delete": api_event_delete,
     "/api/discount": api_discount, "/api/discount/launch": api_discount_launch,
     "/api/derived/rebuild": api_derived_rebuild,
     "/api/finance": api_finance, "/api/finance/costs": api_finance_costs,
     "/api/finance/costs/save": api_finance_costs_save, "/api/shop/tax": api_shop_tax,
-    "/api/backup/info": api_backup_info,
+    "/api/backup/info": api_backup_info, "/api/backup/start": api_backup_start,
+    "/api/backup/status": api_backup_status, "/api/progress": api_progress,
+    "/api/alerts": api_alerts, "/api/alerts/dismiss": api_alerts_dismiss,
 }
+
+# «Понятно» на плашке о рекламе нажимают и в соседних программах: их страница шлёт запрос сюда из браузера
+CORS = ("/api/alerts", "/api/alerts/dismiss")
 
 
 def api_backup_info(_):
@@ -517,6 +695,12 @@ def api_backup_info(_):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ozon-data"
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            db.close_all()  # не ждать сборщика мусора для SQLite-кэша потока запроса
 
     def log_message(self, *a):
         pass
@@ -532,8 +716,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        if self.path.split("?")[0] in CORS:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.send_response(204 if self.path.split("?")[0] in CORS else 404)
+        if self.path.split("?")[0] in CORS:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _file(self, path, name=None, ctype=None):
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
@@ -559,10 +755,42 @@ class Handler(BaseHTTPRequestHandler):
             if name.endswith(".zip") and os.path.isfile(path):
                 return self._file(path, name, "application/zip")
             return self._send(404, {"error": "нет файла"})
+        if p == "/alerts/dismiss":
+            # «Понятно, скрыть везде» из уведомления Windows (программа «Уведомления Ozon») — открывается в браузере
+            from . import adalert
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            r = adalert.dismiss({"all": True} if q.get("all") else {"ids": q.get("id") or []})
+            left = len(r["alerts"])
+            return self._send(200, """<!doctype html><meta charset="utf-8"><title>Скрыто</title>
+<body style="font:16px system-ui,sans-serif;max-width:560px;margin:60px auto;color:#1d2a25">
+<h2>Уведомление скрыто во всех программах</h2><p>%s</p><p><a href="/">Открыть «Статистику Ozon»</a></p>
+<p style="color:#777">Эту вкладку можно закрыть.</p></body>""" % (
+                "Других уведомлений нет." if not left else "Ещё уведомлений: %d — они на плашке в программах." % left),
+                ctype="text/html; charset=utf-8")
+        if p == "/download/stockflow":
+            from . import stockflow
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
+            try:
+                path = stockflow.make_xlsx(q.get("group"), q.get("shop") or None, int(q.get("days") or 7))
+            except ValueError as e:
+                return self._send(400, "<!doctype html><meta charset='utf-8'><p>%s</p>" % html.escape(str(e)),
+                                  ctype="text/html; charset=utf-8")
+            try:
+                return self._file(path, "stock_flow_%s.xlsx" % config.now_msk().strftime("%Y-%m-%d_%H-%M"))
+            finally:
+                os.remove(path)
         if p == "/download/ozon.db":
             return self._backup(["db"])
         if p == "/download/backup":
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            if q.get("job"):
+                j = BG["backup"].pop(q["job"][0], None)
+                if not j or j["state"] != "done":
+                    return self._send(404, {"error": "копия не готова или уже скачана"})
+                try:
+                    return self._file(j["path"], j["name"], j["ctype"])
+                finally:
+                    backup._remove(j["path"])
             return self._backup((q.get("parts") or [""])[0])
         f = os.path.normpath(os.path.join(STATIC, p.lstrip("/")))
         if f.startswith(STATIC + os.sep) and os.path.isfile(f):
@@ -594,12 +822,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
-            return self._send(200, fn(body))
+            try:
+                return self._send(200, PRECALC.serve(p, body, fn))
+            finally:
+                if p in precalc.CHANGES:
+                    PRECALC.invalidate()
         except (ValueError, KeyError) as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:
             log.error("Ошибка %s:\n%s", p, traceback.format_exc())
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
+
+
+_finance_stop = threading.Event()
 
 
 def _stop(signum, _frame):
@@ -609,6 +844,7 @@ def _stop(signum, _frame):
     журнал базы (WAL) сбрасывается в файл — следующий запуск открывает базу сразу.
     Прерванный сбор безопасен: следующий доберёт то, что не успел (заказы за год, витрину).
     """
+    _finance_stop.set()
     log.info("Получен сигнал остановки (%s) — завершаю работу", signum)
     t0 = time.monotonic()
     try:
@@ -649,7 +885,10 @@ def main():
         db.connect().execute("""UPDATE runs SET status='interrupted', summary=COALESCE(summary,
                                 'Прерван: программа была остановлена') WHERE status='running'""")
     shops.sync_dim()            # dim_shop заполняется сразу после обновления, не дожидаясь сбора
-    threading.Thread(target=_guarded_rebuild, daemon=True, name="mart-upgrade").start()
+    from . import finance_precompute
+    _bg("mart-upgrade", _guarded_rebuild)
+    _bg("finance-days", lambda: finance_precompute.run(_finance_stop))
+    _bg("precalc", lambda: PRECALC.run(_finance_stop, ROUTES, db_version))
     if os.environ.get("OZON_DATA_NO_SCHEDULER") != "1":
         scheduler.start()
     log.info("Статистика Ozon %s%s слушает http://%s:%d/, данные: %s (запуск %.1f с)", version.VERSION,
@@ -658,4 +897,5 @@ def main():
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:
-        pass
+        _finance_stop.set()
+        finance_precompute.wake.set()

@@ -39,10 +39,13 @@ LOG_DIR = os.path.join(DATA_DIR, "logs")
 EXPORT_DIR = os.path.join(DATA_DIR, "exports")
 SHOPS_PATH = os.path.join(DATA_DIR, "shops.json")
 # память для базы: кэш на соединение и окно mmap (по умолчанию — под сервер с 8 ГБ; на слабом можно уменьшить)
-DB_CACHE_MB = int(os.environ.get("OZON_DB_CACHE_MB") or 128)
-DB_MMAP_MB = int(os.environ.get("OZON_DB_MMAP_MB") or 1024)
+DB_CACHE_MB = int(os.environ.get("OZON_DB_CACHE_MB") or 8)
+DB_MMAP_MB = int(os.environ.get("OZON_DB_MMAP_MB") or 0)
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 SERVER_MODE = os.environ.get("OZON_DATA_SERVER") == "1"
+# Новые партии из «Характеристик Ozon» (1.23.0): их файл «артикул / ID товара → группа», только чтение.
+# На сервере папка данных «Характеристик» подключена к контейнеру как /characteristics (server/compose.yml).
+CHARS_GROUPS = os.environ.get("OZON_CHARS_GROUPS") or "/characteristics/stat_groups.json"
 
 SELLER_BASE = os.environ.get("OZON_SELLER_BASE", "https://api-seller.ozon.ru")
 PERF_BASE = os.environ.get("OZON_PERF_BASE", "https://api-performance.ozon.ru")
@@ -89,6 +92,11 @@ DEFAULT_SETTINGS = {
     "promo_drop_pct": 20,         # старт партии: первый день, когда цена на столько % ниже первой продажи
     "event_competitor_pct": 5,    # медиана цен конкурентов группы на WB изменилась к прошлому дню, %
     "launch_dates": {},           # старт партии вручную: {"M1|группа": "ГГГГ-ММ-ДД"}
+    # уведомления о резком росте расхода на рекламу (adalert.py)
+    "ads_alert_on": True,
+    "ads_alert_factor": 1.8,      # расход за день ≥ обычного × столько
+    "ads_alert_min_rub": 20000,   # и больше обычного хотя бы на столько ₽
+    "ads_alert_days": 7,          # обычный день — медиана за столько предыдущих дней
     "start_rule": "action",       # день 0 партии: action — по акции Озона, потом по снижению цены; drop; first_sale
 }
 
@@ -98,7 +106,7 @@ _lock = threading.Lock()
 def write_json(path, data):
     """Запись через временный файл — при сбое питания старый файл остаётся целым."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())   # свой файл у каждого потока
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.flush()
@@ -147,6 +155,14 @@ def save_settings(new):
         for k, lo, hi in (("event_price_pct", 0.5, 90), ("event_buyer_pct", 0.5, 90),
                           ("stock_low_days", 1, 90), ("promo_drop_pct", 1, 90), ("event_competitor_pct", 0.5, 90)):
             s[k] = max(lo, min(hi, float(s.get(k) or DEFAULT_SETTINGS[k])))
+        s["ads_alert_on"] = bool(s.get("ads_alert_on"))
+        for k, lo, hi in (("ads_alert_factor", 1.1, 20), ("ads_alert_min_rub", 0, 10 ** 7), ("ads_alert_days", 3, 30)):
+            try:
+                v = float(s.get(k))
+            except (TypeError, ValueError):
+                v = DEFAULT_SETTINGS[k]
+            s[k] = max(lo, min(hi, v))
+        s["ads_alert_days"] = int(s["ads_alert_days"])
         s["launch_dates"] = {str(k): str(v)[:10] for k, v in (s.get("launch_dates") or {}).items() if v}
         if s.get("start_rule") not in ("action", "drop", "first_sale"):
             s["start_rule"] = "action"

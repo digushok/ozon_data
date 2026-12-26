@@ -3,6 +3,7 @@
 Каждая таблица описана один раз в TABLES: из описания строятся CREATE TABLE, уникальный ключ
 для upsert, фильтр периода при выгрузке и docs/03_data_dictionary.md.
 """
+from contextlib import contextmanager
 import sqlite3
 import threading
 
@@ -21,12 +22,12 @@ TABLES = [
     # ---------------- служебные ----------------
     T("runs", "Запуски сборщика", "service", "программа", ["run_id"], [
         ("run_id", "INTEGER", "Номер запуска"),
-        ("trigger", "TEXT", "schedule — по расписанию, manual — кнопкой или из командной строки"),
+        ("trigger", "TEXT", "schedule — по расписанию, manual — кнопкой или из командной строки, fresh — по просьбе «Поставок» (вкладка «Цены»)"),
         ("what", "TEXT", "Что собиралось (группы через запятую)"),
         ("shops", "TEXT", "Магазины через запятую"),
         ("started_at", "TEXT", "Начало, UTC"),
         ("finished_at", "TEXT", "Конец, UTC"),
-        ("status", "TEXT", "running, ok, partial (часть методов упала), error"),
+        ("status", "TEXT", "running, ok, partial (часть методов упала), error, stopped (остановлен кнопкой, с 1.18.0)"),
         ("summary", "TEXT", "Короткий отчёт: что собрано, сколько строк, что упало"),
     ], period="started_at"),
     T("run_methods", "Результат каждого сборщика в запуске", "service", "программа",
@@ -41,6 +42,8 @@ TABLES = [
         ("started_at", "TEXT", "Начало, UTC"),
         ("outcome", "TEXT", "Итог подробнее (с 1.8.0): data — есть строки, empty — источник ответил успешно, но пусто, "
             "no_access — нет прав или подписки (отзывы, вопросы…), not_configured — ключи не заданы, "
+            "parallel — не повторялся: собран параллельным запуском того же магазина (с 1.17.0), "
+            "stopped — сбор остановлен кнопкой (с 1.18.0), "
             "error — ошибка источника (нет наблюдения)"),
     ], period="started_at"),
     T("source_observation", "Наблюдения источников: что собрано в каждом слоте, а что нет (с 1.8.0)", "service",
@@ -60,7 +63,7 @@ TABLES = [
         SHOP,
         ("kind", "TEXT", "prices — снимки цен (каждые N часов), daily — ежедневный сбор"),
         ("slot", "TEXT", "Плановое время слота по Москве, YYYY-MM-DDTHH:MM"),
-        ("status", "TEXT", "ok, partial, failed, missed (программа была выключена — не догоняется)"),
+        ("status", "TEXT", "ok, partial, failed, stopped (остановлен кнопкой, с 1.18.0), missed (программа была выключена — не догоняется)"),
         ("run_id", "INTEGER", "Запуск, который закрыл слот"),
         ("done_at", "TEXT", "Когда слот закрыт, UTC"),
     ], period="slot"),
@@ -97,7 +100,8 @@ TABLES = [
         SHOP, ("sku", "INTEGER", "SKU Ozon"),
         ("offer_id", "TEXT", "Артикул"),
         ("group_key", "TEXT", "Группа — одна модель, у каждой партии которой свой SKU"),
-        ("source", "TEXT", "auto — предложено программой, manual — задано вручную (программа не меняет)"),
+        ("source", "TEXT", "auto — предложено программой, manual — задано вручную или новой партией «Характеристик Ozon» "
+            "(программа не меняет)"),
         COLLECTED,
         ("group_name", "TEXT", "Отображаемое имя группы (с 1.8.0): для ключа-даты из ранних версий («2026-10-26») — "
             "«Тип 26.10.2026», иначе совпадает с group_key. Ключ group_key не меняется — по нему связаны история, "
@@ -190,7 +194,7 @@ TABLES = [
         ("acquiring", "REAL", "Максимальная комиссия за эквайринг, ₽"),
         ("volume_weight", "REAL", "Объёмный вес"),
         COLLECTED,
-    ], period="date_msk"),
+    ], period="date_msk", indexes=[("shop", "product_id", "slot")]),
     T("snap_price_details", "Снимки цены покупателя (Premium Pro)", "snapshot", "/v1/product/prices/details",
       ["shop", "slot", "sku"], [
         SHOP,
@@ -367,8 +371,20 @@ TABLES = [
         ("turnover_grade", "TEXT", "Статус ликвидности (все кластеры)"),
         ("turnover_grade_cluster", "TEXT", "Статус ликвидности в кластере"),
         COLLECTED,
-    ], period="date_msk", note="Остатки в реальном времени на момент сбора; один снимок в день (повторный сбор "
+    ], period="date_msk", indexes=[("shop", "sku", "warehouse_id", "date_msk")], note="Остатки в реальном времени на момент сбора; один снимок в день (повторный сбор "
                                "в тот же день его обновляет)."),
+    T("stock_log", "Остатки FBO по товарам: каждый ответ Озона с точным временем (с 2.6.0)", "history",
+      "/v1/analytics/stocks", ["shop", "sku", "at"], [
+        SHOP, ("sku", "INTEGER", "SKU"), ("at", "TEXT", "Когда Озон ответил, UTC"),
+        ("available", "INTEGER", "Доступно к продаже, шт — сумма по складам"),
+        ("valid", "INTEGER", "Готовится к продаже, шт"), ("transit", "INTEGER", "В поставках в пути, шт"),
+        ("requested", "INTEGER", "В заявках на поставку, шт"),
+        ("replenishment", "INTEGER", "В перемещении между складами, шт"),
+        ("returns_in", "INTEGER", "В процессе возврата от покупателей, шт"),
+        ("not_sold", "INTEGER", "Снято с продажи, шт"), ("other", "INTEGER", "Прочее, шт"),
+        ("raw_id", "INTEGER", "Сырой ответ (raw_responses.id)"),
+    ], period="at", note="snap_stock_cluster хранит один снимок в день, здесь — все, вместе со сборами по просьбе вкладки "
+                         "«Цены» «Поставок». Нет строки — Озон в этом ответе о товаре промолчал."),
     T("hist_local_sale", "Локальность продаж по товарам и кластерам доставки, по дням", "history",
       "/v1/analytics/local-sale/items-clusters/info", ["shop", "date_msk", "sku", "cluster_to_id"], [
         SHOP, ("date_msk", "TEXT", "День"), ("sku", "INTEGER", "SKU"),
@@ -513,6 +529,19 @@ TABLES = [
         ("to_date", "TEXT", "Дата окончания"),
         ("is_autocreated", "INTEGER", "1 — создана автоматически"),
         ("raw_json", "TEXT", "Кампания как пришла (JSON)"),
+        COLLECTED,
+    ], period="date_msk"),
+    T("snap_ad_control", "Настройки рекламы в момент сбора цен", "snapshot",
+      "/api/client/campaign и /api/client/campaign/{id}/v2/products",
+      ["shop", "slot", "campaign_id", "sku"], [
+        SHOP, ("slot", "TEXT", "Слот цен МСК"), ("date_msk", "TEXT", "Дата МСК"),
+        ("snapshot_at", "TEXT", "Время наблюдения UTC, не время изменения"),
+        ("campaign_id", "TEXT", "Кампания"), ("sku", "INTEGER", "0 — кампания, иначе товар"),
+        ("state", "TEXT", "Статус кампании"), ("strategy", "TEXT", "Стратегия"),
+        ("budget", "REAL", "Бюджет, ₽"), ("daily_budget", "REAL", "В день, ₽"),
+        ("weekly_budget", "REAL", "В неделю, ₽"), ("payment", "TEXT", "CPC / CPO"),
+        ("bid", "REAL", "Ставка за клик в ₽ или за заказ в %"),
+        ("target_cir", "REAL", "Целевой ДРР, %"), ("enabled", "INTEGER", "Явное состояние продвижения"),
         COLLECTED,
     ], period="date_msk"),
     T("snap_ad_bid", "Ставки рекламы по товарам (снимок раз в день)", "snapshot",
@@ -787,6 +816,10 @@ TABLES = [
         SHOP,
         ("date_msk", "TEXT", "Дата"),
         ("accruals", "INTEGER", "Начислений за день"),
+        ("revision", "TEXT", "Версия загрузки для проверки дневных итогов"),
+        ("totals_key", "TEXT", "Версия дневных итогов"),
+        ("totals_json", "TEXT", "Суммы начислений по статьям за день"),
+        ("mart_pending", "INTEGER", "День ещё не учтён в витрине"),
         COLLECTED,
     ], period="date_msk"),
     T("dim_cost", "Себестоимость товаров (вносится вручную во вкладке «Финансы»)", "manual", "пользователь",
@@ -797,6 +830,20 @@ TABLES = [
         ("cost", "REAL", "Себестоимость одной штуки, ₽ (закупка, доставка до склада, упаковка…)"),
         COLLECTED,
     ]),
+
+    T("dim_cost_cabinet", "Себестоимость из личного кабинета Озона (net_price в ценах)", "derived",
+      "программа (из snap_price.net_price, /v5/product/info/prices)", ["shop", "sku"], [
+        SHOP,
+        ("sku", "INTEGER", "SKU"),
+        ("product_id", "INTEGER", "ID товара"),
+        ("offer_id", "TEXT", "Артикул"),
+        ("cost", "REAL", "Себестоимость одной штуки, ₽, как указана в ЛК (последний снимок цен; 0 и пусто — не указана)"),
+        ("slot", "TEXT", "Слот снимка цен, из которого взято значение (по Москве)"),
+        ("changed_at", "TEXT", "Когда программа увидела это значение впервые, UTC"),
+        COLLECTED,
+    ], note="Обновляется после каждого сбора по последнему снимку цен. Для прибыли себестоимость, вписанная "
+            "вручную (dim_cost), главнее; эта берётся, только если ручной нет. Значение одно на товар — "
+            "прибыль за все дни пересчитывается, когда оно меняется."),
 
     # ---------------- конкуренты ----------------
     T("dim_competitor", "Конкуренты групп SKU (вносятся вручную в карточке группы)", "manual", "пользователь",
@@ -873,6 +920,40 @@ TABLES = [
     ], period="date_msk", indexes=[("shop", "type"), ("shop", "sku")],
       note="Авто-события пересчитываются после каждого сбора; ручные хранятся, пока их не удалят. "
            "«Поставки» читают эту таблицу как календарь исключений."),
+    T("ads_alert", "Уведомления: резкий рост расхода на рекламу (с 1.11.0)", "derived",
+      "программа (по hist_ad_campaign_day)", ["shop", "date_msk", "subject"], [
+        SHOP,
+        ("date_msk", "TEXT", "День расхода по Москве"),
+        ("subject", "TEXT", "Что выросло: shop — весь магазин, g:<группа> — группа SKU, c:<кампания> — кампания "
+                            "без одной группы (смешанные товары, «оплата за заказ»)"),
+        ("kind", "TEXT", "shop, group, campaign"),
+        ("title", "TEXT", "Название группы или кампании"),
+        ("expense", "REAL", "Расход за день, ₽ (за сегодня — пока что)"),
+        ("baseline", "REAL", "Обычный день, ₽ — медиана расхода за предыдущие ads_alert_days дней"),
+        ("ratio", "REAL", "Во сколько раз больше обычного"),
+        ("partial", "INTEGER", "1 — день ещё идёт (расход неполный)"),
+        ("first_seen_at", "TEXT", "Когда уведомление появилось, UTC"),
+        ("updated_at", "TEXT", "Когда пересчитано, UTC"),
+        ("dismissed_at", "TEXT", "Когда нажали «Понятно» (в любой программе), UTC; пусто — показывается"),
+        COLLECTED,
+        ("at_minute", "INTEGER", "С 1.14.0: за сегодня — к какому часу сравнивали (минуты от полуночи по Москве): "
+                                 "расход к этому часу против расхода прошлых дней к тому же часу; пусто — целый день"),
+    ], period="date_msk",
+      note="Пересчитывается после каждого сбора. Действующие (сегодня и вчера, не скрытые) — также в "
+           "DATA_DIR/alerts.json: его читают «Поставки», «Аналитика» и «Характеристики»."),
+    T("snap_ad_spend", "Расход рекламы с начала дня по снимкам (с 1.14.0)", "snapshot",
+      "Performance /api/client/statistics/daily/json за сегодня, каждые N часов (сбор ads_today)",
+      ["shop", "snapshot_at", "campaign_id"], [
+        SHOP,
+        ("snapshot_at", "TEXT", "Когда снят, UTC"),
+        ("date_msk", "TEXT", "День по Москве"),
+        ("minute", "INTEGER", "Минута дня по Москве, когда снят (0…1439)"),
+        ("campaign_id", "TEXT", "ID кампании"),
+        ("expense", "REAL", "Расход с начала дня до момента снимка, ₽"),
+        COLLECTED,
+    ], period="date_msk", indexes=[("shop", "date_msk")],
+      note="Для сравнения «к этому часу» в уведомлениях о росте расхода (adalert): сколько было потрачено к тому же "
+           "часу в прошлые дни. Озон отдаёт расход только по дням, поэтому почасовой ход дня копится из своих снимков."),
     T("event_windows", "События: показатели до и после (окна N часов в те же часы суток)", "derived",
       "программа (по заказам FBO)", ["shop", "event_key", "hours"], [
         SHOP,
@@ -1093,6 +1174,16 @@ TABLES = [
         ("stock_median_days", "REAL", "Медиана дней от начала приёмки до дня, когда остаток вырос на привезённое"),
         ("stock_max_days", "REAL", "Самый долгий путь от начала приёмки до продажи, дней"),
     ]),
+    T("dim_cluster", "Кластеры Озона: кластер размещения (как в заявках) → кластер остатков и его склады", "dictionary",
+      "/v1/cluster/list", ["macrolocal_cluster_id"], [
+        ("macrolocal_cluster_id", "INTEGER", "Кластер размещения (hist_supply_order.cluster_id)"),
+        ("cluster_id", "INTEGER", "ID кластера в ответе Озона (id)"),
+        ("cluster_name", "TEXT", "Название кластера"),
+        ("cluster_type", "TEXT", "CLUSTER_TYPE_OZON — Россия, CLUSTER_TYPE_CIS — СНГ"),
+        ("warehouse_ids", "TEXT", "Склады кластера через запятую"),
+        COLLECTED,
+    ], note="Обновляется при сборе заявок на поставку (с 1.21.0). У кросс-докинга Озон не отдаёт склад хранения — "
+            "поставка привязывается к складам своего кластера по этой таблице."),
     T("supply_arrival", "Поставка на складе: начало приёмки и когда остаток вырос на привезённое", "derived",
       "программа (hist_supply_order, hist_supply_order_state, snap_stock_cluster, hist_posting)",
       ["shop", "order_id", "supply_id", "sku"], [
@@ -1151,13 +1242,100 @@ def connect(path=None):
         # память: кэш страниц на соединение и чтение файла базы через mmap (общий кэш ОС для всех потоков)
         c.execute("PRAGMA cache_size=%d" % -(config.DB_CACHE_MB * 1024))
         c.execute("PRAGMA mmap_size=%d" % (config.DB_MMAP_MB * 1024 * 1024))
-        c.execute("PRAGMA temp_store=MEMORY")
+        c.execute("PRAGMA temp_store=FILE")
         conns[path] = c
         with _init_lock:
             if path not in _initialized:
                 init(c)
                 _initialized.add(path)
+        _watch(c)
     return c
+
+
+def _watch(c):
+    ev = getattr(_local, "cancel", None)
+    c.set_progress_handler(ev.is_set if ev is not None else None, 5000)
+
+
+def checkpoint():
+    ev = getattr(_local, "cancel", None)
+    if ev is not None and ev.is_set():
+        from .http import Stopped
+        raise Stopped()
+
+
+@contextmanager
+def cancellable(event):
+    """Только соединения потока. Запись итогового статуса идёт вне этого блока."""
+    prev = getattr(_local, "cancel", None)
+    _local.cancel = event
+    for c in getattr(_local, "conns", {}).values():
+        _watch(c)
+    try:
+        checkpoint()
+        yield
+        checkpoint()
+    except sqlite3.OperationalError:
+        checkpoint()
+        raise
+    finally:
+        _local.cancel = prev
+        for c in getattr(_local, "conns", {}).values():
+            _watch(c)
+            if event.is_set() and c.in_transaction:
+                c.rollback()
+
+
+_heavy = threading.RLock()
+
+
+@contextmanager
+def heavy(lock=None):
+    """Один тяжёлый расчёт за раз. Ожидание можно отменить."""
+    lock = lock or _heavy
+    checkpoint()
+    while not lock.acquire(timeout=.05):
+        checkpoint()
+    try:
+        checkpoint()
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def transaction(c):
+    if c.in_transaction:
+        yield
+        return
+    if getattr(_local, "cancel", None) is None:
+        c.execute("BEGIN IMMEDIATE")
+    else:
+        # SQLite не вызывает progress_handler, пока ждёт другой записи.
+        c.execute("PRAGMA busy_timeout=100")
+        try:
+            for attempt in range(600):
+                checkpoint()
+                try:
+                    c.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as err:
+                    if (getattr(err, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY or attempt == 599:
+                        raise
+        finally:
+            c.execute("PRAGMA busy_timeout=60000")
+    try:
+        yield
+        checkpoint()
+        c.execute("COMMIT")
+    except BaseException:
+        if c.in_transaction:
+            c.rollback()
+        raise
+
+
+def connected():
+    return bool(getattr(_local, "conns", None))
 
 
 def close_all():
@@ -1216,13 +1394,13 @@ def upsert(table, rows, c=None):
         table, ", ".join(cols), ", ".join("?" * len(cols)), ", ".join(t["key"]),
         ("UPDATE SET " + ", ".join(("%s=COALESCE(%s.%s, excluded.%s)" % (n, table, n, n)) if n in KEEP_FIRST_SET
                                    else "%s=excluded.%s" % (n, n) for n in upd)) if upd else "NOTHING")
-    c.execute("BEGIN IMMEDIATE")      # сразу берём запись: магазины пишут параллельно
-    try:
-        c.executemany(sql, [tuple(r.get(n) for n in cols) for r in rows])
-        c.execute("COMMIT")
-    except Exception:
-        c.execute("ROLLBACK")
-        raise
+    def values():
+        for i, r in enumerate(rows):
+            if i % 256 == 0:
+                checkpoint()
+            yield tuple(r.get(n) for n in cols)
+    with transaction(c):
+        c.executemany(sql, values())
     return len(rows)
 
 
@@ -1241,9 +1419,19 @@ def update(table, key, values, c=None):
     c.execute("UPDATE %s SET %s WHERE %s" % (table, sets, where), tuple(values.values()) + tuple(key.values()))
 
 
+def stream(sql, args=(), c=None):
+    cursor = (c or connect()).execute(sql, args)
+    try:
+        for i, r in enumerate(cursor):
+            if i % 256 == 0:
+                checkpoint()
+            yield dict(r)
+    finally:
+        cursor.close()
+
+
 def rows(sql, args=(), c=None):
-    c = c or connect()
-    return [dict(r) for r in c.execute(sql, args)]
+    return list(stream(sql, args, c))
 
 
 def counts(c=None):

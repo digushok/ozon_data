@@ -101,15 +101,16 @@ CPO_ORDER = _aliases({
     "order_number": ["ordernumber", "номерзаказа", "postingnumber", "number"],
     "sku": ["sku"],
     "adv_sku": ["advsku", "skuпродвигаемоготовара", "promotedsku", "promotionsku", "advertisedsku"],
-    "offer_id": ["offerid", "артикул", "article"],
+    "offer_id": ["offerid", "артикул", "article", "vendorcode"],
     "title": ["title", "name", "наименование", "названиетовара", "название"],
     "source": ["source", "источникзаказа", "источник", "ordersource"],
     "quantity": ["quantity", "количество", "qty", "count"],
     "price": ["price", "стоимость", "стоимостьrub", "cost"],
     "sale_price": ["saleprice", "стоимостьпродажи", "стоимостьпродажиrub", "sellingprice"],
-    "bid_percent": ["bidpercent", "bidpct", "ставкаpct", "bidvaluepct", "ставкапроцент"],
-    "bid_rub": ["bid", "bidvalue", "ставкаrub", "bidmoney", "ставка"],
-    "expense": ["moneyspent", "expense", "расход", "расходrub", "spent"],
+    # JSON «все товары» (проверено 16.12.2026): bid — ставка в %, abs_bid — ставка в ₽, adv_money_spent — расход
+    "bid_percent": ["bidpercent", "bidpct", "ставкаpct", "bidvaluepct", "ставкапроцент", "bid"],
+    "bid_rub": ["absbid", "bidvalue", "ставкаrub", "bidmoney", "ставка"],
+    "expense": ["moneyspent", "advmoneyspent", "expense", "расход", "расходrub", "spent"],
 })
 
 TEXT_FIELDS = {"date", "title", "campaign_id", "order_id", "order_number", "offer_id", "source"}

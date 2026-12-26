@@ -3,43 +3,106 @@
 В конце — короткий отчёт: что собрано, сколько строк, что упало и почему (таблицы runs, run_methods
 и журнал logs/app.log).
 """
+import dataclasses
+import json
 import logging
 import threading
 import time
 import traceback
 from dataclasses import dataclass, field
 
-from . import collectors, config, db, shops
+from . import collectors, config, db, progress, shops
 from .clients import PerformanceClient, SellerClient, WbClient
-from .http import ApiError
+from .http import ApiError, Stopped, stoppable, interruptible_io
 
 log = logging.getLogger("ozondata.runner")
 
 LIVE_EVERY = 300   # с: пока идёт сбор, витрина (графики) пересчитывается за уже загруженное
-# у каждого магазина свой замок: один магазин не собирается дважды одновременно (лимиты Озона — по ключу),
-# а разные магазины (у них разные ключи) можно собирать одновременно, хоть кнопкой, хоть по расписанию
-_shop_locks = {}
+# Сборы идут параллельно (с 1.17.0): несколько запусков одного магазина — тоже, хоть кнопкой во время идущего
+# сбора, хоть по расписанию. Лимиты Озона общие: ограничитель запросов один на ключ (clients._limiter), поэтому
+# параллельные запуски вместе не чаще лимита. Один и тот же сборщик магазина одновременно идёт только в одном
+# запуске (замок магазин × сборщик): другой запуск сначала делает остальное, потом ждёт; если тот запуск этот
+# сборщик уже собрал — не повторяет. Витрина и расчёты после сбора у магазина — по очереди (замок завершения).
+_slots = threading.BoundedSemaphore(8)  # общий предел для пересекающихся ручных и плановых сборов
+WORKERS = 4             # сколько блоков одного магазина собирается одновременно (1.19.0)
+# блок → блоки, которые должны закончиться раньше (если они в этом же сборе): им нужны их таблицы.
+# Все, кроме «Товаров», ждут «Товары» (dim_product/dim_sku — список SKU для запросов).
+AFTER = {
+    "price_details": ["prices"],             # «Цены» дописывают новые товары в dim_product
+    "fbo_report": ["postings"], "returns": ["postings"], "stocks_cluster": ["postings"],   # hist_posting_item
+    "supply_orders": ["stocks_cluster"],     # остаток на складе назначения — из snap_stock_cluster
+}
+# блоки одной «полосы» — друг за другом: рекламный API строит отчёты по очереди и выдаёт токен на аккаунт
+LANES = {"performance": "performance", "wb_public": "wb"}
+PARALLEL_FRESH = 1800   # с: шаг, собранный параллельным запуском не раньше этого, не повторяется
 _locks_guard = threading.Lock()
+_col_locks = {}                  # (магазин, сборщик) → замок
+_fin_locks = {}                  # магазин → замок завершения (rFBS, витрина, события)
+_done_ok = {}                    # (магазин, сборщик) → (perf_counter конца, run_id, подпись параметров)
+_active = {}                     # магазин → сколько запусков идёт
 _runs = {}                       # run_id → коды магазинов, идущие сейчас запуски
+_stops = {}                      # run_id → Event «остановить» (кнопка «Остановить», 1.18.0)
 CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
 _cur_lock = threading.Lock()
+_tl = threading.local()          # какой блок идёт в этом потоке (для ctx.step)
 
 
-def _lock_of(code):
+def after_of(c):
+    deps = list(AFTER.get(c.name, ()))
+    if c.name != "products":
+        deps.append("products")
+    if c.api == "performance" and c.name != "ads_campaigns":
+        deps.append("ads_campaigns")         # остальные блоки рекламы читают список кампаний
+    return deps
+
+
+def lane_of(c):
+    return LANES.get(c.api)
+
+
+def _col_lock(code, name):
     with _locks_guard:
-        return _shop_locks.setdefault(code, threading.Lock())
+        return _col_locks.setdefault((code, name), threading.Lock())
+
+
+def _fin_lock(code):
+    with _locks_guard:
+        return _fin_locks.setdefault(code, threading.Lock())
 
 
 def busy_shops():
     """Магазины, у которых сейчас идёт сбор."""
     with _locks_guard:
-        return sorted(c for c, l in _shop_locks.items() if l.locked())
+        return sorted(c for c, n in _active.items() if n > 0)
 
 
 def is_busy(shop_arg="all"):
-    """Занят ли хоть один из магазинов запуска."""
+    """Какие из магазинов запуска сейчас собираются (для подсказки; запуск это не запрещает)."""
     busy = set(busy_shops())
     return [s["code"] for s in shops.resolve(shop_arg) if s["code"] in busy]
+
+
+def stop(run_id=None, shop=None):
+    """Остановить идущие сборы: один запуск, все запуски магазина или все. Уже записанное остаётся.
+    После остановки не запускать пересчёты. Текущая транзакция завершится или откатится.
+    Возвращает номера запусков, которым отправлена остановка."""
+    out = []
+    with _cur_lock:
+        for rid, codes in list(_runs.items()):
+            if (run_id is None or int(run_id) == rid) and (shop is None or shop in codes):
+                ev = _stops.get(rid)
+                if ev and not ev.is_set():
+                    ev.set()
+                    out.append(rid)
+    if out:
+        log.info("Остановка сбора: запуски %s", out)
+    return out
+
+
+def stopping():
+    """Запуски, которым нажали «Остановить», которые завершают работу."""
+    with _cur_lock:
+        return sorted(rid for rid, ev in _stops.items() if ev.is_set())
 
 
 def current():
@@ -67,6 +130,13 @@ class Ctx:
     settings: dict
     extra: dict = field(default_factory=dict)
     wb: object = None          # открытая карточка WB (сборщики с api='wb_public')
+    pkey: str = None           # ключ шкалы этого запуска («M1#12»): у магазина может идти несколько сборов
+
+    def step(self, done=None, total=None, text=""):
+        """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись.
+        Блоки идут параллельно — шаг шкалы берётся по потоку (какой блок в нём идёт)."""
+        db.checkpoint()
+        progress.sub(self.pkey or self.code, done, total, text, step=getattr(_tl, "collector", None))
 
 
 def slot_of(dt_msk, every_hours):
@@ -75,102 +145,328 @@ def slot_of(dt_msk, every_hours):
     return dt_msk.replace(hour=h, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M")
 
 
+def _work_for(chosen, schedule=None):
+    """Что пересчитать после выбранных источников. Незнакомые блоки обрабатываем полностью."""
+    names = {c.name for c in chosen}
+    if schedule == "daily" or not names or names & {"products", "postings", "stocks_cluster"}:
+        return None
+    sources = {
+        "mart": {"prices", "price_details", "fbo_report", "returns", "analytics", "local_sale",
+                 "ads_campaigns", "ads_cpc_sku", "ads_cpo", "ozon_actions", "pricing_strategy",
+                 "seller_rating", "finance", "content_rating", "reviews", "questions", "competitors_wb"},
+        "cost": {"prices"},
+        "events": {"prices", "fbo_report", "ozon_actions", "ads_campaigns", "ads_bids",
+                   "ads_cpo", "ads_cpc_sku", "competitors_wb"},
+        "supply": {"supply_orders"},
+        "alerts": {"ads_campaigns", "ads_today", "ads_bids", "ads_cpc_sku", "ads_cpo"},
+    }
+    if names - set().union(*sources.values(), {"ad_control"}):
+        return None
+    work = {target for target, inputs in sources.items() if names & inputs}
+    if "events" in work and schedule != "prices":
+        work.add("discount")
+    return work
+
+
 def run(shop_arg="all", what="all", trigger="manual", slot=None, schedule=None, opener=None, sleep=time.sleep,
         extra=None):
     """Собрать данные. Возвращает словарь-отчёт. schedule='prices'|'daily' — только сборщики этого расписания."""
+    owned = not db.connected()
     codes = sorted({s["code"] for s in shops.resolve(shop_arg)})
-    locks = [_lock_of(c) for c in codes]       # по порядку кодов — без взаимной блокировки двух запусков
-    for lk in locks:
-        lk.acquire()
+    with _locks_guard:
+        for c in codes:
+            _active[c] = _active.get(c, 0) + 1
+    keys = {}
     try:
-        return _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra or {})
+        return _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra or {}, keys)
     finally:
-        for lk in reversed(locks):
-            lk.release()
+        for k in keys.values():
+            progress.end(k)           # сбор упал посреди — шкала этого запуска не остаётся висеть
+        with _locks_guard:
+            for c in codes:
+                _active[c] = _active.get(c, 1) - 1
+                if _active[c] <= 0:
+                    _active.pop(c, None)
+        from . import finance_precompute
+        finance_precompute.wake.set()
+        if owned:
+            db.close_all()
 
 
-def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
+def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     cfg = config.settings()
     shops.sync_dim()            # код → название для соседних программ (и для старых установок после обновления)
     targets = shops.resolve(shop_arg)
     chosen = collectors.select(what, schedule)
+    if extra.get("fresh"):          # «prices» — это и группа: лишние блоки (стратегии, цена покупателя) не нужны
+        chosen = [c for c in chosen if c.name in str(what).split(",")]
+    # свежие данные для соседней программы (fresh.py): она читает заказы, остатки и цены, витрина ей не нужна
+    required = set() if extra.get("fresh") else _work_for(chosen, schedule)
     started = config.now_utc()
     now_msk = config.now_msk()
     slot = slot or slot_of(now_msk, cfg["price_every_hours"])
     run_id = db.insert("runs", {"trigger": trigger, "what": what if what else "all",
                                 "shops": ",".join(s["code"] for s in targets),
                                 "started_at": config.iso(started), "status": "running"})
+    ev = threading.Event()
+    sleep = stoppable(sleep, ev)        # паузы и запросы клиентов прерываются кнопкой «Остановить»
     with _cur_lock:
         _runs[run_id] = [s["code"] for s in targets]
+        _stops[run_id] = ev
         CURRENT.update(run_id=run_id, what=what, started_at=config.iso(started))
     log.info("Запуск %s: магазины %s, сборщики %s", run_id, [s["code"] for s in targets],
              [c.name for c in chosen])
     report = {s["code"]: [] for s in targets}
     mart_from = {}
     ctxs = {}
+    sig = json.dumps(extra or {}, sort_keys=True, default=str)     # «тот же сбор» — с теми же параметрами
+    # В Windows monotonic() может дать одну отметку двум последовательным запускам.
+    t_start = time.perf_counter()
+
+    owner = threading.current_thread()
+
+    def run_one(shop, base, c, caps, made):
+        code = shop["code"]
+        # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
+        ctx = dataclasses.replace(base, seller=SellerClient(shop, run_id, opener=opener, sleep=sleep),
+                                  perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep),
+                                  wb=WbClient(shop, run_id, opener=opener, sleep=sleep))
+        made.extend([ctx.seller, ctx.perf, ctx.wb])
+        client = {"performance": ctx.perf, "wb_public": ctx.wb}.get(c.api, ctx.seller)
+        _tl.collector = c.name
+        t0 = time.monotonic()
+        row = {"run_id": run_id, "shop": code, "collector": c.name,
+               "started_at": config.iso(config.now_utc()), "rows": 0, "error": None}
+        done = _done_ok.get((code, c.name))
+        if (done and done[1] != run_id and done[2] == sig
+                and done[0] > t_start and done[0] >= time.perf_counter() - PARALLEL_FRESH):
+            row.update(status="skipped", parallel=True,
+                       error="уже собрано параллельным запуском №%s — повторять не нужно" % done[1])
+        elif not client.configured:
+            row.update(status="skipped", error="ключи не заданы")
+        elif c.needs and caps and not caps.get(c.needs):
+            row.update(status="skipped", error="нет доступа (%s) — по итогам проверки доступа" % c.needs,
+                       no_access=True)
+        else:
+            try:
+                with db.cancellable(ev), db.heavy(_slots), interruptible_io(ev, _tl):
+                    row["rows"] = int(c.run(ctx) or 0)
+                row["status"] = "ok"
+            except Stopped:
+                row.update(status="skipped", stopped=True, error="остановлено кнопкой")
+                log.info("%s/%s: остановлено", code, c.name)
+            except ApiError as e:
+                row.update(status="skipped" if e.no_access else "error", error=str(e)[:1000],
+                           no_access=e.no_access)
+                log.warning("%s/%s: %s", code, c.name, e)
+            except Exception as e:  # сборщик упал — остальные продолжают
+                row.update(status="error", error=("%s: %s" % (type(e).__name__, e))[:1000])
+                log.error("%s/%s упал:\n%s", code, c.name, traceback.format_exc())
+            finally:
+                _tl.collector = None
+        if row["status"] == "ok":
+            _done_ok[(code, c.name)] = (time.perf_counter(), run_id, sig)
+        row["requests"] = client.counter.n
+        row["seconds"] = round(time.monotonic() - t0, 2)
+        row["outcome"] = outcome_of(row)
+        row.pop("parallel", None)
+        row.pop("stopped", None)
+        if row["status"] != "ok":
+            row["rows"] = None          # сборщик не отработал — это не «0 строк» (например, 0 отзывов)
+        db.upsert("run_methods", [row])
+        if row["outcome"] not in ("parallel", "stopped"):   # параллельный — наблюдение записал тот запуск
+            observe(ctx, c, row)
+        with _cur_lock:
+            report[code].append(row)
+
+    def collect_shop(shop, ctx, pk, made):
+        """Блоки магазина — в WORKERS потоков: блок ждёт только те, без которых ему не на чем работать (after),
+        блоки рекламного API — друг за другом (lane), блок, занятый другим запуском этого магазина, — в конце."""
+        code = shop["code"]
+        caps = shop.get("caps") or {}
+        names = {c.name for c in chosen}
+        pending, finished, lanes = list(chosen), set(), set()
+        cond = threading.Condition()
+
+        def ready(c):
+            return (set(after_of(c)) & names) <= finished and not (lane_of(c) and lane_of(c) in lanes)
+
+        def worker():
+            try:
+                work()
+            finally:
+                if threading.current_thread() is not owner:
+                    db.close_all()
+
+        def work():
+            while True:
+                with cond:
+                    while True:
+                        if ev.is_set() or not pending:
+                            return
+                        pick = None
+                        for c in pending:
+                            if ready(c):
+                                lk = _col_lock(code, c.name)
+                                if lk.acquire(blocking=False):
+                                    pick = (c, lk)
+                                    break
+                        if pick:
+                            break
+                        if any(ready(c) for c in pending) and not progress.running(pk):
+                            progress.note(pk, "Жду: этот блок сейчас собирает другой сбор магазина")
+                        cond.wait(.05)       # ждём конца своего блока, чужого запуска или «Остановить»
+                    c, lk = pick
+                    pending.remove(c)
+                    if lane_of(c):
+                        lanes.add(lane_of(c))
+                progress.step_start(pk, c.name)
+                with _cur_lock:
+                    CURRENT["active"].setdefault(pk, [])
+                    CURRENT["active"][pk] = CURRENT["active"][pk] + [c.name]
+                    CURRENT.update(shop=code, collector=c.name)
+                try:
+                    run_one(shop, ctx, c, caps, made)
+                finally:
+                    lk.release()
+                    progress.step_end(pk, c.name)
+                    with _cur_lock:
+                        CURRENT["active"][pk] = [x for x in CURRENT["active"].get(pk, []) if x != c.name]
+                    with cond:
+                        finished.add(c.name)
+                        lanes.discard(lane_of(c))
+                        cond.notify_all()
+
+        n = max(1, min(WORKERS, len(chosen)))
+        if n == 1:
+            worker()
+        else:
+            ts = [threading.Thread(target=worker, daemon=True, name="collect-%s-%d" % (code, i)) for i in range(n)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+
+    def finish_shop(code, pk):
+        from . import mart
+        from . import rfbs
+        long_mart = _long_mart(mart_from.get(code), cfg)
+        with db.heavy(_fin_lock(code)):       # два запуска одного магазина считают витрину и события по очереди
+            db.checkpoint()
+            progress.step_start(pk, "rfbs")
+            try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
+                if required is None:
+                    rfbs.refresh(code)
+                    rfbs.purge(code)
+                else:
+                    rfbs.purge(code, tables={t for c in chosen for t in c.tables})
+            except Exception:
+                db.checkpoint()
+                log.error("%s: не удалось убрать данные rFBS:\n%s", code, traceback.format_exc())
+            db.checkpoint()
+            progress.step_end(pk, "rfbs")
+            mk = "mart_long" if long_mart else "mart"
+            progress.step_start(pk, mk)
+            try:
+                if required is None or "mart" in required:
+                    mart.rebuild(code, mart_from.get(code))
+            except Exception:
+                db.checkpoint()
+                log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
+            db.checkpoint()
+            progress.step_end(pk, mk)
+            progress.step_start(pk, "derived")
+            if required is None:
+                derived(code)
+            elif required - {"mart"}:
+                derived(code, work=required)
+            progress.step_end(pk, "derived")
 
     def one_shop(shop):
-        caps = shop.get("caps") or {}
-        seller = SellerClient(shop, run_id, opener=opener, sleep=sleep)
-        perf = PerformanceClient(shop, run_id, opener=opener, sleep=sleep)
-        ctx = Ctx(shop, shop["code"], run_id, seller, perf, slot, config.iso(config.now_utc()),
+        try:
+            collect_and_finish(shop)
+        except Stopped:
+            pass
+        finally:
+            if threading.current_thread() is not owner:
+                db.close_all()
+
+    def collect_and_finish(shop):
+        code = shop["code"]
+        pk = keys[code] = "%s#%s" % (code, run_id)
+        ctx = Ctx(shop, code, run_id, None, None, slot, config.iso(config.now_utc()),
                   now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
-        ctx.wb = WbClient(shop, run_id, opener=opener, sleep=sleep)
-        ctxs[shop["code"]] = ctx
-        for c in chosen:
+        ctx.pkey = pk
+        ctxs[code] = ctx
+        made = []
+        progress.begin(pk, [(c.name, c.title) for c in chosen],
+                       requests=lambda: sum(x.counter.n for x in list(made)),
+                       shop=code, what=what, run_id=run_id, workers=min(WORKERS, max(1, len(chosen))))
+        try:
+            collect_shop(shop, ctx, pk, made)
+        finally:
             with _cur_lock:
-                CURRENT["active"][shop["code"]] = c.name
-                CURRENT.update(shop=shop["code"], collector=c.name)
-            client = {"performance": perf, "wb_public": ctx.wb}.get(c.api, seller)
-            before = client.counter.n
-            t0 = time.monotonic()
-            row = {"run_id": run_id, "shop": shop["code"], "collector": c.name,
-                   "started_at": config.iso(config.now_utc()), "rows": 0, "error": None}
-            if not client.configured:
-                row.update(status="skipped", error="ключи не заданы")
-            elif c.needs and caps and not caps.get(c.needs):
-                row.update(status="skipped", error="нет доступа (%s) — по итогам проверки доступа" % c.needs,
-                           no_access=True)
-            else:
-                try:
-                    row["rows"] = int(c.run(ctx) or 0)
-                    row["status"] = "ok"
-                except ApiError as e:
-                    row.update(status="skipped" if e.no_access else "error", error=str(e)[:1000],
-                               no_access=e.no_access)
-                    log.warning("%s/%s: %s", shop["code"], c.name, e)
-                except Exception as e:  # сборщик упал — остальные продолжают
-                    row.update(status="error", error=("%s: %s" % (type(e).__name__, e))[:1000])
-                    log.error("%s/%s упал:\n%s", shop["code"], c.name, traceback.format_exc())
-            row["requests"] = client.counter.n - before
-            row["seconds"] = round(time.monotonic() - t0, 2)
-            row["outcome"] = outcome_of(row)
-            if row["status"] != "ok":
-                row["rows"] = None          # сборщик не отработал — это не «0 строк» (например, 0 отзывов)
-            db.upsert("run_methods", [row])
-            observe(ctx, c, row)
-            report[shop["code"]].append(row)
-        with _cur_lock:
-            CURRENT["active"].pop(shop["code"], None)
-        # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
-        mart_from[shop["code"]] = ctx.extra.get("mart_from") or extra.get("date_from")
+                CURRENT["active"].pop(pk, None)
+            # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
+            mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
+            if not ev.is_set():
+                if not mart_from[code] and chosen and (extra.get("fresh") or
+                                                       all(c.schedule == "prices" for c in chosen)):
+                    from datetime import timedelta
+                    mart_from[code] = (now_msk.date() - timedelta(days=1)).isoformat()
+                progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
+        # витрина и расчёты магазина — сразу после его сбора, не дожидаясь других магазинов
+        try:
+            with db.cancellable(ev):
+                finish_shop(code, pk)
+        finally:
+            progress.end(pk)
 
     # пока идёт долгий сбор (догрузка года), графики заполняются по ходу: раз в LIVE_EVERY с
     # витрина пересчитывается за уже загруженные дни; в конце — как обычно, полностью
     stop = threading.Event()
 
     def live():
+        try:
+            with db.cancellable(ev):
+                refresh_live()
+        except Stopped:
+            pass
+        finally:
+            db.close_all()
+
+    def refresh_live():
+        from datetime import date, timedelta
         from . import mart
+        cursors = {}
         while not stop.wait(LIVE_EVERY):
             for code, ctx in list(ctxs.items()):
-                if stop.is_set():
+                if stop.is_set() or ev.is_set():
                     return
+                earliest = ctx.extra.get("mart_from") or extra.get("date_from")
+                if not _long_mart(earliest, cfg):
+                    continue
+                fl = _fin_lock(code)
+                if not fl.acquire(blocking=False):      # витрину этого магазина сейчас считает другой запуск
+                    continue
                 try:
                     t0 = time.monotonic()
-                    mart.rebuild(code, ctx.extra.get("mart_from") or extra.get("date_from"))
+                    # Во время годовой догрузки обновляем только свежие дни.
+                    # При долгой догрузке продвигаемся по две недели за проход.
+                    # Полный диапазон пересчитывается в конце сбора.
+                    first = date.fromisoformat(str(earliest)[:10])
+                    origin, start = cursors.get(code, (first, first))
+                    if first < origin or start > now_msk.date():
+                        origin = start = first
+                    end = min(start + timedelta(days=13), now_msk.date())
+                    mart.rebuild(code, start.isoformat(), end.isoformat())
+                    cursors[code] = (origin, end + timedelta(days=1))
                     log.info("%s: витрина пересчитана по ходу сбора (%.0f с)", code, time.monotonic() - t0)
                 except Exception:
+                    db.checkpoint()
                     log.warning("%s: витрина по ходу сбора не пересчиталась:\n%s", code, traceback.format_exc())
+                finally:
+                    fl.release()
     live_t = threading.Thread(target=live, daemon=True, name="mart-live")
     live_t.start()
 
@@ -188,40 +484,44 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra):
     finally:
         stop.set()
         live_t.join()
-    report = [r for s in targets for r in report[s["code"]]]
-    from . import mart
-    from . import rfbs
-    for shop in targets:
-        try:      # rFBS не учитываем: отметить товары «только rFBS» и убрать уже собранное по ним
-            rfbs.refresh(shop["code"])
-            rfbs.purge(shop["code"])
-        except Exception:
-            log.error("%s: не удалось убрать данные rFBS:\n%s", shop["code"], traceback.format_exc())
-        try:
-            mart.rebuild(shop["code"], mart_from.get(shop["code"]))
-        except Exception:
-            log.error("Витрина %s не пересчиталась:\n%s", shop["code"], traceback.format_exc())
-        derived(shop["code"])
+    # порядок строк отчёта — как у блоков, не как они закончили
+    order = {c.name: i for i, c in enumerate(chosen)}
+    report = [r for s in targets for r in sorted(report[s["code"]], key=lambda r: order.get(r["collector"], 0))]
     errors = [r for r in report if r["status"] == "error"]
     oks = [r for r in report if r["status"] == "ok"]
     status = "ok" if not errors else ("partial" if oks else "error")
+    if ev.is_set():
+        status = "stopped"
+        done_names = {(r["shop"], r["collector"]) for r in report}
+        left = [c.title for c in chosen for s_ in targets if (s_["code"], c.name) not in done_names]
     summary = summarize(report)
+    if status == "stopped":
+        summary += "\n■ Сбор остановлен кнопкой" + (": не собиралось — %s" % ", ".join(dict.fromkeys(left))
+                                                     if left else "")
     db.update("runs", {"run_id": run_id}, {"finished_at": config.iso(config.now_utc()), "status": status,
                                            "summary": summary})
     with _cur_lock:
         _runs.pop(run_id, None)
+        _stops.pop(run_id, None)
         for s in targets:
-            CURRENT["active"].pop(s["code"], None)
-        if not _runs:                 # другой запуск (другого магазина) ещё идёт — его состояние не трогаем
+            CURRENT["active"].pop(keys.get(s["code"]), None)
+        if not _runs:                 # другой запуск ещё идёт — его состояние не трогаем
             CURRENT.update(run_id=None, shop=None, collector=None, what=None, started_at=None, active={})
+        elif CURRENT.get("run_id") == run_id:
+            last = max(_runs)
+            CURRENT.update(run_id=last)
     log.info("Запуск %s закончен (%s):\n%s", run_id, status, summary)
     return {"run_id": run_id, "status": status, "slot": slot, "items": report, "summary": summary}
 
 
 def outcome_of(row):
-    """Итог сборщика: data / empty / no_access / not_configured / error (см. run_methods.outcome)."""
+    """Итог сборщика: data / empty / no_access / not_configured / parallel / stopped / error (см. run_methods.outcome)."""
     if row["status"] == "ok":
         return "data" if row.get("rows") else "empty"
+    if row.get("parallel"):
+        return "parallel"
+    if row.get("stopped"):
+        return "stopped"
     if row["status"] == "skipped":
         return "no_access" if row.get("no_access") else "not_configured"
     return "error"
@@ -246,14 +546,46 @@ def observe(ctx, c, row):
         "observed_at": config.iso(config.now_utc())}])
 
 
-def derived(code):
-    """Журнал событий, скидка Озона, поставки (остаток после приёмки) — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
-    from . import discount, events, supply
-    for name, fn in (("журнал событий", events.rebuild), ("скидка Озона", discount.rebuild),
-                     ("поставки: приёмка и остаток", supply.rebuild)):
+def _long_mart(mart_from, cfg):
+    """Витрина пересчитывается дальше обычного окна (первая загрузка года) — на шкале это отдельный долгий шаг."""
+    if not mart_from:
+        return False
+    try:
+        from datetime import date
+        days = (config.now_msk().date() - date.fromisoformat(str(mart_from)[:10])).days
+    except ValueError:
+        return False
+    return days > int(cfg.get("history_days") or 30) + 10
+
+
+def derived(code, work=None):
+    if work is None:
+        work = {"cost", "events", "discount", "supply", "alerts"}
+    with db.heavy():
+        _derived(code, work)
+
+
+def _derived(code, work):
+    """Журнал событий, скидка Озона, поставки (остаток после приёмки), уведомления о рекламе — по уже собранному (после витрины: ДРР в событиях рекламы берётся из неё)."""
+    from . import adalert, discount, events, finance, supply
+    try:      # себестоимость из ЛК (net_price в снимке цен) поменялась — пересчитать прибыль за все дни
+        db.checkpoint()
+        if "cost" in work and finance.sync_cabinet_costs(code):
+            finance.rebuild_mart(code)
+    except Exception:
+        db.checkpoint()
+        log.error("%s: себестоимость из ЛК не обновилась:\n%s", code, traceback.format_exc())
+    for key, name, fn in (("events", "журнал событий", events.rebuild),
+                          ("discount", "скидка Озона", discount.rebuild),
+                          ("supply", "поставки: приёмка и остаток", supply.rebuild),
+                          ("alerts", "реклама: резкий рост расхода", adalert.rebuild)):
+        db.checkpoint()
+        if key not in work:
+            continue
         try:
             fn(code)
         except Exception:
+            db.checkpoint()
             log.error("%s: %s не пересчитался:\n%s", code, name, traceback.format_exc())
 
 

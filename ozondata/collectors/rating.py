@@ -117,7 +117,7 @@ def run_rating(ctx):
           schedule="daily", order=71, tables=["snap_content_rating"])
 def run_content(ctx):
     from .. import rfbs
-    skus = rfbs.active_skus(ctx.code)
+    skus = rfbs.live_skus(ctx.code, ctx.date_msk)
     n = 0
     for part in chunks(skus, 100):
         r = ctx.seller.post("/v1/product/rating-by-sku", {"skus": [str(s) for s in part]})

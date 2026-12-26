@@ -74,12 +74,35 @@ def active_skus(shop, sql="SELECT DISTINCT sku FROM dim_sku WHERE shop=?"):
     return [r["sku"] for r in db.rows(sql, (shop,)) if r["sku"] not in ex]
 
 
+LIVE_DAYS = 30           # товар с заказом FBO/FBS или с остатком за столько дней запрашивается, даже если он в архиве
+
+
+def live_skus(shop, today):
+    """active_skus без карточек старых партий: остаются товары из последнего списка магазина (Озон отдаёт в нём всё,
+    кроме архива), товары с остатком по карточке и те, что продавались или лежали на складах за LIVE_DAYS дней."""
+    from datetime import date, timedelta
+    since = (date.fromisoformat(today) - timedelta(days=LIVE_DAYS)).isoformat()
+    last = db.rows("SELECT MAX(started_at) t FROM run_methods WHERE shop=? AND collector='products' AND status='ok'",
+                   (shop,))[0]["t"]
+    live = {r["sku"] for r in db.rows(
+        """SELECT s.sku FROM dim_sku s LEFT JOIN dim_product p ON p.shop=s.shop AND p.product_id=s.product_id
+           WHERE s.shop=? AND (p.product_id IS NULL OR COALESCE(p.stock_fbo,0)+COALESCE(p.stock_fbs,0)>0
+                               OR (COALESCE(p.is_archived,0)=0 AND COALESCE(p.collected_at,'')>=?))""",
+        (shop, last or ""))}
+    live |= {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM hist_posting_item WHERE shop=? AND date_msk>=?
+                                          AND scheme IN ('FBO','FBS')""", (shop, since))}
+    live |= {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM snap_stock_cluster WHERE shop=? AND date_msk>=? AND
+                                          COALESCE(available,0)+COALESCE(valid,0)+COALESCE(transit,0)
+                                          +COALESCE(requested,0)>0""", (shop, since))}
+    return [s for s in active_skus(shop) if s in live]
+
+
 # таблицы, из которых убираются строки товаров «только rFBS» (справочники товаров остаются — в них отметка;
 # себестоимость и ручные события — ввод пользователя, их не трогаем)
 PURGE_KEEP = {"dim_product", "dim_sku", "dim_cost"}
 
 
-def purge(shop):
+def purge(shop, tables=None):
     """Убрать уже собранное по rFBS: отправления и возвраты rFBS, все строки товаров «только rFBS».
 
     Вызывается в конце каждого сбора (до пересчёта витрины). Возвращает число удалённых строк.
@@ -89,19 +112,21 @@ def purge(shop):
 
     def run(sql, args):
         nonlocal n
-        c.execute("BEGIN IMMEDIATE")
-        try:
-            n += c.execute(sql, args).rowcount
-            c.execute("COMMIT")
-        except Exception:
-            c.execute("ROLLBACK")
-            raise
-    run("DELETE FROM hist_posting_item WHERE shop=? AND scheme='rFBS'", (shop,))
-    run("DELETE FROM hist_posting WHERE shop=? AND scheme='rFBS'", (shop,))
-    run("DELETE FROM hist_return WHERE shop=? AND UPPER(COALESCE(schema,''))='RFBS'", (shop,))
+        with db.transaction(c):
+            removed = c.execute(sql, args).rowcount
+            n += removed
+            if removed and sql.startswith("DELETE FROM hist_accrual "):
+                c.execute("UPDATE fin_days SET revision=lower(hex(randomblob(16))) WHERE shop=?", (shop,))
+    if tables is None:
+        run("DELETE FROM hist_posting_item WHERE shop=? AND scheme='rFBS'", (shop,))
+        run("DELETE FROM hist_posting WHERE shop=? AND scheme='rFBS'", (shop,))
+    if tables is None or "hist_return" in tables:
+        run("DELETE FROM hist_return WHERE shop=? AND UPPER(COALESCE(schema,''))='RFBS'", (shop,))
     ex, pids = sorted(skus(shop)), sorted(product_ids(shop))
     if ex or pids:
         for t in db.TABLES:
+            if tables is not None and t["name"] not in tables:
+                continue
             cols = [x[0] for x in t["columns"]]
             if t["name"] in PURGE_KEEP or "shop" not in cols:
                 continue

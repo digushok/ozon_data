@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from .. import db
 from ..http import ApiError
 from . import register
+from .util import step
 from .ads import deep_done, mark_deep
 
 log = logging.getLogger("ozondata.analytics")
@@ -87,6 +88,7 @@ def _load(ctx, metrics, d_from, d_to):
         if len(data) < PAGE:
             break
         offset += PAGE
+        step(ctx, None, None, "загружено %s строк" % format(offset, ",").replace(",", " "))
         if offset % 10000 == 0:
             log.info("%s: аналитика продаж — загружено %d строк", ctx.code, offset)
     return n

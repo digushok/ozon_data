@@ -7,12 +7,13 @@
 Асинхронные отчёты: не больше одного одновременно на аккаунт, до 10 кампаний и 62 дней в отчёте.
 """
 import logging
+import threading
 from datetime import date, timedelta
 
 from .. import config, db, perfreport
 from ..http import ApiError
 from . import register
-from .util import chunks, dumps
+from .util import chunks, dumps, step
 
 log = logging.getLogger("ozondata.ads")
 
@@ -30,10 +31,16 @@ def deep_done(shop, name):
     return bool(config.read_json(_deep_path(), {}).get("%s:%s" % (shop, name)))
 
 
+_deep_lock = threading.Lock()
+
+
 def mark_deep(shop, name, note):
-    d = config.read_json(_deep_path(), {})
-    d["%s:%s" % (shop, name)] = note
-    config.write_json(_deep_path(), d)
+    # магазины и блоки собираются одновременно (1.19.0): без блокировки две отметки «прочитал — дописал — записал»
+    # затирали друг друга, и год рекламы потом догружался заново
+    with _deep_lock:
+        d = config.read_json(_deep_path(), {})
+        d["%s:%s" % (shop, name)] = note
+        config.write_json(_deep_path(), d)
 
 
 def period(ctx, name=None):
@@ -54,7 +61,9 @@ def each_window(ctx, name, fn, days=REPORT_DAYS):
     конец истории: дальше не идём. Окно с днями обычного периода — ошибка как обычно."""
     d_from, d_to, normal, deep = period(ctx, name)
     stopped = None
-    for a, b in reversed(list(windows(d_from, d_to, days))):
+    ws = list(reversed(list(windows(d_from, d_to, days))))
+    for k, (a, b) in enumerate(ws):
+        step(ctx, k, len(ws), "период %s…%s (окно %d из %d)" % (a, b, k + 1, len(ws)))
         try:
             fn(a, b)
         except ApiError as e:
@@ -167,6 +176,29 @@ def run_campaigns(ctx):
     return cnt[0]
 
 
+@register(name="ads_today", title="Реклама: расход за сегодня и вчера (для уведомлений)", group="ads",
+          kind="history", schedule="prices", needs="ads", api="performance", order=64,
+          tables=["hist_ad_campaign_day", "snap_ad_spend"])
+def run_today(ctx):
+    """Каждые N часов (вместе со снимками цен): расход кампаний за вчера и сегодня «пока что» — чтобы
+    уведомление о резком росте расхода (adalert) пришло в тот же день, а не утром после ежедневного сбора.
+    Один быстрый запрос без очереди отчётов; ежедневный сбор потом перезапишет те же строки."""
+    today = date.fromisoformat(ctx.date_msk)
+    r = ctx.perf.get("/api/client/statistics/daily/json",
+                     {"dateFrom": (today - timedelta(days=1)).isoformat(), "dateTo": today.isoformat()})
+    rows = parse_campaign_days(ctx.code, perfreport.iter_rows(r), ["title", "views", "clicks", "expense", "avg_bid",
+                                                                   "orders", "orders_money"])
+    n = db.upsert("hist_ad_campaign_day", rows)
+    # ход дня: сколько потрачено к этому часу (для сравнения «к этому часу» с прошлыми днями)
+    now = config.now_msk()
+    snap = config.iso(config.now_utc())
+    n += db.upsert("snap_ad_spend", [{"shop": ctx.code, "snapshot_at": snap, "date_msk": r_["date_msk"],
+                                      "minute": now.hour * 60 + now.minute, "campaign_id": r_["campaign_id"],
+                                      "expense": r_.get("expense") or 0}
+                                     for r_ in rows if r_["date_msk"] == now.date().isoformat()])
+    return n
+
+
 # ---------------- оплата за клик: товары по дням ----------------
 
 def parse_sku_rows(shop, pairs, source, campaign=None):
@@ -254,6 +286,35 @@ def parse_cpo(shop, pairs, report):
     return list(out.values())
 
 
+def fix_cpo_rows():
+    """До 1.23.1 в JSON-отчёте «все товары» не узнавались adv_money_spent (расход), abs_bid (ставка, ₽) и
+    vendor_code (артикул) — они лежат в extra_json, а bid (ставка в %) записан как ставка в ₽. Расход «оплата за
+    заказ» из-за этого был 0. Перекладываем уже собранные строки (один раз: у исправленных расход заполнен)."""
+    import json
+    fixed = []
+    for r in db.rows("""SELECT * FROM hist_ad_cpo_order WHERE expense IS NULL
+                        AND (extra_json LIKE '%adv_money_spent%' OR extra_json LIKE '%abs_bid%')"""):
+        try:
+            extra = json.loads(r.get("extra_json") or "{}")
+        except ValueError:
+            continue
+        if not isinstance(extra, dict):
+            continue
+        r["expense"] = perfreport.ru_num(extra.pop("adv_money_spent", None))
+        if "abs_bid" in extra:
+            if r.get("bid_percent") is None:
+                r["bid_percent"] = r.get("bid_rub")
+            r["bid_rub"] = perfreport.ru_num(extra.pop("abs_bid"))
+        if extra.get("vendor_code") and not r.get("offer_id"):
+            r["offer_id"] = str(extra.pop("vendor_code")).strip()
+        r["extra_json"] = dumps(extra)
+        fixed.append(r)
+    if fixed:
+        db.upsert("hist_ad_cpo_order", fixed)
+        log.info("Оплата за заказ: исправлено строк — %d", len(fixed))
+    return len(fixed)
+
+
 @register(name="ads_cpo", title="Реклама «оплата за заказ» по заказам", group="ads", kind="history",
           schedule="daily", needs="ads_cpo", api="performance", order=62, tables=["hist_ad_cpo_order"])
 def run_cpo(ctx):
@@ -313,6 +374,12 @@ def parse_cpc_bids(shop, date_msk, snapshot_at, campaign_id, products):
     return out
 
 
+def promo_flag(value):
+    if value is None:
+        return None
+    return {"1": 1, "0": 0, "true": 1, "false": 0}.get(str(value).strip().lower())
+
+
 def parse_cpo_bids(shop, date_msk, snapshot_at, products):
     out = []
     for p in products or []:
@@ -323,7 +390,7 @@ def parse_cpo_bids(shop, date_msk, snapshot_at, products):
         prev = p.get("previousBid") or {}
         out.append({"shop": shop, "date_msk": date_msk, "snapshot_at": snapshot_at, "campaign_id": "search_promo",
                     "sku": sku, "payment": "CPO", "bid": _f(p.get("bid")), "bid_rub": _f(p.get("bidPrice")),
-                    "enabled": 1 if p.get("searchPromoStatus") else 0, "visibility_index": p.get("visibilityIndex"),
+                    "enabled": promo_flag(p.get("searchPromoStatus")), "visibility_index": p.get("visibilityIndex"),
                     "bid_changed_at": prev.get("updatedAt")})
     return out
 
@@ -337,6 +404,37 @@ def run_bids(ctx):
     ids = [r["campaign_id"] for r in db.rows(
         """SELECT campaign_id FROM ad_campaigns WHERE shop=? AND date_msk=? AND adv_object_type='SKU'
            AND state='CAMPAIGN_STATE_RUNNING'""", (ctx.code, ctx.date_msk))]
+    return read_bids(ctx, ids, snap, lambda rows: db.upsert("snap_ad_bid", rows))
+
+
+@register(name="ad_control", title="Реклама: история настроек вместе с ценами", group="ads",
+          kind="snapshot", schedule="prices", needs="ads", api="performance", order=64,
+          tables=["snap_ad_control"])
+def run_control(ctx):
+    """Читаем настройки, не заказывая повторно расходные отчёты.
+    Один полный снимок на слот. Не принимаем частичный ответ за отключение рекламы.
+    """
+    saved = db.rows("SELECT COUNT(*) AS n FROM snap_ad_control WHERE shop=? AND slot=?",
+                    (ctx.code, ctx.slot))[0]["n"]
+    if saved:
+        return saved  # повтор после успешного слота не смешивает два состава кампании
+    snap = config.iso(config.now_utc())
+    data = parse_campaigns(ctx.code, ctx.date_msk, campaigns(ctx))
+    ids = [r["campaign_id"] for r in data if r["adv_object_type"] == "SKU"
+           and r["state"] == "CAMPAIGN_STATE_RUNNING"]
+    rows = [dict(r, sku=0, payment=r["payment_type"]) for r in data]
+
+    def append(batch):
+        rows.extend(batch)
+        return len(batch)
+
+    read_bids(ctx, ids, snap, append, strict=True)
+    for r in rows:
+        r.update(slot=ctx.slot, snapshot_at=snap)
+    return db.upsert("snap_ad_control", rows)
+
+
+def read_bids(ctx, ids, snap, save, strict=False):
     n, errors = 0, []
     for cid in ids:
         page = 1
@@ -344,7 +442,7 @@ def run_bids(ctx):
             while True:
                 r = ctx.perf.get("/api/client/campaign/%s/v2/products" % cid, {"page": page, "pageSize": 100})
                 part = r.get("products") or []
-                n += db.upsert("snap_ad_bid", parse_cpc_bids(ctx.code, ctx.date_msk, snap, cid, part))
+                n += save(parse_cpc_bids(ctx.code, ctx.date_msk, snap, cid, part))
                 if len(part) < 100:
                     break
                 page += 1
@@ -357,13 +455,13 @@ def run_bids(ctx):
             while True:
                 r = ctx.perf.post("/api/client/campaign/search_promo/v2/products", {"page": page, "pageSize": 100})
                 part = r.get("products") or []
-                n += db.upsert("snap_ad_bid", parse_cpo_bids(ctx.code, ctx.date_msk, snap, part))
+                n += save(parse_cpo_bids(ctx.code, ctx.date_msk, snap, part))
                 if len(part) < 100:
                     break
                 page += 1
         except ApiError as e:
             errors.append("оплата за заказ: %s" % e)
             log.warning("%s: ставки «оплата за заказ»: %s", ctx.code, e)
-    if errors and not n:
+    if errors and (strict or not n):
         raise ApiError(0, "; ".join(errors)[:900], "ads_bids")
     return n

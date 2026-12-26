@@ -6,12 +6,14 @@
 (какие дни загружены — в fin_days). Справочник типов начислений — /v1/finance/accrual/types.
 """
 import logging
+import uuid
 import re
 from datetime import date, timedelta
 
 from .. import config, db
 from ..http import ApiError
 from . import register
+from .util import step
 
 log = logging.getLogger("ozondata.finance")
 
@@ -19,17 +21,20 @@ FIRST_DAYS = 365          # первая загрузка — год
 REFETCH_DAYS = 14         # свежие начисления ещё меняются
 MAX_DAYS_PER_RUN = 400
 
-BUCKETS = [  # статья отчёта о прибыли по названию типа начисления (первое совпадение)
-    ("ads", r"реклам|продвиж|трафарет|вывод в топ|оплата за клик|оплата за заказ|бренд-?полк"),
+BUCKETS = [  # статья отчёта о прибыли по описанию типа начисления (первое совпадение).
+    # Озон отдаёт в name английский код (PayPerClick, Logistic…), русское название — в description: смотрим оба.
+    ("ads", r"реклам|оплата за клик|оплата за заказ|продвижение товара|продвижение в поиске|трафарет|вывод в топ|"
+            r"внешнее продвижение|подключение продвижения|бренд-?полк|брендовая полка|payperclick|^promotion$"),
     ("storage", r"хранен|размещен"),
     ("bonus", r"балл|бонус|соинвест|партн[её]рск"),
     ("commission", r"комисси|вознагражден"),
-    ("logistics", r"логист|доставк|магистрал|последн|обратн|возврат|сборк|обработк|кросс|достав|отгрузк|приемк|приёмк|перевоз"),
+    ("logistics", r"логист|доставк|магистрал|последн|обратн|возврат|сборк|обработк|кросс|достав|отгрузк|приемк|приёмк|"
+                  r"перевоз|вывоз"),
 ]
 
 
-def bucket_of(name):
-    n = (name or "").lower()
+def bucket_of(name, description=None):
+    n = " ".join(x for x in (description, name) if x).lower().strip()
     for b, rx in BUCKETS:
         if re.search(rx, n):
             return b
@@ -91,24 +96,49 @@ def parse_day(shop, day, accruals):
 def load_types(ctx):
     r = ctx.seller.post("/v1/finance/accrual/types", {})
     rows = [{"type_id": t.get("id"), "name": t.get("name"), "description": t.get("description"),
-             "bucket": bucket_of(t.get("name"))} for t in r.get("accrual_types") or [] if t.get("id") is not None]
+             "bucket": bucket_of(t.get("name"), t.get("description"))} for t in r.get("accrual_types") or [] if t.get("id") is not None]
     return db.upsert("dim_accrual_type", rows)
 
 
-def _fetch_day(ctx, day):
-    rows, last, n = [], "", 0
-    for _ in range(1000):
-        body = {"date": day}
-        if last:
-            body["last_id"] = last
-        r = ctx.seller.post("/v1/finance/accrual/by-day", body)
-        acc = r.get("accruals") or []
-        n += len(acc)
-        rows.extend(parse_day(ctx.code, day, acc))
-        last = r.get("last_id") or ""
-        if not last or not acc:
-            break
-    return rows, n
+def _load_day(ctx, day, excluded):
+    """Не держать в памяти все страницы дня и не занимать запись в БД в ожидании сети."""
+    import json
+    import tempfile
+    from .. import rfbs
+    last, seen, count = "", set(), 0
+    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as tmp:
+        for _ in range(1000):
+            db.checkpoint()
+            body = {"date": day}
+            if last:
+                body["last_id"] = last
+            result = ctx.seller.post("/v1/finance/accrual/by-day", body)
+            acc = result.get("accruals") or []
+            count += len(acc)
+            last = result.get("last_id") or ""
+            rows = rfbs.keep(ctx.code, parse_day(ctx.code, day, acc), excluded=excluded)
+            if not last or not acc:
+                break
+            if last in seen:
+                raise ApiError(0, "Повтор страницы начислений", "/v1/finance/accrual/by-day")
+            seen.add(last)
+            tmp.write(json.dumps(rows, ensure_ascii=False).encode("utf-8") + b"\n")
+            del rows, acc, result
+        else:
+            raise ApiError(0, "Слишком много страниц начислений", "/v1/finance/accrual/by-day")
+
+        tmp.seek(0)
+        c = db.connect()
+        n = 0
+        with db.transaction(c):
+            c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))
+            for page in tmp:
+                db.checkpoint()
+                n += db.upsert("hist_accrual", json.loads(page))
+            n += db.upsert("hist_accrual", rows)
+            db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": count,
+                                    "revision": uuid.uuid4().hex, "mart_pending": 1}])
+        return n
 
 
 def days_to_load(shop, today, settings, date_from=None):
@@ -139,9 +169,10 @@ def run(ctx):
     n, earliest, errors = 0, None, []
     from .. import rfbs
     ex = rfbs.skus(ctx.code)
-    for day in days:
+    for k, day in enumerate(days):
+        step(ctx, k, len(days), "день %s (%d из %d)" % (day, k + 1, len(days)))
         try:
-            rows, cnt = _fetch_day(ctx, day)
+            n += _load_day(ctx, day, ex)
         except ApiError as e:
             if e.no_access:
                 raise
@@ -150,11 +181,11 @@ def run(ctx):
             if len(errors) >= 5 and not n:
                 break
             continue
-        c = db.connect()
-        c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))   # начисление могли пересчитать
-        n += db.upsert("hist_accrual", rfbs.keep(ctx.code, rows, excluded=ex))    # без товаров «только rFBS»
-        db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": cnt}])
         earliest = day
+    # После остановки не пропустить ранее записанные дни за пределами обычного окна.
+    pending = db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=? AND mart_pending=1", (ctx.code,))[0]["d"]
+    if pending:
+        earliest = min(pending, earliest or pending)
     if earliest:
         ctx.extra["mart_from"] = min(earliest, ctx.extra.get("mart_from") or earliest)
     if errors and not n:

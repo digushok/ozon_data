@@ -125,12 +125,10 @@ class LiveMartTest(DataTest):
         self.assertGreater(db.rows("SELECT COUNT(*) n FROM mart_daily_sku")[0]["n"], 0)
 
 
-class ShopLockTest(DataTest):
-    def test_other_shop_runs_while_first_collects(self):
-        """Пока собирается один магазин, другой можно запустить; тот же магазин — нет."""
+class ParallelRunTest(DataTest):
+    def _slow_m1(self, what="products"):
+        """Запуск M1 в потоке, который стоит на первом запросе, пока не отпустят."""
         import threading
-        from ozondata import server
-        self.add_shops(2)
         started, release = threading.Event(), threading.Event()
         mock = MockOzon()
 
@@ -139,17 +137,175 @@ class ShopLockTest(DataTest):
                 started.set()
                 release.wait(20)
             return mock(req, timeout)
-        t = threading.Thread(target=lambda: runner.run("M1", "products", opener=slow, sleep=lambda s: None),
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=runner.run("M1", what, opener=slow, sleep=lambda s: None)),
                              name="slow-M1")
         t.start()
         self.assertTrue(started.wait(20))
+        return t, release, mock, out
+
+    def test_other_shop_runs_while_first_collects(self):
+        """Пока собирается один магазин, другой собирается одновременно, не дожидаясь."""
+        self.add_shops(2)
+        t, release, mock, _ = self._slow_m1()
         self.assertEqual(runner.busy_shops(), ["M1"])
-        self.assertIn("error", server.api_collect({"shop": "M1", "what": "products"}))
-        self.assertIn("error", server.api_collect({"shop": "all", "what": "products"}))
         r = runner.run("M2", "products", opener=mock, sleep=lambda s: None)    # не ждёт M1
         self.assertEqual(r["status"], "ok", r["summary"])
-        self.assertEqual(runner.current()["active"].get("M1") is not None, True)  # состояние M1 не сброшено
+        self.assertTrue(any(k.startswith("M1#") for k in runner.current()["active"]))  # состояние M1 не сброшено
         release.set()
         t.join(30)
         self.assertEqual(runner.busy_shops(), [])
         self.assertIsNone(runner.current()["run_id"])
+
+    def test_same_shop_second_run_while_first_collects(self):
+        """Тот же магазин: второй сбор запускается во время первого; другие шаги идут сразу,
+        шаг, который уже идёт в первом, второй дожидается и не повторяет."""
+        import threading
+        from ozondata import progress, server
+        self.add_shops(1)
+        t, release, mock, out = self._slow_m1("products")
+        orig_bg = server._bg
+        server._bg = lambda name, fn: None          # сам запуск — ниже, с демо-Озоном теста
+        try:
+            res = server.api_collect({"shop": "M1", "what": "prices"})   # больше не «уже идёт сбор»
+        finally:
+            server._bg = orig_bg
+        self.assertNotIn("error", res)
+        self.assertEqual(res["parallel"], ["M1"])
+        r2 = runner.run("M1", "prices", opener=mock, sleep=lambda s: None)  # не ждёт первый сбор
+        self.assertIn(r2["status"], ("ok", "partial"), r2["summary"])
+        self.assertTrue(t.is_alive())                                     # первый ещё стоит
+        # третий — тот же шаг «товары»: дождётся первого и не будет собирать заново
+        out3 = {}
+        t3 = threading.Thread(target=lambda: out3.update(r=runner.run("M1", "products", opener=mock,
+                                                                       sleep=lambda s: None)))
+        t3.start()
+        t3.join(1.0)
+        self.assertTrue(t3.is_alive())                                    # ждёт свой шаг
+        snap = [p for p in progress.snapshot().values() if p["shop"] == "M1"]
+        self.assertGreaterEqual(len(snap), 2)                             # шкала у каждого сбора своя
+        release.set()
+        t.join(30)
+        t3.join(30)
+        self.assertEqual(out["r"]["status"], "ok", out["r"]["summary"])
+        items = out3["r"]["items"]
+        self.assertTrue(items and all(x["outcome"] == "parallel" for x in items), items)
+        self.assertIn("параллельным", out3["r"]["summary"])
+        self.assertEqual(out3["r"]["status"], "ok")
+        self.assertEqual(runner.busy_shops(), [])
+        self.assertEqual(progress.snapshot(), {})
+        self.assertIsNone(runner.current()["run_id"])
+
+    def test_shared_rate_limiter(self):
+        """Два сбора одного магазина делят один ограничитель запросов (лимит Озона — на ключ)."""
+        from ozondata.clients import SellerClient
+        shop = {"code": "M1", "client_id": "777", "api_key": "k"}
+        self.assertIs(SellerClient(shop, 1).limiter, SellerClient(shop, 2).limiter)
+
+
+class StopRunTest(DataTest):
+    def test_stop_button_interrupts_run(self):
+        """«Остановить»: сбор прерывается на следующем запросе, остальные блоки не собираются, запуск — stopped,
+        витрина считается за собранное; другой сбор того же магазина не трогается."""
+        import threading
+        from ozondata import progress, server
+        self.add_shops(1)
+        shops.set_caps("M1", {"seller": True, "premium_pro": True})
+        started, release = threading.Event(), threading.Event()
+        mock = MockOzon()
+
+        def slow(req, timeout=None):      # блоки идут в своих потоках — стоит первый же запрос сбора
+            if not release.is_set():
+                started.set()
+                release.wait(20)
+            return mock(req, timeout)
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=runner.run("M1", "all", opener=slow, sleep=lambda s: None)),
+                             name="slow-M1")
+        t.start()
+        self.assertTrue(started.wait(20))
+        rid = next(p["run_id"] for p in progress.snapshot().values())
+        self.assertEqual(server.api_collect_stop({"run_id": rid})["stopped"], [rid])
+        self.assertIn(rid, server.api_progress(None)["stopping"])
+        release.set()                      # запрос, который уже шёл, заканчивается — дальше не идём
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        r = out["r"]
+        self.assertEqual(r["status"], "stopped", r["summary"])
+        self.assertIn("остановлен", r["summary"])
+        n_all = len(__import__("ozondata.collectors", fromlist=["select"]).select("all"))
+        self.assertLess(len(r["items"]), n_all)                  # дальше блоки не собирались
+        self.assertEqual(db.rows("SELECT status FROM runs WHERE run_id=?", (rid,))[0]["status"], "stopped")
+        self.assertEqual(runner.busy_shops(), [])
+        self.assertEqual(runner.stopping(), [])
+        self.assertEqual(server.api_collect_stop({})["stopped"], [])   # нечего останавливать
+
+    def test_stoppable_sleep(self):
+        import threading
+        from ozondata import http
+        ev = threading.Event()
+        f = http.stoppable(lambda d: None, ev)
+        f(1)
+        f.check()
+        ev.set()
+        with self.assertRaises(http.Stopped):
+            f(1)
+        with self.assertRaises(http.Stopped):
+            http.check_stop(f)
+        g = http.stoppable(__import__("time").sleep, ev)          # настоящая пауза прерывается сразу
+        with self.assertRaises(http.Stopped):
+            g(60)
+
+
+class ParallelCollectorsTest(DataTest):
+    def test_blocks_of_one_shop_run_in_parallel_with_order(self):
+        """Блоки магазина идут одновременно, но «Товары» — раньше всех, «Заказы» — раньше отчёта ЛК и остатков,
+        рекламные блоки — друг за другом; итог тот же, что при сборе по очереди."""
+        import threading
+        import time as _t
+        self.add_shops(1)
+        shops.set_caps("M1", {"seller": True, "premium_pro": True, "ads": True, "ads_cpc": True, "ads_cpo": True})
+        mock, lock = MockOzon(), threading.Lock()
+        first, last, live, peak = {}, {}, set(), [0]
+
+        def opener(req, timeout=None):
+            c = getattr(runner._tl, "collector", None)
+            now = _t.monotonic()
+            with lock:
+                first.setdefault(c, now)
+                live.add(c)
+                peak[0] = max(peak[0], len(live))
+            _t.sleep(0.01)
+            try:
+                return mock(req, timeout)
+            finally:
+                with lock:
+                    last[c] = _t.monotonic()
+                    live.discard(c)
+        r = runner.run("M1", "all", opener=opener, sleep=lambda s: None)
+        self.assertIn(r["status"], ("ok", "partial"), r["summary"])
+        self.assertGreater(peak[0], 1)                                   # блоки шли одновременно
+        for c in first:
+            if c not in ("products", None):
+                self.assertGreaterEqual(first[c], last["products"], c)
+        for c in ("fbo_report", "returns", "stocks_cluster"):
+            if c in first:
+                self.assertGreaterEqual(first[c], last["postings"], c)
+        names = [x["collector"] for x in r["items"]]
+        self.assertEqual(names, [c.name for c in __import__("ozondata.collectors", fromlist=["x"]).select("all")])
+        perf = [c for c in first if c and c.startswith("ad")]
+        spans = sorted((first[c], last[c]) for c in perf)
+        for (a1, b1), (a2, b2) in zip(spans, spans[1:]):
+            self.assertLessEqual(b1, a2 + 0.005)                         # реклама — по очереди
+
+    def test_slow_method_does_not_hold_others(self):
+        """Ожидание метода с паузой 61 с не задерживает остальные запросы того же ключа."""
+        from ozondata import http
+        waits = []
+        lim = http.RateLimiter(20.0, {"/slow": 61})
+        lim.wait("/slow", sleep=lambda d: None)
+        lim.wait("/slow", sleep=lambda d: waits.append(("slow", d)))
+        lim2_waits = []
+        lim.wait("/fast", sleep=lambda d: lim2_waits.append(d))
+        self.assertTrue(waits and waits[0][1] > 55)
+        self.assertTrue(all(d < 1 for d in lim2_waits), lim2_waits)

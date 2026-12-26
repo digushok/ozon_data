@@ -66,7 +66,7 @@ def query(table, date_from=None, date_to=None, shops=None, keep_key=True):
 def _iter(sql, args):
     cur = db.connect().execute(sql, args)
     while True:
-        batch = cur.fetchmany(5000)
+        batch = cur.fetchmany(500)
         if not batch:
             break
         for r in batch:

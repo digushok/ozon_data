@@ -90,6 +90,63 @@ class SupplyTest(DataTest):
         self.assertEqual(len(db.rows("SELECT 1 FROM hist_supply_order_item")), n)
         self.assertEqual(len(db.rows("SELECT 1 FROM hist_supply_order_state WHERE order_id=1")), 2)
 
+    def test_empty_act_not_zero(self):
+        """Акт приёмки ещё пустой — «принято» неизвестно (не 0), заявка не закрыта; акт пришёл — записан и закрыта.
+        Старая запись «принято 0» (до 1.16.1) перепроверяется."""
+        acts = self.oz.supply_acts
+        self.oz.supply_acts = {}
+        self.run_()
+        o = db.rows("SELECT * FROM hist_supply_order WHERE order_id=2")[0]
+        self.assertEqual((o["qty_accepted"], o["is_closed"]), (None, 0))
+        self.assertIsNone(db.rows("SELECT qty_accepted FROM hist_supply_order_item WHERE order_id=2")[0]["qty_accepted"])
+        self.oz.supply_acts = acts
+        self.run_()
+        o = db.rows("SELECT * FROM hist_supply_order WHERE order_id=2")[0]
+        self.assertEqual((o["qty_accepted"], o["is_closed"]), (29, 1))
+        # как писала 1.16.0: принято 0 и закрыта — при следующем сборе запрашивается снова
+        c = db.connect()
+        c.execute("UPDATE hist_supply_order SET qty_accepted=0 WHERE order_id=2")
+        c.execute("UPDATE hist_supply_order_item SET qty_accepted=0 WHERE order_id=2")
+        c.commit()
+        self.oz.bodies.clear()
+        self.run_()
+        got = [i for p, b in self.oz.bodies if p == "/v3/supply-order/get" for i in b["order_ids"]]
+        self.assertIn("2", got)
+        self.assertEqual(db.rows("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")[0]["qty_accepted"], 29)
+
+    def test_act_error_does_not_stop(self):
+        """Ошибка акта (лимит запросов) — заявка сохраняется без «принято», не закрыта, остальные собраны."""
+        self.oz.fail["/v1/supply-order/act/product/get"] = 429
+        self.run_()
+        o = {r["order_id"]: r for r in db.rows("SELECT * FROM hist_supply_order WHERE shop='M1'")}
+        self.assertEqual(set(o), {1, 2, 3})
+        self.assertEqual((o[2]["qty_accepted"], o[2]["is_closed"]), (None, 0))
+        del self.oz.fail["/v1/supply-order/act/product/get"]
+        self.run_()
+        self.assertEqual(db.rows("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")[0]["qty_accepted"], 29)
+
+    def test_act_limit_pauses_acts_and_old_acts_given_up(self):
+        """1.21.1: на «слишком часто» (429) остальные акты — в следующем сборе; акта нет 30+ дней после завершения —
+        заявка закрывается с «принято» неизвестно и больше не запрашивается."""
+        o2 = self.oz.supply_orders[2]
+        self.oz.supply_orders[4] = dict(o2, order_id=4, order_number="2000000004",
+                                        supplies=[dict(o2["supplies"][0], supply_id=40, bundle_id="b-2-0")])
+        self.oz.fail["/v1/supply-order/act/product/get"] = 429
+        self.run_()
+        asked = [b for p, b in self.oz.bodies if p == "/v1/supply-order/act/product/get"]
+        self.assertEqual(len({b["supply_id"] for b in asked}), 1)              # после первого отказа — не спрашиваем
+        del self.oz.fail["/v1/supply-order/act/product/get"]
+        self.oz.supply_acts = {}
+        old = iso(T - timedelta(days=45))
+        for k in (2, 4):
+            self.oz.supply_orders[k] = dict(self.oz.supply_orders[k], state_updated_date=old)
+        self.run_()
+        o = {r["order_id"]: r for r in db.rows("SELECT * FROM hist_supply_order WHERE shop='M1'")}
+        self.assertEqual({(o[k]["qty_accepted"], o[k]["is_closed"]) for k in (2, 4)}, {(None, 1)})
+        self.oz.bodies.clear()
+        self.run_()
+        self.assertFalse([b for p, b in self.oz.bodies if p == "/v1/supply-order/act/product/get"])
+
     def test_read_only(self):
         """Сборщик ничего не создаёт и не меняет в Озоне: только методы чтения."""
         self.run_()
@@ -166,6 +223,24 @@ class ArrivalTest(DataTest):
         self.assertEqual({(r["sku"], r["days_to_stock"]) for r in d["arrival"]}, {(9001, 2), (9003, None)})
         lt = {r["cluster_id"]: r for r in d["lead_time"]}
         self.assertEqual((lt[154]["stock_supplies"], lt[154]["stock_median_days"]), (1, 2.0))
+
+    def test_crossdock_without_storage_warehouse_by_cluster(self):
+        """Кросс-докинг: Озон не даёт склад хранения (только кластер) — рост остатка по всему кластеру поставки."""
+        T3 = T - timedelta(days=3)
+        # кластер размещения 4039 (ID из заявок) ≠ ID кластера в снимке остатков (154): связь — /v1/cluster/list
+        self.oz.supply_orders = {1: supply_order(1, "ACCEPTANCE_AT_STORAGE_WAREHOUSE", iso(T - timedelta(days=6)), 4039,
+                                                 None, None, iso(T3, 7), iso(T3, 8), updated=iso(T3, 8))}
+        runner.run("M1", "supply_orders", opener=self.oz, sleep=NOSLEEP)
+        self.assertEqual(db.rows("SELECT cluster_id, warehouse_ids FROM dim_cluster WHERE macrolocal_cluster_id=4039")[0],
+                         {"cluster_id": 154, "warehouse_ids": "501"})
+        self.assertEqual(db.rows("SELECT cluster_name FROM hist_supply_order")[0]["cluster_name"],
+                         "Москва, МО и Дальние регионы")
+        a = {r["sku"]: r for r in db.rows("SELECT * FROM supply_arrival WHERE shop='M1'")}
+        r = a[9001]
+        self.assertIsNone(r["storage_warehouse_id"])
+        self.assertEqual((r["stock_before"], r["first_rise_date"], r["stocked_date"], r["sold_since"], r["status"]),
+                         (8, (T - timedelta(days=2)).isoformat(), (T - timedelta(days=1)).isoformat(), 3, "в продаже"))
+        self.assertEqual(a[9003]["status"], "приёмка, остаток не вырос")
 
     def test_no_snapshot_before(self):
         db.connect().execute("DELETE FROM snap_stock_cluster WHERE date_msk < ?",
