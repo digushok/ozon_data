@@ -163,6 +163,11 @@ class MockOzon:
         self.bodies.append((path, body))
         if path in self.fail:
             raise _err(req, self.fail[path], "mock failure")
+        if url.hostname == "www.ozon.ru" and path.startswith("/product/"):
+            sku = path.strip("/").split("/")[-1]
+            data = {"@type": "Product", "sku": sku, "name": "Demo",
+                    "offers": {"price": "1250.50", "priceCurrency": "RUB"}}
+            return _Resp(200, ('<script type="application/ld+json">' + json.dumps(data) + '</script>').encode())
         m = re.fullmatch(r"/api/client/statistics/([0-9a-f-]{36})", path)
         if m:
             return _Resp(200, json.dumps(self._report_state(m.group(1))).encode())

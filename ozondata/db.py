@@ -69,7 +69,7 @@ TABLES = [
     ], period="slot"),
     T("raw_responses", "Сырые ответы Озона (указатели на файлы)", "service", "все методы", ["id"], [
         ("id", "INTEGER", "Номер"), SHOP,
-        ("api", "TEXT", "seller, performance или wb_public"),
+        ("api", "TEXT", "seller, performance, ozon_public или wb_public"),
         ("method", "TEXT", "Путь метода, например /v5/product/info/prices"),
         ("http_status", "INTEGER", "HTTP-код ответа"),
         ("file", "TEXT", "Файл относительно папки raw/ (JSON, сжатый gzip)"),
@@ -78,7 +78,7 @@ TABLES = [
     ], period="collected_at"),
     T("probe_results", "Проверка доступа к методам", "service", "пробный режим",
       ["shop", "api", "method"], [
-        SHOP, ("api", "TEXT", "seller, performance или wb_public (открытая карточка WB)"),
+        SHOP, ("api", "TEXT", "seller, performance, ozon_public или wb_public (открытая карточка WB)"),
         ("method", "TEXT", "Путь метода"),
         ("block", "TEXT", "Блок данных (Товары, Цены, …)"),
         ("seq", "INTEGER", "Порядок проверки"),
@@ -729,6 +729,10 @@ TABLES = [
         ("tax", "REAL", "Налог, ₽ (по настройке магазина; с прибыли — без учёта убытков других дней)"),
         ("profit", "REAL", "Чистая прибыль по товару: начислено − себестоимость − реклама − НДС − налог, ₽"),
         ("profit_margin", "REAL", "Рентабельность: прибыль / продажи, %"),
+        ("comp_ozon_count", "INTEGER", "Конкуренты Ozon группы с ценой"),
+        ("comp_ozon_min", "REAL", "Минимальная публичная цена группы на Ozon, ₽"),
+        ("comp_ozon_median", "REAL", "Медиана публичных цен группы на Ozon, ₽"),
+        ("comp_ozon_gap_median", "REAL", "Наша цена к медиане конкурентов Ozon, %"),
         ("comp_wb_count", "INTEGER", "Конкуренты WB группы: сколько с ценой в этот день (последний снимок дня, status=ok, "
                                      "price>0; одинаково для всех SKU группы)"),
         ("comp_wb_min", "REAL", "Минимальная цена конкурентов группы на WB, ₽"),
@@ -844,7 +848,7 @@ TABLES = [
       ["shop", "group_key", "marketplace", "article"], [
         SHOP,
         ("group_key", "TEXT", "Группа SKU (sku_groups.group_key); конкурент задаётся внутри магазина"),
-        ("marketplace", "TEXT", "wb или ozon (цены Ozon-конкурентов пока не собираются)"),
+        ("marketplace", "TEXT", "wb или ozon"),
         ("article", "TEXT", "nm_id на WB или SKU на Ozon"),
         ("url", "TEXT", "Ссылка, которую ввёл пользователь"),
         ("note", "TEXT", "Пометка пользователя"),
@@ -852,12 +856,12 @@ TABLES = [
         ("added_at", "TEXT", "Когда добавлен, UTC"),
         COLLECTED,
     ]),
-    T("snap_competitor_price", "Снимки цен конкурентов на WB (раз в день)", "snapshot",
-      "открытая карточка WB card.wb.ru/cards/v4/detail", ["shop", "group_key", "marketplace", "article", "slot"], [
+    T("snap_competitor_price", "Снимки цен конкурентов на WB и Ozon (раз в день)", "snapshot",
+      "открытые карточки WB и Ozon", ["shop", "group_key", "marketplace", "article", "slot"], [
         SHOP,
         ("group_key", "TEXT", "Группа SKU, как в dim_competitor"),
-        ("marketplace", "TEXT", "wb"),
-        ("article", "TEXT", "nm_id на WB"),
+        ("marketplace", "TEXT", "wb или ozon"),
+        ("article", "TEXT", "nm_id WB или SKU Ozon"),
         ("slot", "TEXT", "Слот снимка по Москве, YYYY-MM-DDTHH:MM"),
         ("snapshot_at", "TEXT", "Фактическое время снимка, UTC"),
         ("date_msk", "TEXT", "Дата снимка по Москве"),
@@ -869,11 +873,11 @@ TABLES = [
         ("in_stock", "INTEGER", "Остаток, шт., если есть в ответе; 0 — нет в наличии"),
         ("rating", "REAL", "Рейтинг товара"),
         ("feedbacks", "INTEGER", "Число отзывов"),
-        ("status", "TEXT", "ok, not_found (карточки нет), error (WB не ответил)"),
+        ("status", "TEXT", "ok, not_found (карточки нет), error, blocked, limited, no_price, wrong_sku, out_of_stock"),
         COLLECTED,
     ], period="date_msk", indexes=[("shop", "group_key", "date_msk")],
       note="Цены WB в ответе — в копейках, в таблице — в рублях. Медиана и минимум по группе — в mart_daily_sku "
-           "(comp_wb_*)."),
+           "(comp_wb_* и comp_ozon_*)."),
 
     # ---------------- журнал событий и скидка Озона ----------------
     T("events", "Журнал событий: что менялось у товаров, групп и магазина", "derived",

@@ -12,6 +12,7 @@ import traceback
 from dataclasses import dataclass, field
 
 from . import collectors, config, db, progress, shops
+from .ozon_card import OzonCardClient
 from .clients import PerformanceClient, SellerClient, WbClient
 from .http import ApiError, Stopped, stoppable, interruptible_io
 
@@ -33,7 +34,7 @@ AFTER = {
     "supply_orders": ["stocks_cluster"],     # остаток на складе назначения — из snap_stock_cluster
 }
 # блоки одной «полосы» — друг за другом: рекламный API строит отчёты по очереди и выдаёт токен на аккаунт
-LANES = {"performance": "performance", "wb_public": "wb"}
+LANES = {"performance": "performance", "wb_public": "wb", "ozon_public": "ozon"}
 PARALLEL_FRESH = 1800   # с: шаг, собранный параллельным запуском не раньше этого, не повторяется
 _locks_guard = threading.Lock()
 _col_locks = {}                  # (магазин, сборщик) → замок
@@ -132,6 +133,8 @@ class Ctx:
     wb: object = None          # открытая карточка WB (сборщики с api='wb_public')
     pkey: str = None           # ключ шкалы этого запуска («M1#12»): у магазина может идти несколько сборов
 
+    ozon_card: object = None
+
     def step(self, done=None, total=None, text=""):
         """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись.
         Блоки идут параллельно — шаг шкалы берётся по потоку (какой блок в нём идёт)."""
@@ -153,7 +156,7 @@ def _work_for(chosen, schedule=None):
     sources = {
         "mart": {"prices", "price_details", "fbo_report", "returns", "analytics", "local_sale",
                  "ads_campaigns", "ads_cpc_sku", "ads_cpo", "ozon_actions", "pricing_strategy",
-                 "seller_rating", "finance", "content_rating", "reviews", "questions", "competitors_wb"},
+                 "seller_rating", "finance", "content_rating", "reviews", "questions", "competitors_wb", "competitors_ozon"},
         "cost": {"prices"},
         "events": {"prices", "fbo_report", "ozon_actions", "ads_campaigns", "ads_bids",
                    "ads_cpo", "ads_cpc_sku", "competitors_wb"},
@@ -230,9 +233,10 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
         ctx = dataclasses.replace(base, seller=SellerClient(shop, run_id, opener=opener, sleep=sleep),
                                   perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep),
+                                  ozon_card=OzonCardClient(opener=opener, sleep=sleep),
                                   wb=WbClient(shop, run_id, opener=opener, sleep=sleep))
-        made.extend([ctx.seller, ctx.perf, ctx.wb])
-        client = {"performance": ctx.perf, "wb_public": ctx.wb}.get(c.api, ctx.seller)
+        made.extend([ctx.seller, ctx.perf, ctx.wb, ctx.ozon_card])
+        client = {"performance": ctx.perf, "wb_public": ctx.wb, "ozon_public": ctx.ozon_card}.get(c.api, ctx.seller)
         _tl.collector = c.name
         t0 = time.monotonic()
         row = {"run_id": run_id, "shop": code, "collector": c.name,

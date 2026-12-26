@@ -180,6 +180,17 @@ def run(shop, opener=None, save_raw=True, on_step=None):
         caps["analytics_full"] = True
 
     # ---- открытая карточка WB (цены конкурентов) ----
+    from .ozon_card import OzonCardClient
+    caps["ozon_public"] = False
+    sample = db.rows("""SELECT article FROM dim_competitor WHERE shop=? AND marketplace='ozon'
+                        AND COALESCE(active,1)=1 LIMIT 1""", (code,))
+    if sample:
+        status = OzonCardClient(opener=opener).detail(sample[0]["article"])["status"]
+        ok = status == "ok"
+        caps["ozon_public"] = ok
+        record("ozon_public", "Конкуренты Ozon", "www.ozon.ru/product/", "ok" if ok else "skipped",
+               200 if ok else None, "Публичная карточка Ozon: " + status)
+
     caps["wb_public"] = False
     wb = WbClient(shop, opener=opener, save_raw=save_raw)
     arts = db.rows("SELECT article FROM dim_competitor WHERE marketplace='wb' ORDER BY shop=? DESC LIMIT 1", (code,))

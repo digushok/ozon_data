@@ -87,6 +87,10 @@ METRICS = [
     ("conv_tocart", "Конверсия в корзину, %", "pct", "avg"),
     ("position_category", "Позиция в поиске и каталоге", "num", "avg"),
     ("price_changes", "Смен цены за день", "int", "sum"),
+    ("comp_ozon_median", "Конкуренты Ozon: медиана цен группы, ₽", "rub", "avg"),
+    ("comp_ozon_min", "Конкуренты Ozon: минимальная цена группы, ₽", "rub", "avg"),
+    ("comp_ozon_gap_median", "Наша цена к медиане конкурентов Ozon, %", "pct", "avg"),
+    ("comp_ozon_count", "Конкуренты Ozon: сколько с ценой", "num", "avg"),
     ("comp_wb_median", "Конкуренты WB: медиана цен группы, ₽", "rub", "avg"),
     ("comp_wb_min", "Конкуренты WB: минимальная цена группы, ₽", "rub", "avg"),
     ("comp_wb_gap_median", "Наша цена к медиане конкурентов WB, %", "pct", "avg"),
@@ -163,6 +167,9 @@ THEMES = [
         ("premium_share", "Покупатели с Premium", 0), ("shop_review_avg", "Оценка товаров магазина", 1),
         ("questions_total", "Вопросов всего", 0), ("shop_price_green", "Рейтинг: выгодные цены", 1),
         ("paid_known_share", "Известна цена покупателя", 0), ("card_age_days", "Возраст карточки, дней", 0)]),
+    ("Конкуренты Ozon", [
+        ("comp_ozon_median", "Медиана цен", 0), ("comp_ozon_min", "Минимальная цена", 0),
+        ("comp_ozon_gap_median", "Наша цена к медиане", 0), ("comp_ozon_count", "Конкурентов с ценой", 0)]),
     ("Конкуренты WB", [
         ("comp_wb_median", "Медиана цен", 0), ("comp_wb_min", "Минимальная цена", 0),
         ("comp_wb_gap_median", "Наша цена к медиане", 0), ("comp_wb_count", "Конкурентов с ценой", 0),
@@ -412,20 +419,22 @@ def _period(shop, date_from, date_to, history):
         r.update(vals)
 
     # ---- конкуренты WB: по группе за день, одинаково в каждый SKU группы ----
-    comp = competitors.daily_stats(shop, date_from, date_to)
-    if comp:
-        members = defaultdict(list)
-        for r in db.rows("SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,)):
-            members[r["group_key"]].append(r["sku"])
-        for (g, d), st in comp.items():
-            skus = [s for s in members.get(g, []) if (s, d) in rows] or members.get(g, [])
-            for sku in skus:
-                x = rows[(sku, d)]
-                ours = x.get("customer_price_eod") or x.get("seller_price_eod")
-                x.update({"comp_wb_count": st["count"], "comp_wb_min": st["min"], "comp_wb_median": st["median"],
-                          "comp_wb_in_stock": st["in_stock"],
-                          "comp_wb_gap_median": round((ours / st["median"] - 1) * 100, 2)
-                          if ours and st["median"] else None})
+    for marketplace in competitors.MARKETPLACES:
+        comp = competitors.daily_stats(shop, date_from, date_to, marketplace)
+        if comp:
+            members = defaultdict(list)
+            for r in db.rows("SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,)):
+                members[r["group_key"]].append(r["sku"])
+            for (g, d), st in comp.items():
+                skus = [s for s in members.get(g, []) if (s, d) in rows] or members.get(g, [])
+                for sku in skus:
+                    x = rows[(sku, d)]
+                    ours = x.get("customer_price_eod") or x.get("seller_price_eod")
+                    if marketplace == "wb":
+                        x["comp_wb_in_stock"] = st["in_stock"]
+                    x.update({f"comp_{marketplace}_count": st["count"], f"comp_{marketplace}_min": st["min"], f"comp_{marketplace}_median": st["median"],
+                              f"comp_{marketplace}_gap_median": round((ours / st["median"] - 1) * 100, 2)
+                              if ours and st["median"] else None})
     stock_ch = competitors.in_stock_change(shop, date_from, date_to)
     if stock_ch:
         members = defaultdict(list)

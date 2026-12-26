@@ -127,10 +127,10 @@ const chip = (st) => { const [c, t] = STATUS[st] || ["plain", st || "—"]; retu
 const CAPS = [
   ["seller", "Seller API"], ["premium", "Premium"], ["premium_plus", "Premium Plus"], ["premium_pro", "Premium Pro"],
   ["analytics_full", "Полная аналитика"], ["reviews", "Отзывы"], ["questions", "Вопросы"], ["ads", "Реклама"], ["ads_cpc", "Оплата за клик"],
-  ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"], ["wb_public", "Карточки WB"],
+  ["ads_cpo", "Оплата за заказ"], ["ads_banner", "Баннеры"], ["wb_public", "Карточки WB"], ["ozon_public", "Карточки Ozon"],
 ];
-const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_wb: "Цены конкурентов WB", reviews: "Отзывы на товары", questions: "Вопросы покупателей", pricing_strategy: "Стратегии цен Озона" };
-const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Цены конкурентов WB", reviews: "Отзывы и вопросы покупателей (подписка «Управление отзывами» / Premium Pro / Premium Plus)" };
+const COLLECTOR_TITLES = { price_details: "Цена покупателя", postings: "Заказы", ads_campaigns: "Реклама: кампании", ads_cpc_sku: "Реклама: оплата за клик", ads_cpo: "Реклама: оплата за заказ", stocks_cluster: "Остатки по кластерам", local_sale: "Локальность продаж", ozon_actions: "Акции Озона", seller_rating: "Рейтинг продавца", content_rating: "Контент-рейтинг", competitors_ozon: "Цены конкурентов Ozon", competitors_wb: "Цены конкурентов WB", reviews: "Отзывы на товары", questions: "Вопросы покупателей", pricing_strategy: "Стратегии цен Озона" };
+const GROUP_TITLES = { all: "Всё", products: "Товары и SKU", prices: "Цены и индекс цен", analytics: "Аналитика продаж", ads: "Реклама", orders: "Заказы", finance: "Финансы (начисления)", stocks: "Остатки и локальность", actions: "Акции Озона", rating: "Рейтинг продавца и карточек", competitors: "Конкуренты WB и Ozon", reviews: "Отзывы и вопросы покупателей (подписка «Управление отзывами» / Premium Pro / Premium Plus)" };
 
 // ---------------- вкладки ----------------
 $$(".tabs button[data-tab], .mnav button").forEach((b) => b.addEventListener("click", () => { openMenu(false); moreMenu(false); showTab(b.dataset.tab); }));
@@ -631,11 +631,10 @@ function renderGroups() {
 }
 
 // ---------------- конкуренты группы ----------------
-// В карточке группы: ссылки или артикулы WB похожих товаров. Программа каждый день сохраняет их цены
-// (медиана и минимум по группе — в «Аналитике»). Конкуренты на Ozon хранятся, но цены их не собираются.
+// Конкуренты по площадкам
 const CMP = { key: null, data: null };
 const fmtRub = (v) => (v == null ? "—" : Math.round(v).toLocaleString("ru-RU") + " ₽");
-const CMP_ST = { ok: ["ok", "ok"], not_found: ["warn", "нет карточки"], error: ["err", "ошибка WB"] };
+const CMP_ST = { ok: ["ok", "ok"], not_found: ["warn", "нет карточки"], error: ["err", "ошибка запроса"], blocked: ["warn", "доступ ограничен"], limited: ["warn", "лимит запросов"], no_price: ["warn", "цена недоступна"], wrong_sku: ["warn", "другая карточка"], out_of_stock: ["warn", "нет в наличии"] };
 
 async function loadComp(force) {
   const box = $("#grpComp");
@@ -656,8 +655,7 @@ function renderComp() {
   const items = (CMP.data && CMP.data.items) || [];
   const row = (c) => {
     const l = c.last, w = c.week_ago;
-    const st = !c.collect ? `<span class="chip plain">сбор цен Ozon не подключён</span>`
-      : !l ? `<span class="chip plain">ещё не собиралось</span>`
+    const st = !l ? `<span class="chip plain">ещё не собиралось</span>`
       : (([k, t]) => `<span class="chip ${k}">${esc(t)}</span>`)(CMP_ST[l.status] || ["plain", l.status]);
     const name = (l && l.name) || c.note || "";
     const link = c.url || (c.marketplace === "wb" ? `https://www.wildberries.ru/catalog/${c.article}/detail.aspx` : `https://www.ozon.ru/product/${c.article}/`);
@@ -673,23 +671,29 @@ function renderComp() {
       <td class="r nowrap"><span class="link small cmp-pause">${c.active ? "Пауза" : "Включить"}</span><br><span class="link small muted cmp-del" title="Удалить вместе с историей цен">Удалить</span></td>
     </tr>`;
   };
-  const ok = items.filter((c) => c.active && c.last && c.last.status === "ok" && c.last.price > 0).map((c) => c.last.price).sort((a, b) => a - b);
-  const med = ok.length ? (ok.length % 2 ? ok[(ok.length - 1) / 2] : (ok[ok.length / 2 - 1] + ok[ok.length / 2]) / 2) : null;
+  function summary(mp, label) {
+    const prices = items.filter(c => c.marketplace === mp && c.active && c.last?.status === "ok" && c.last.price > 0)
+      .map(c => c.last.price).sort((a,b) => a-b);
+    if (!prices.length) return label + " — нет цен";
+    const mid = Math.floor(prices.length / 2);
+    const median = prices.length % 2 ? prices[mid] : (prices[mid - 1] + prices[mid]) / 2;
+    return label + " · с ценой " + prices.length + " · медиана " + fmtRub(median) + " · минимум " + fmtRub(prices[0]);
+  }
   $("#grpComp").innerHTML = `<div class="gb-comp-h"><h3>Конкуренты</h3>
-      <span class="muted small">${ok.length ? `WB: ${ok.length} с ценой · медиана ${fmtRub(med)} · минимум ${fmtRub(ok[0])}` : "Цены WB собираются раз в день вместе с ежедневным сбором"}</span></div>
-    <div class="cmp-add"><input id="cmpIn" placeholder="Ссылка wildberries.ru/catalog/… или артикул WB" autocomplete="off">
+      <span class="muted small">${summary("ozon", "Ozon")}<br>${summary("wb", "WB")}</span></div>
+    <div class="cmp-add"><select id="cmpMarket" aria-label="Площадка для номера товара"><option value="wb">WB</option><option value="ozon">Ozon</option></select><input id="cmpIn" placeholder="Ссылка Ozon или WB, SKU Ozon или артикул WB" autocomplete="off">
       <input id="cmpNote" placeholder="Пометка (необязательно)" autocomplete="off">
       <button class="btn primary small" id="cmpAdd">Добавить</button></div>
     ${items.length ? `<div style="overflow-x:auto"><table class="grid cmp"><thead><tr><th>Товар</th><th class="r">Цена</th><th>Дата</th><th>Статус</th><th class="r">7 дней назад</th><th></th></tr></thead><tbody>${items.map(row).join("")}</tbody></table></div>`
-      : `<div class="muted small pad">Конкурентов пока нет — добавьте 5–15 похожих товаров на WB: по их ценам считаются медиана и минимум группы.</div>`}`;
+      : `<div class="muted small pad">Конкурентов пока нет — добавьте 5–15 похожих товаров на Ozon или WB: по их ценам считаются медиана и минимум группы.</div>`}`;
 }
 
 $("#grpComp").addEventListener("click", async (e) => {
   if (e.target.id === "cmpAdd") {
     const input = $("#cmpIn").value.trim(); if (!input) return;
     try {
-      const r = await api("/api/competitor/save", { shop: GR.shop, group: GR.cur, input, note: $("#cmpNote").value });
-      toast(r.existed ? `Уже был в списке: ${r.article}` : r.marketplace === "wb" ? `Добавлен WB ${r.article} — цена появится после ежедневного сбора` : `Добавлен Ozon ${r.article} — сбор цен Ozon не подключён`);
+      const r = await api("/api/competitor/save", { shop: GR.shop, group: GR.cur, input, marketplace: $("#cmpMarket").value, note: $("#cmpNote").value });
+      toast(r.existed ? `Уже был в списке: ${r.article}` : r.marketplace === "wb" ? `Добавлен WB ${r.article} — цена появится после ежедневного сбора` : `Добавлен Ozon ${r.article} — цена после ежедневного сбора, если доступна публично`);
       loadComp(true);
     } catch (err) { toast(err.message, true); }
     return;

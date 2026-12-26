@@ -53,20 +53,43 @@ class CollectTest(DataTest):
         wb_calls = [c for c in m.calls if c.startswith("/cards/")]
         self.assertEqual(len(wb_calls), 1, "nm_id нескольких магазинов — одним запросом")
         n1 = db.counts()["snap_competitor_price"]
-        self.assertEqual(n1, 5)          # 4 WB у M1 + 1 у M2; Ozon-конкурент не собирается
+        self.assertEqual(n1, 6)
         runner.run("all", "competitors", opener=MockOzon(), sleep=NOSLEEP, slot=r1["slot"])
         self.assertEqual(db.counts()["snap_competitor_price"], n1, "повторный сбор не плодит дубли")
         st = {r["article"]: r for r in db.rows("SELECT * FROM snap_competitor_price WHERE shop='M1'")}
         self.assertEqual(st["999999"]["status"], "not_found")
         self.assertEqual(st["100001"]["status"], "ok")
         self.assertEqual(st["100001"]["price"], 799.0)
-        self.assertNotIn("5555555", st)
+        self.assertEqual(st["5555555"]["price"], 1250.5)
+        self.assertEqual(st["5555555"]["marketplace"], "ozon")
+        day = st["5555555"]["date_msk"]
+        stats = competitors.daily_stats("M1", marketplace="ozon")
+        self.assertEqual(stats[self.group, day]["median"], 1250.5)
+        self.assertEqual(stats[self.group, day]["count"], 1)
         # пауза — больше не собирается
         competitors.set_active("M1", self.group, "wb", "100002", False)
         self.assertNotIn("100002", [r["article"] for r in competitors.active_wb("M1")])
         lst = {c["article"]: c for c in competitors.listing("M1", self.group)}
         self.assertEqual(lst["100001"]["last"]["price"], 799.0)
-        self.assertFalse(lst["5555555"]["collect"])
+        self.assertTrue(lst["5555555"]["collect"])
+
+    def test_public_ozon(self):
+        from ozondata.ozon_card import parse_card
+        html = """<div id="state-webPrice-1" data-state='{&quot;price&quot;:&quot;1 299 ₽&quot;}'></div>"""
+        self.assertEqual(parse_card(html, "123")["price"], 1299)
+        self.assertEqual(parse_card("captcha", "123")["status"], "no_price")
+        other = '<link rel="canonical" href="https://www.ozon.ru/product/456/">'
+        self.assertEqual(parse_card(other + html, "123")["status"], "wrong_sku")
+        m = MockOzon(fail={"/product/5555555/": 403})
+        runner.run("M1", "competitors", opener=m, sleep=NOSLEEP)
+        row = db.rows("SELECT * FROM snap_competitor_price WHERE marketplace='ozon'")[0]
+        self.assertEqual(row["status"], "blocked")
+        self.assertIsNone(row["price"])
+        self.assertFalse(competitors.daily_stats("M1", marketplace="ozon"))
+        competitors.set_active("M1", self.group, "ozon", "5555555", False)
+        m = MockOzon()
+        runner.run("M1", "competitors", opener=m, sleep=NOSLEEP)
+        self.assertNotIn("/product/5555555/", m.calls)
 
     def test_v2_fallback(self):
         m = MockOzon()
@@ -113,6 +136,21 @@ class MartEventTest(DataTest):
         self.d2 = (config.now_msk().date().fromordinal(config.now_msk().date().toordinal() - 1)).isoformat()
         db.upsert("snap_price", [{"shop": "M1", "slot": self.d2 + "T06:00", "snapshot_at": self.d2 + "T03:00:00Z",
                                   "date_msk": self.d2, "product_id": 1, "sku": 1, "marketing_seller_price": 1100}])
+
+    def test_marketplaces_are_separate(self):
+        self._snap(self.d2, [700, 900])
+        db.upsert("snap_competitor_price", [
+            {"shop": "M1", "group_key": "G1", "article": str(100 + i), "marketplace": "ozon",
+             "slot": self.d2 + "T06:00", "snapshot_at": self.d2 + "T03:00:00Z",
+             "date_msk": self.d2, "price": price, "status": "ok"}
+            for i, price in enumerate([900, 1100])])
+        mart.rebuild("M1")
+        row = db.rows("SELECT * FROM mart_daily_sku WHERE shop='M1' AND sku=1 AND date_msk=?", (self.d2,))[0]
+        self.assertEqual(row["comp_wb_median"], 800)
+        self.assertEqual(row["comp_ozon_median"], 1000)
+        self.assertEqual(row["comp_ozon_min"], 900)
+        self.assertEqual(row["comp_ozon_gap_median"], 10)
+        self.assertEqual(row["comp_ozon_count"], 2)
 
     def test_mart_median_min(self):
         self._snap(self.d1, [1000, 800, 1200, None])
