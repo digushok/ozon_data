@@ -936,6 +936,10 @@
 | `comp_wb_median` | REAL | Медиана цен конкурентов группы на WB, ₽ |
 | `comp_wb_in_stock` | INTEGER | Сколько из этих конкурентов WB в наличии |
 | `comp_wb_gap_median` | REAL | Наша цена к медиане конкурентов WB, % = (customer_price_eod или seller_price_eod) / comp_wb_median − 1 |
+| `comp_ozon_count` | INTEGER | Конкуренты Ozon группы: сколько с действующей ценой в этот день (цену вписывает продавец, она действует 7 дней) |
+| `comp_ozon_min` | REAL | Минимальная цена конкурентов группы на Ozon, ₽ |
+| `comp_ozon_median` | REAL | Медиана цен конкурентов группы на Ozon, ₽ |
+| `comp_ozon_gap_median` | REAL | Наша цена к медиане конкурентов Ozon, % = (customer_price_eod или seller_price_eod) / comp_ozon_median − 1 |
 | `action_days` | INTEGER | Сколько дней подряд (включая этот) товар участвует в акциях Озона по снимкам snap_action_product; 0 — акции собирались, товара в них нет |
 | `boost_max` | REAL | Максимальный бустинг товара в акциях Озона за день (current_boost), % |
 | `elastic_boost` | INTEGER | 1 — товар в акции «Эластичный бустинг» (название или тип акции содержит «эластичн»/ELASTIC или у товара есть границы цены price_min/max_elastic) |
@@ -1034,7 +1038,7 @@
 |---|---|---|
 | `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
 | `group_key` | TEXT | Группа SKU (sku_groups.group_key); конкурент задаётся внутри магазина |
-| `marketplace` | TEXT | wb или ozon (цены Ozon-конкурентов пока не собираются) |
+| `marketplace` | TEXT | wb или ozon (цены Ozon вписывает пользователь) |
 | `article` | TEXT | nm_id на WB или SKU на Ozon |
 | `url` | TEXT | Ссылка, которую ввёл пользователь |
 | `note` | TEXT | Пометка пользователя |
@@ -1042,10 +1046,10 @@
 | `added_at` | TEXT | Когда добавлен, UTC |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
-## `snap_competitor_price` — Снимки цен конкурентов на WB (раз в день)
+## `snap_competitor_price` — Снимки цен конкурентов: WB (раз в день) и Ozon (вручную)
 
 - Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
-- Источник: `открытая карточка WB card.wb.ru/cards/v4/detail`
+- Источник: `WB: открытая карточка card.wb.ru/cards/v4/detail; Ozon: ввод пользователя`
 - Ключ (повтор не создаёт дублей): `shop + group_key + marketplace + article + slot`
 - Период при выгрузке: по колонке `date_msk`
 - Цены WB в ответе — в копейках, в таблице — в рублях. Медиана и минимум по группе — в mart_daily_sku (comp_wb_*).
@@ -1054,8 +1058,8 @@
 |---|---|---|
 | `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
 | `group_key` | TEXT | Группа SKU, как в dim_competitor |
-| `marketplace` | TEXT | wb |
-| `article` | TEXT | nm_id на WB |
+| `marketplace` | TEXT | wb или ozon |
+| `article` | TEXT | nm_id на WB или SKU на Ozon |
 | `slot` | TEXT | Слот снимка по Москве, YYYY-MM-DDTHH:MM |
 | `snapshot_at` | TEXT | Фактическое время снимка, UTC |
 | `date_msk` | TEXT | Дата снимка по Москве |

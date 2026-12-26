@@ -707,6 +707,12 @@ TABLES = [
         ("comp_wb_in_stock", "INTEGER", "Сколько из этих конкурентов WB в наличии"),
         ("comp_wb_gap_median", "REAL", "Наша цена к медиане конкурентов WB, % = (customer_price_eod или "
                                        "seller_price_eod) / comp_wb_median − 1"),
+        ("comp_ozon_count", "INTEGER", "Конкуренты Ozon группы: сколько с действующей ценой в этот день (цену вписывает "
+                                       "продавец, она действует 7 дней)"),
+        ("comp_ozon_min", "REAL", "Минимальная цена конкурентов группы на Ozon, ₽"),
+        ("comp_ozon_median", "REAL", "Медиана цен конкурентов группы на Ozon, ₽"),
+        ("comp_ozon_gap_median", "REAL", "Наша цена к медиане конкурентов Ozon, % = (customer_price_eod или "
+                                         "seller_price_eod) / comp_ozon_median − 1"),
         # ---- с версии 1.6.0: акции, состав оплаты, корзины, доставка, карточка, рынок ----
         ("action_days", "INTEGER", "Сколько дней подряд (включая этот) товар участвует в акциях Озона по снимкам "
                                    "snap_action_product; 0 — акции собирались, товара в них нет"),
@@ -797,7 +803,7 @@ TABLES = [
       ["shop", "group_key", "marketplace", "article"], [
         SHOP,
         ("group_key", "TEXT", "Группа SKU (sku_groups.group_key); конкурент задаётся внутри магазина"),
-        ("marketplace", "TEXT", "wb или ozon (цены Ozon-конкурентов пока не собираются)"),
+        ("marketplace", "TEXT", "wb или ozon (цены Ozon вписывает пользователь)"),
         ("article", "TEXT", "nm_id на WB или SKU на Ozon"),
         ("url", "TEXT", "Ссылка, которую ввёл пользователь"),
         ("note", "TEXT", "Пометка пользователя"),
@@ -805,12 +811,12 @@ TABLES = [
         ("added_at", "TEXT", "Когда добавлен, UTC"),
         COLLECTED,
     ]),
-    T("snap_competitor_price", "Снимки цен конкурентов на WB (раз в день)", "snapshot",
-      "открытая карточка WB card.wb.ru/cards/v4/detail", ["shop", "group_key", "marketplace", "article", "slot"], [
+    T("snap_competitor_price", "Снимки цен конкурентов: WB (раз в день) и Ozon (вручную)", "snapshot",
+      "WB: открытая карточка card.wb.ru/cards/v4/detail; Ozon: ввод пользователя", ["shop", "group_key", "marketplace", "article", "slot"], [
         SHOP,
         ("group_key", "TEXT", "Группа SKU, как в dim_competitor"),
-        ("marketplace", "TEXT", "wb"),
-        ("article", "TEXT", "nm_id на WB"),
+        ("marketplace", "TEXT", "wb или ozon"),
+        ("article", "TEXT", "nm_id на WB или SKU на Ozon"),
         ("slot", "TEXT", "Слот снимка по Москве, YYYY-MM-DDTHH:MM"),
         ("snapshot_at", "TEXT", "Фактическое время снимка, UTC"),
         ("date_msk", "TEXT", "Дата снимка по Москве"),

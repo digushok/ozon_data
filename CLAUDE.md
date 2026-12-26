@@ -18,6 +18,8 @@
   `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
+- Конкуренты Ozon — тот же список; цену вписывает пользователь (`competitors.set_price`, действует 7 дней,
+  `manual_stats` → `comp_ozon_*`): открытого API с ценами чужих товаров нет.
 - Резервная копия («Скачать всю базу») — `ozondata/backup.py` (`/download/backup?parts=…`, временные файлы
   `exports/backup_tmp_*`); новый файл в папке данных — новая часть в `backup.PARTS`.
 - Наблюдения источников — `source_observation` (пишет `runner.observe`; data/empty/missing/no_access), сводка —

@@ -92,6 +92,10 @@ METRICS = [
     ("comp_wb_count", "Конкуренты WB: сколько с ценой", "num", "avg"),
     ("comp_wb_in_stock", "Конкуренты WB: сколько в наличии", "num", "avg"),
     ("comp_wb_in_stock_change", "Конкуренты WB: изменение числа в наличии за сутки", "num", "sum"),
+    ("comp_ozon_median", "Конкуренты Ozon: медиана цен группы, ₽", "rub", "avg"),
+    ("comp_ozon_min", "Конкуренты Ozon: минимальная цена группы, ₽", "rub", "avg"),
+    ("comp_ozon_gap_median", "Наша цена к медиане конкурентов Ozon, %", "pct", "avg"),
+    ("comp_ozon_count", "Конкуренты Ozon: сколько с ценой", "num", "avg"),
     # ---- с 1.6.0 ----
     ("action_days", "Дней подряд в акциях Озона", "num", "avg"),
     ("boost_max", "Бустинг в акциях Озона (макс. за день), %", "pct", "avg"),
@@ -343,6 +347,19 @@ def rebuild(shop, date_from=None, date_to=None):
                 x.update({"comp_wb_count": st["count"], "comp_wb_min": st["min"], "comp_wb_median": st["median"],
                           "comp_wb_in_stock": st["in_stock"],
                           "comp_wb_gap_median": round((ours / st["median"] - 1) * 100, 2)
+                          if ours and st["median"] else None})
+    comp = competitors.manual_stats(shop, date_from, date_to)
+    if comp:
+        members = defaultdict(list)
+        for r in db.rows("SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,)):
+            members[r["group_key"]].append(r["sku"])
+        for (g, d), st in comp.items():
+            for sku in [s for s in members.get(g, []) if (s, d) in rows] or members.get(g, []):
+                x = rows[(sku, d)]
+                ours = x.get("customer_price_eod") or x.get("seller_price_eod")
+                x.update({"comp_ozon_count": st["count"], "comp_ozon_min": st["min"],
+                          "comp_ozon_median": st["median"],
+                          "comp_ozon_gap_median": round((ours / st["median"] - 1) * 100, 2)
                           if ours and st["median"] else None})
     stock_ch = competitors.in_stock_change(shop, date_from, date_to)
     if stock_ch:
