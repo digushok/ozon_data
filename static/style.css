@@ -562,6 +562,7 @@ table.cmp .nm { max-width: 320px; overflow: hidden; text-overflow: ellipsis; whi
 table.cmp tr.dim { opacity: .55; }
 table.cmp .cmp-note { width: 100%; max-width: 320px; margin-top: 4px; font-size: 12px; padding: 2px 6px; }
 table.cmp .nowrap { white-space: nowrap; }
+table.cmp .cmp-price { width: 90px; text-align: right; padding: 2px 6px; }
 
 /* шкала хода: сбор, проверка доступа, резервная копия */
 /* ===== Единая шкала прогресса — одинаковая во всех программах Ozon (Поставки, Статистика, Аналитика, Характеристики) =====

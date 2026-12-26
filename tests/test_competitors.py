@@ -1,4 +1,6 @@
 """Конкуренты WB: список, сбор с открытой карточки (мок), витрина comp_wb_*, событие competitor_price."""
+from datetime import date
+
 from tests.base import DataTest
 from ozondata import competitors, config, db, events, mart, probe, runner, shops
 from ozondata.clients import WbClient
@@ -159,3 +161,43 @@ class MartEventTest(DataTest):
         m = MockOzon()
         got = WbClient({"code": "M1"}, opener=m, sleep=NOSLEEP).detail([100001, 100004, 1])
         self.assertEqual(sorted(p["id"] for p in got), [100001, 100004])
+
+
+class OzonManualTest(DataTest):
+    def setUp(self):
+        super().setUp()
+        self.add_shops(1)
+        db.upsert("dim_sku", [{"shop": "M1", "sku": 1, "product_id": 1, "offer_id": "A1"}])
+        db.upsert("sku_groups", [{"shop": "M1", "sku": 1, "group_key": "G1", "source": "manual"}])
+        competitors.save("M1", "G1", "5555555", marketplace="ozon")
+
+    def test_price_and_mart(self):
+        self.assertEqual(competitors.set_price("M1", "G1", "5555555", "1 290,50 ₽")["price"], 1290.5)
+        competitors.set_price("M1", "G1", "5555555", 1300)          # тот же день — замена
+        self.assertEqual(db.counts()["snap_competitor_price"], 1)
+        item = competitors.listing("M1", "G1")[0]
+        self.assertEqual((item["last"]["price"], item["stale"]), (1300, False))
+        mart.rebuild("M1")
+        r = db.rows("SELECT * FROM mart_daily_sku WHERE shop='M1' AND comp_ozon_count IS NOT NULL")
+        self.assertEqual([(x["comp_ozon_median"], x["comp_ozon_count"]) for x in r], [(1300, 1)])
+        self.assertIsNone(r[0]["comp_wb_median"], "цены Ozon не смешиваются с WB")
+
+    def test_price_lasts_seven_days(self):
+        d = config.now_msk().date()
+        old = date.fromordinal(d.toordinal() - 20).isoformat()
+        db.upsert("snap_competitor_price", [{"shop": "M1", "group_key": "G1", "marketplace": "ozon",
+                                             "article": "5555555", "slot": old + "T00:00", "date_msk": old,
+                                             "price": 900, "status": "ok"}])
+        st = competitors.manual_stats("M1")
+        self.assertEqual(len(st), competitors.MANUAL_DAYS)
+        self.assertNotIn(("G1", d.isoformat()), st)
+        self.assertTrue(competitors.listing("M1", "G1")[0]["stale"])
+
+    def test_bad_input(self):
+        for bad in ("", "abc", "0", "-5", "nan"):
+            with self.assertRaises(ValueError):
+                competitors.set_price("M1", "G1", "5555555", bad)
+        with self.assertRaises(ValueError):
+            competitors.set_price("M1", "G1", "1", 100)
+        with self.assertRaisesRegex(ValueError, "короткая"):
+            competitors.parse_input("https://ozon.ru/t/AbC123")

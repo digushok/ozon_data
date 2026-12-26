@@ -22,6 +22,8 @@
   `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
+- Конкуренты Ozon — тот же список; цену вписывает пользователь (`competitors.set_price`, действует 7 дней,
+  `manual_stats` → `comp_ozon_*`): открытого API с ценами чужих товаров нет.
 - Новые партии из «Характеристик Ozon» (1.23.0): `groups.apply_chars_requests` в начале `refresh_auto` читает чужой
   `config.CHARS_GROUPS` (`/characteristics/stat_groups.json`, только чтение) → группа `manual` по product_id/артикулу
   (магазин — код или Client-Id, заявки ≤ 60 дней, уже ручную не трогает). Тест — `tests/test_chars_groups.py`.

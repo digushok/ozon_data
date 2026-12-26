@@ -631,8 +631,8 @@ function renderGroups() {
 }
 
 // ---------------- конкуренты группы ----------------
-// В карточке группы: ссылки или артикулы WB похожих товаров. Программа каждый день сохраняет их цены
-// (медиана и минимум по группе — в «Аналитике»). Конкуренты на Ozon хранятся, но цены их не собираются.
+// В карточке группы: ссылки или артикулы похожих товаров на WB и Ozon. Цены WB программа сохраняет сама каждый
+// день, цену Ozon вписывает пользователь (медиана и минимум по группе — в «Аналитике»).
 const CMP = { key: null, data: null };
 const fmtRub = (v) => (v == null ? "—" : Math.round(v).toLocaleString("ru-RU") + " ₽");
 const CMP_ST = { ok: ["ok", "ok"], not_found: ["warn", "нет карточки"], error: ["err", "ошибка WB"] };
@@ -656,7 +656,8 @@ function renderComp() {
   const items = (CMP.data && CMP.data.items) || [];
   const row = (c) => {
     const l = c.last, w = c.week_ago;
-    const st = !c.collect ? `<span class="chip plain">сбор цен Ozon не подключён</span>`
+    const st = !c.collect ? (!l ? `<span class="chip warn">впишите цену</span>`
+        : c.stale ? `<span class="chip warn">цена устарела</span>` : `<span class="chip ok">вручную</span>`)
       : !l ? `<span class="chip plain">ещё не собиралось</span>`
       : (([k, t]) => `<span class="chip ${k}">${esc(t)}</span>`)(CMP_ST[l.status] || ["plain", l.status]);
     const name = (l && l.name) || c.note || "";
@@ -666,30 +667,37 @@ function renderComp() {
       <td><a class="cmp-a" href="${esc(link)}" target="_blank" rel="noopener">${c.marketplace === "wb" ? "WB" : "Ozon"} ${esc(c.article)}</a>
         <div class="small nm" title="${esc(name)}">${esc(name)}${l && l.brand ? ` <span class="muted">· ${esc(l.brand)}</span>` : ""}</div>
         <input class="cmp-note" value="${esc(c.note || "")}" placeholder="пометка"></td>
-      <td class="r"><b>${l && l.status === "ok" ? fmtRub(l.price) : "—"}</b>${l && l.price_basic && l.status === "ok" ? `<div class="muted small"><s>${fmtRub(l.price_basic)}</s></div>` : ""}</td>
+      <td class="r">${c.collect ? `<b>${l && l.status === "ok" ? fmtRub(l.price) : "—"}</b>${l && l.price_basic && l.status === "ok" ? `<div class="muted small"><s>${fmtRub(l.price_basic)}</s></div>` : ""}`
+        : `<input class="cmp-price" inputmode="decimal" value="${l && l.price ? l.price : ""}" placeholder="цена, ₽" title="Впишите цену с Ozon и нажмите Enter">`}</td>
       <td class="small">${l ? fmtDate(l.date_msk) : "—"}${l && l.status === "ok" && l.in_stock != null ? `<div class="muted">${l.in_stock > 0 ? "в наличии " + l.in_stock + " шт" : "нет в наличии"}</div>` : ""}</td>
       <td>${st}</td>
       <td class="r small">${w ? fmtRub(w.price) + `<div class="muted">${fmtDate(w.date_msk)}${ch != null ? ` · ${ch > 0 ? "+" : ""}${ch.toFixed(1)}%` : ""}</div>` : "—"}</td>
       <td class="r nowrap"><span class="link small cmp-pause">${c.active ? "Пауза" : "Включить"}</span><br><span class="link small muted cmp-del" title="Удалить вместе с историей цен">Удалить</span></td>
     </tr>`;
   };
-  const ok = items.filter((c) => c.active && c.last && c.last.status === "ok" && c.last.price > 0).map((c) => c.last.price).sort((a, b) => a - b);
-  const med = ok.length ? (ok.length % 2 ? ok[(ok.length - 1) / 2] : (ok[ok.length / 2 - 1] + ok[ok.length / 2]) / 2) : null;
+  const sum = ["wb", "ozon"].map((mp) => {
+    const ok = items.filter((c) => c.marketplace === mp && c.active && !c.stale && c.last && c.last.status === "ok" && c.last.price > 0)
+      .map((c) => c.last.price).sort((a, b) => a - b);
+    if (!ok.length) return "";
+    const med = ok.length % 2 ? ok[(ok.length - 1) / 2] : (ok[ok.length / 2 - 1] + ok[ok.length / 2]) / 2;
+    return `${mp === "wb" ? "WB" : "Ozon"}: ${ok.length} с ценой · медиана ${fmtRub(med)} · минимум ${fmtRub(ok[0])}`;
+  }).filter(Boolean).join(" | ");
   $("#grpComp").innerHTML = `<div class="gb-comp-h"><h3>Конкуренты</h3>
-      <span class="muted small">${ok.length ? `WB: ${ok.length} с ценой · медиана ${fmtRub(med)} · минимум ${fmtRub(ok[0])}` : "Цены WB собираются раз в день вместе с ежедневным сбором"}</span></div>
-    <div class="cmp-add"><input id="cmpIn" placeholder="Ссылка wildberries.ru/catalog/… или артикул WB" autocomplete="off">
+      <span class="muted small">${sum || "Цены WB собираются раз в день, цены Ozon вписываются вручную"}</span></div>
+    <div class="cmp-add"><input id="cmpIn" placeholder="Ссылка на товар WB или Ozon, или артикул" autocomplete="off">
+      <select id="cmpMp" title="Где искать артикул, если вставлено только число"><option value="wb">артикул WB</option><option value="ozon">артикул Ozon</option></select>
       <input id="cmpNote" placeholder="Пометка (необязательно)" autocomplete="off">
       <button class="btn primary small" id="cmpAdd">Добавить</button></div>
     ${items.length ? `<div style="overflow-x:auto"><table class="grid cmp"><thead><tr><th>Товар</th><th class="r">Цена</th><th>Дата</th><th>Статус</th><th class="r">7 дней назад</th><th></th></tr></thead><tbody>${items.map(row).join("")}</tbody></table></div>`
-      : `<div class="muted small pad">Конкурентов пока нет — добавьте 5–15 похожих товаров на WB: по их ценам считаются медиана и минимум группы.</div>`}`;
+      : `<div class="muted small pad">Конкурентов пока нет — добавьте 5–15 похожих товаров на WB или Ozon: по их ценам считаются медиана и минимум группы.</div>`}`;
 }
 
 $("#grpComp").addEventListener("click", async (e) => {
   if (e.target.id === "cmpAdd") {
     const input = $("#cmpIn").value.trim(); if (!input) return;
     try {
-      const r = await api("/api/competitor/save", { shop: GR.shop, group: GR.cur, input, note: $("#cmpNote").value });
-      toast(r.existed ? `Уже был в списке: ${r.article}` : r.marketplace === "wb" ? `Добавлен WB ${r.article} — цена появится после ежедневного сбора` : `Добавлен Ozon ${r.article} — сбор цен Ozon не подключён`);
+      const r = await api("/api/competitor/save", { shop: GR.shop, group: GR.cur, input, note: $("#cmpNote").value, marketplace: $("#cmpMp").value });
+      toast(r.existed ? `Уже был в списке: ${r.article}` : r.marketplace === "wb" ? `Добавлен WB ${r.article} — цена появится после ежедневного сбора` : `Добавлен Ozon ${r.article} — впишите его цену в таблице`);
       loadComp(true);
     } catch (err) { toast(err.message, true); }
     return;
@@ -706,7 +714,18 @@ $("#grpComp").addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 $("#grpComp").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.target.id === "cmpIn" || e.target.id === "cmpNote")) $("#cmpAdd").click(); });
+$("#grpComp").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.classList.contains("cmp-price")) e.target.blur(); });
 $("#grpComp").addEventListener("change", async (e) => {
+  if (e.target.classList.contains("cmp-price")) {
+    const row = e.target.closest("tr[data-art]");
+    if (!e.target.value.trim()) return;
+    try {
+      await api("/api/competitor/price", { shop: GR.shop, group: GR.cur, article: row.dataset.art, price: e.target.value });
+      toast("Цена сохранена — в «Аналитике» появится после следующего сбора");
+      loadComp(true);
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   if (!e.target.classList.contains("cmp-note")) return;
   const tr = e.target.closest("tr[data-art]");
   try { await api("/api/competitor/note", { shop: GR.shop, group: GR.cur, marketplace: tr.dataset.mp, article: tr.dataset.art, note: e.target.value }); toast("Пометка сохранена"); }

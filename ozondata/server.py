@@ -391,6 +391,10 @@ def api_competitor_note(b):
     return {"ok": True}
 
 
+def api_competitor_price(b):
+    return competitors.set_price(b["shop"], b["group"], b["article"], b.get("price"))
+
+
 def api_competitor_delete(b):
     competitors.delete(b["shop"], b["group"], b["marketplace"], b["article"])
     return {"ok": True}
@@ -667,7 +671,7 @@ ROUTES = {
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
     "/api/competitors": api_competitors, "/api/competitor/save": api_competitor_save,
     "/api/competitor/active": api_competitor_active, "/api/competitor/note": api_competitor_note,
-    "/api/competitor/delete": api_competitor_delete,
+    "/api/competitor/delete": api_competitor_delete, "/api/competitor/price": api_competitor_price,
     "/api/analytics/meta": api_analytics_meta, "/api/analytics": api_analytics,
     "/api/analytics/overview": api_analytics_overview, "/api/yesterday": api_yesterday,
     "/api/settings": api_settings, "/api/log": api_log,

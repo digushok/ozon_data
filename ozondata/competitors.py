@@ -2,7 +2,8 @@
 
 Список задаёт продавец в карточке группы («Группы SKU»). Каждый день сборщик `competitors` сохраняет цены
 конкурентов WB в snap_competitor_price; медиана и минимум по группе попадают в витрину (comp_wb_*) и в журнал
-событий (competitor_price). Конкурентов на Ozon хранить можно, но их цены не собираются: открытого API нет.
+событий (competitor_price). Открытого API с ценами чужих товаров у Ozon нет, поэтому цену конкурента на Ozon
+вписывает продавец (set_price); она действует MANUAL_DAYS дней и попадает в витрину как comp_ozon_*.
 """
 import re
 from collections import defaultdict
@@ -11,6 +12,7 @@ from datetime import date, timedelta
 from . import config, db
 
 MARKETPLACES = ("wb", "ozon")
+MANUAL_DAYS = 7          # сколько дней действует вписанная вручную цена Ozon
 _WB_URL = re.compile(r"wildberries\.(?:ru|by|kz|am|kg|uz)/catalog/(\d+)", re.I)
 _WB_SHORT = re.compile(r"wb\.ru/catalog/(\d+)", re.I)
 _OZON_URL = re.compile(r"ozon\.(?:ru|by|kz)/(?:product|context/detail/id)/(?:[^/?#]*-)?(\d+)(?:[/?#]|$)", re.I)
@@ -20,7 +22,7 @@ def parse_input(text, marketplace=None):
     """Ссылка или артикул → (marketplace, article, url). Без ссылки число считается nm_id на WB."""
     s = (text or "").strip()
     if not s:
-        raise ValueError("Вставьте ссылку на товар WB или его артикул (nm_id)")
+        raise ValueError("Вставьте ссылку на товар WB или Ozon или его артикул")
     m = _WB_URL.search(s) or _WB_SHORT.search(s)
     if m:
         return "wb", m.group(1), s
@@ -30,7 +32,10 @@ def parse_input(text, marketplace=None):
     if re.fullmatch(r"\d{3,15}", s):
         mp = marketplace if marketplace in MARKETPLACES else "wb"
         return mp, s, None
-    raise ValueError("Не понял ссылку: нужна вида wildberries.ru/catalog/<артикул>/… или сам артикул числом")
+    if re.search(r"ozon\.(?:ru|by|kz)/t/", s, re.I):
+        raise ValueError("Это короткая ссылка Ozon, артикула в ней нет: откройте её и скопируйте адрес из браузера")
+    raise ValueError("Не понял ссылку: нужна вида wildberries.ru/catalog/<артикул>/…, ozon.ru/product/…-<артикул>/ "
+                     "или сам артикул числом")
 
 
 # ---------------- разбор ответа WB ----------------
@@ -93,6 +98,25 @@ def save(shop, group, text, note=None, marketplace=None):
     return {"marketplace": mp, "article": art, "existed": bool(have)}
 
 
+def set_price(shop, group, article, price):
+    """Цена конкурента на Ozon, вписанная продавцом: снимок за сегодня (повторный ввод в тот же день заменяет)."""
+    art = str(article)
+    if not db.rows("SELECT 1 FROM dim_competitor WHERE shop=? AND group_key=? AND marketplace='ozon' AND article=?",
+                   (shop, group, art)):
+        raise ValueError("Такого конкурента на Ozon в группе нет")
+    try:
+        value = round(float(re.sub(r"[\s₽]", "", str(price)).replace(",", ".")), 2)
+    except ValueError:
+        raise ValueError("Цена должна быть числом, например 1290")
+    if not 0 < value < 1e8:
+        raise ValueError("Цена должна быть больше нуля")
+    day = config.now_msk().date().isoformat()
+    db.upsert("snap_competitor_price", [{
+        "shop": shop, "group_key": group, "marketplace": "ozon", "article": art, "slot": day + "T00:00",
+        "snapshot_at": config.iso(config.now_utc()), "date_msk": day, "price": value, "status": "ok"}])
+    return {"price": value}
+
+
 def set_active(shop, group, marketplace, article, active):
     db.update("dim_competitor", {"shop": shop, "group_key": group, "marketplace": marketplace, "article": str(article)},
               {"active": 1 if active else 0, "collected_at": config.iso(config.now_utc())})
@@ -133,6 +157,8 @@ def listing(shop, group=None):
                             ORDER BY slot DESC LIMIT 1""", k + (d7,))
             r["week_ago"] = wk[0] if wk else None
         r["collect"] = r["marketplace"] == "wb"
+        r["stale"] = bool(not r["collect"] and last and
+                          (config.now_msk().date() - date.fromisoformat(last["date_msk"])).days >= MANUAL_DAYS)
     return out
 
 
@@ -179,6 +205,32 @@ def daily_stats(shop, date_from=None, date_to=None, marketplace="wb"):
                   "in_stock": sum(1 for r in lst if (r["in_stock"] or 0) > 0),
                   "at": max(r["snapshot_at"] or "" for r in lst)}
     return out
+
+
+def manual_stats(shop, date_from=None, date_to=None):
+    """Как daily_stats, но по вписанным ценам Ozon: цена действует со дня ввода MANUAL_DAYS дней (или до новой),
+    не дальше сегодняшнего дня. У конкурента на паузе остаются только дни самого ввода."""
+    active = {(r["group_key"], r["article"]) for r in db.rows(
+        "SELECT * FROM dim_competitor WHERE shop=? AND marketplace='ozon' AND COALESCE(active,1)=1", (shop,))}
+    hist = defaultdict(dict)
+    for r in db.rows("""SELECT group_key, article, date_msk, price FROM snap_competitor_price
+                        WHERE shop=? AND marketplace='ozon' AND status='ok' AND price>0 ORDER BY slot""", (shop,)):
+        hist[(r["group_key"], r["article"])][r["date_msk"]] = r["price"]
+    today = config.now_msk().date()
+    by = defaultdict(list)
+    for (g, art), days in hist.items():
+        entered = sorted(days)
+        for i, d in enumerate(entered):
+            start = date.fromisoformat(d)
+            end = min(start + timedelta(days=MANUAL_DAYS - 1 if (g, art) in active else 0), today)
+            if i + 1 < len(entered):
+                end = min(end, date.fromisoformat(entered[i + 1]) - timedelta(days=1))
+            while start <= end:
+                k = start.isoformat()
+                if (not date_from or k >= date_from) and (not date_to or k <= date_to):
+                    by[(g, k)].append(days[d])
+                start += timedelta(days=1)
+    return {k: {"count": len(v), "min": min(v), "median": round(median(v), 2)} for k, v in by.items()}
 
 
 def stock_by_day(shop, date_from=None, date_to=None, marketplace="wb"):
