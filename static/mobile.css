@@ -1,0 +1,44 @@
+/* Компактная мобильная версия (телефон и iPhone Duo): 382 — закрытый Duo, 669×902 — раскрытый в портрете,
+   951×620 — раскрытый в альбомной. Правила с html.m действуют там же, где mobile.js. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* Safari на большом экране Duo сам увеличивал текст */
+
+.m-q, .m-row-btn, .m-more-td { display: none; }
+details.m-more > summary { display: none; }
+
+html.m .m-hint:not(.on) { display: none !important; }
+html.m .m-hint .fold-rest[hidden] { display: inline; }
+html.m .m-hint .fold-q { display: none; }
+html.m .m-q { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-left: 6px; padding: 0;
+  border: 0; border-radius: 50%; background: var(--field); color: var(--muted); font: 600 13px/1 inherit; vertical-align: 1px; cursor: pointer; }
+html.m .m-q.m-q-line { display: inline-block; width: auto; height: auto; margin: 0 0 6px; padding: 4px 10px; border-radius: 8px; font-size: 12px; }
+html.m details.m-more { margin: 0 0 8px; }
+html.m details.m-more > summary { display: list-item; cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+html.m .m-row-btn { display: inline-block; border: 0; background: var(--field); color: var(--ink2); border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+html.m .m-fold > .card-h { cursor: pointer; }
+html.m .m-fold:not(.m-open) { padding-top: 12px; padding-bottom: 12px; }
+html.m .m-fold:not(.m-open) > .card-h { margin-bottom: 0; }
+html.m .m-fold:not(.m-open) > :not(.card-h) { display: none !important; }
+html.m .m-fold:not(.m-open) > .card-h .actions { display: none; }
+html.m .m-fold > .card-h h2::after { content: " ›"; color: var(--muted); }
+html.m .m-fold.m-open > .card-h h2::after { content: " ⌄"; }
+
+/* ---- «Статистика»: телефон и Duo ---- */
+@media (max-width: 700px) {
+  /* список таблиц: строка на таблицу, описание — одной строкой */
+  .tbl-list { gap: 4px; }
+  .tbl-list .tbl { padding: 7px 10px; }
+  .tbl-list .tbl > div { min-width: 0; flex: 1; }
+  .tbl-list .tbl span:not([class]) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #fnPeriod { gap: 6px; }
+  #fnPeriod .btn.sm { padding: 6px 9px; }
+  #fnLoaded { display: none; }
+  .foot-bar { position: static; height: auto; padding: 4px 10px 8px; background: none; border: 0; }
+}
+@media (min-width: 600px) and (max-width: 700px) {
+  html.m, html.m body { font-size: 14px; }
+  .tbl-list { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+@media (max-width: 420px) { .brand b { font-size: 13px; } .brand span { font-size: 11px; } }
+@media (min-width: 701px) and (max-width: 1000px) {
+  html.m #evTable th, html.m #evTable td, html.m #dsTable th, html.m #dsTable td { padding-left: 4px; padding-right: 4px; font-size: 12px; white-space: normal; letter-spacing: 0; }
+}
