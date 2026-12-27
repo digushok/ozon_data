@@ -6,6 +6,7 @@
   (+ необязательный truststore). Parquet и XLSX — свои писатели (`ozondata/parquet.py`, `ozondata/xlsx.py`).
 - Интерфейс в стиле программ «Поставки»/rFBS: `static/` (одна страница без библиотек), сервер —
   `ozondata/server.py` (ThreadingHTTPServer), расписание — `ozondata/scheduler.py` (без cron).
+- Мобильная версия (телефон и iPhone Duo: 382 / 669 / 951 px): `static/mobile.js` + `static/mobile.css` — общие для «Поставок», «Статистики» и «Характеристик» (правишь `mobile.js` — меняй во всех трёх). Пояснения под «?», настройки свёрнуты (`window.M_CFG` в index.html), вторичные поля строк — `tr[data-mk]` + `.m-row-btn`. Новые второстепенные поля и длинные тексты на телефоне не показывать сразу.
 - Ключи — только в `DATA_DIR/shops.json` (вводятся в «Настройках»). `data/`, `.env` в git не попадают.
 - Новая таблица = запись в `db.TABLES` (это и словарь данных: `python -m ozondata dictionary`).
   Запись — только `db.upsert` по естественному ключу (повторный сбор не плодит дубли).
