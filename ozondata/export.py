@@ -15,6 +15,9 @@ from datetime import date, datetime, timedelta
 from . import config, db, parquet, xlsx
 
 FORMATS = ("csv", "xlsx", "parquet")
+# что отдаётся из папки выгрузок: архивы таблиц и файлы «По часам и минутам» (bytime)
+SERVED = {".zip": "application/zip", ".csv": "text/csv; charset=utf-8",
+          ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 
 def _period_where(t, date_from, date_to):
@@ -134,7 +137,7 @@ def list_exports():
     if not os.path.isdir(config.EXPORT_DIR):
         return out
     for name in sorted(os.listdir(config.EXPORT_DIR), reverse=True):
-        if name.endswith(".zip"):
+        if name.endswith(tuple(SERVED)):
             p = os.path.join(config.EXPORT_DIR, name)
             out.append({"name": name, "size": os.path.getsize(p)})
     return out[:30]

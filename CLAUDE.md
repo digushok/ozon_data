@@ -59,5 +59,8 @@
 - Движение остатков (2.6.0) — `ozondata/stockflow.py`: журнал `stock_log` (каждый ответ `/v1/analytics/stocks` по SKU с точным
   временем, `sync` — из сырых ответов), «вернулось» = конец − начало + продано − поступило; Excel —
   `/download/stockflow?group=&shop=&days=`, вкладка «Данные». Тесты — `tests/test_stockflow.py`.
+- «По часам и минутам» (2.11.0) — `ozondata/bytime.py`, `/api/bytime` → файл в `exports/`: блоки показателей — `BLOCKS`, события —
+  по времени события, остаток и цены — `_Last` (последний ответ не старше суток), реклама — `adalert.spent_by` (шаг ≥ часа).
+  Заказы — не дальше начала последнего удачного сбора `postings`, чтобы не было ложных нулей. Тесты — `tests/test_bytime.py`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.
