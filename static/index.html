@@ -156,6 +156,34 @@
       <div class="tbl-list" id="tblList"></div>
     </div>
     <div class="card">
+      <div class="card-h"><div><h2>По часам и минутам</h2><p class="sub">Заказы и другие показатели за любой промежуток, время московское. Показы и корзину Озон отдаёт только по дням — они в «Выгрузке» выше.</p></div></div>
+      <div class="opts">
+        <label class="inl">С <input type="datetime-local" id="btFrom"></label>
+        <label class="inl">до <input type="datetime-local" id="btTo"></label>
+        <button class="btn sm ghost" data-bt="0">Сегодня</button><button class="btn sm ghost" data-bt="1">Вчера</button><button class="btn sm ghost" data-bt="7">7 дней</button>
+      </div>
+      <div class="opts">
+        <label class="inl">Шаг <select id="btStep"><option value="1">1 минута</option><option value="5">5 минут</option><option value="10">10 минут</option><option value="15">15 минут</option><option value="30">30 минут</option><option value="60" selected>1 час</option><option value="120">2 часа</option><option value="180">3 часа</option><option value="360">6 часов</option><option value="720">12 часов</option><option value="1440">сутки</option><option value="orders">каждый заказ — списком</option></select></label>
+        <label class="inl bt-sum">Строки <select id="btBy"><option value="shop">магазин целиком</option><option value="group">по группам</option><option value="sku">по товарам</option></select></label>
+        <label class="inl">Только <input type="text" id="btGoods" placeholder="группа, артикул или SKU" autocomplete="off"></label>
+      </div>
+      <div class="opts bt-sum" id="btBlocks">
+        <label class="inl"><input type="checkbox" value="orders" checked>Заказы и отмены</label>
+        <label class="inl"><input type="checkbox" value="paid" checked>Цены в заказах, скидка Озона</label>
+        <label class="inl"><input type="checkbox" value="returns">Возвраты</label>
+        <label class="inl"><input type="checkbox" value="stock">Остаток</label>
+        <label class="inl"><input type="checkbox" value="prices">Цены и индекс по снимкам <span class="muted small"></span></label>
+        <label class="inl"><input type="checkbox" value="ads">Расход рекламы <span class="muted small"></span></label>
+        <label class="inl"><input type="checkbox" value="reviews">Отзывы и вопросы</label>
+      </div>
+      <div class="opts">
+        <div class="seg" id="btFmt" style="margin:0"><label><input type="radio" name="btfmt" value="xlsx" checked><span>Excel</span></label><label><input type="radio" name="btfmt" value="csv"><span>CSV</span></label></div>
+        <label class="inl bt-sum"><input type="checkbox" id="btEmpty" checked>Пустые промежутки тоже</label>
+        <button class="btn primary" id="btBtn">Скачать</button>
+      </div>
+      <div id="btResult"></div>
+    </div>
+    <div class="card">
       <div class="card-h"><div><h2>Движение остатков партии</h2><p class="sub">Excel по дням, снимкам и объёмам за 7 дней: сколько было, продано, осталось и сколько вернулось в продажу.</p></div></div>
       <div class="opts">
         <label class="inl">Группа <input type="text" id="sfGroup" placeholder="например, 7сд"></label>

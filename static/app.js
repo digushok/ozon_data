@@ -471,6 +471,49 @@ $("#exBtn").addEventListener("click", async () => {
   } catch (e) { $("#exResult").innerHTML = ""; toast(e.message, true); }
   $("#exBtn").disabled = false;
 });
+// «По часам и минутам»: от и до с минутами, шаг, показатели → файл (ozondata/bytime.py)
+const BT_KEEP = ["btStep", "btBy", "btGoods"];
+function btRange(days) {      // 0 — сегодня, 1 — вчера, N — последние N дней вместе с сегодня; время московское
+  const at = (shift) => new Date(Date.now() + 3 * 36e5 - shift * 864e5).toISOString();
+  $("#btFrom").value = at(days > 1 ? days - 1 : days).slice(0, 10) + "T00:00";
+  $("#btTo").value = days === 1 ? at(0).slice(0, 10) + "T00:00" : at(0).slice(0, 16);
+}
+function btSync() {
+  const step = $("#btStep").value, by = $("#btBy").value;
+  $$("#tab-data .bt-sum").forEach((el) => el.classList.toggle("hidden", step === "orders"));
+  const why = {
+    prices: by === "sku" ? "" : "только по товарам",
+    ads: +step < 60 ? "шаг от часа" : by === "sku" ? "не делится по товарам" : by === "shop" && $("#btGoods").value.trim() ? "магазин целиком или по группам" : "",
+  };
+  Object.entries(why).forEach(([k, text]) => {
+    const i = $(`#btBlocks input[value=${k}]`);
+    i.disabled = !!text;
+    i.parentElement.querySelector("span").textContent = text && `(${text})`;
+  });
+  localStorage.setItem("bytime", JSON.stringify({ v: BT_KEEP.map((id) => $("#" + id).value), b: $$("#btBlocks input:checked").map((i) => i.value) }));
+}
+try {
+  const s = JSON.parse(localStorage.getItem("bytime") || "null");
+  if (s) { BT_KEEP.forEach((id, n) => ($("#" + id).value = s.v[n])); $$("#btBlocks input").forEach((i) => (i.checked = s.b.includes(i.value))); }
+} catch (e) { /* испорченная запись — значения по умолчанию */ }
+btRange(0);
+btSync();
+["btStep", "btBy", "btGoods", "btBlocks"].forEach((id) => $("#" + id).addEventListener("input", btSync));
+$$("[data-bt]").forEach((b) => b.addEventListener("click", () => btRange(+b.dataset.bt)));
+$("#btBtn").addEventListener("click", async () => {
+  $("#btBtn").disabled = true;
+  $("#btResult").innerHTML = "";
+  try {
+    const r = await pgWait("#btResult", "Готовлю файл", api("/api/bytime", {
+      from: $("#btFrom").value, to: $("#btTo").value, step: $("#btStep").value, by: $("#btBy").value, goods: $("#btGoods").value,
+      blocks: $$("#btBlocks input:checked:not(:disabled)").map((i) => i.value), empty: $("#btEmpty").checked,
+      format: $("#btFmt input:checked").value, shops: shopSel() ? [shopSel()] : null }));
+    $("#btResult").innerHTML = `<div class="banner"><b>Готово.</b> Строк: ${r.rows.toLocaleString("ru-RU")} — <a class="link" href="${r.download}">скачать ещё раз</a>${r.notes.map((n) => `<br><span class="small">${esc(n)}</span>`).join("")}</div>`;
+    location.href = r.download;
+    loadExports();
+  } catch (e) { $("#btResult").innerHTML = ""; toast(e.message, true); }
+  $("#btBtn").disabled = false;
+});
 $("#sfBtn").addEventListener("click", async () => {
   const group = $("#sfGroup").value.trim();
   if (!group) return toast("Впишите имя группы", true);

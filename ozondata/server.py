@@ -296,6 +296,15 @@ def _export(b):
     return res
 
 
+def api_bytime(b):
+    """Выгрузка «По часам и минутам»."""
+    from . import bytime
+    with _archive_lock:
+        r = bytime.export(b)
+    r["download"] = "/exports/" + r["file"]
+    return r
+
+
 def api_alerts(b):
     from . import adalert
     if b.get("ui_url"):
@@ -663,7 +672,7 @@ ROUTES = {
     "/api/probe": api_probe, "/api/probe/results": api_probe_results,
     "/api/collect": api_collect, "/api/collect/stop": api_collect_stop, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/fresh": api_fresh, "/api/fresh/status": api_fresh_status, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
-    "/api/export": api_export, "/api/exports": api_exports,
+    "/api/export": api_export, "/api/exports": api_exports, "/api/bytime": api_bytime,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
     "/api/competitors": api_competitors, "/api/competitor/save": api_competitor_save,
     "/api/competitor/active": api_competitor_active, "/api/competitor/note": api_competitor_note,
@@ -748,8 +757,9 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/exports/"):
             name = os.path.basename(p)
             path = os.path.join(config.EXPORT_DIR, name)
-            if name.endswith(".zip") and os.path.isfile(path):
-                return self._file(path, name, "application/zip")
+            ctype = export.SERVED.get(os.path.splitext(name)[1])
+            if ctype and os.path.isfile(path):
+                return self._file(path, name, ctype)
             return self._send(404, {"error": "нет файла"})
         if p == "/alerts/dismiss":
             # «Понятно, скрыть везде» из уведомления Windows (программа «Уведомления Ozon») — открывается в браузере
