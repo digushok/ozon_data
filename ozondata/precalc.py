@@ -30,6 +30,7 @@ CHANGES = {"/api/shop/save", "/api/shop/delete", "/api/settings", "/api/groups/m
 KEEP_DAYS = 7          # запрос, который столько дней не спрашивали, больше не пересчитывается
 LIMIT = 60             # сколько разных запросов помним
 QUIET = 15             # секунд без записей в базу, прежде чем пересчитывать
+PATIENCE = {"/api/finance": 8}   # столько секунд запрос страницы ждёт расчёта, дальше — «подождите», расчёт идёт в фоне
 LAZY = 1800            # после короткого сбора для «Цен» (fresh.py) — не сразу, а раз в полчаса: витрина не менялась
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}$")
 
@@ -63,6 +64,7 @@ class Precalc:
         self.requests = {}       # путь + тело с относительными датами → {path, body, used}
         self.epoch = 0           # растёт при сохранениях пользователя
         self.generation = 0      # растёт, когда страница должна перечитать данные
+        self._jobs = {}          # долгие расчёты в фоне: (epoch, сегодня, путь, тело) → {ready, data, error}
 
     # ---------------- список запросов ----------------
     def _path(self):
@@ -114,7 +116,37 @@ class Precalc:
         with self._lock:
             self._remember(path, body)
             data = self.results.get((_today().isoformat(), path, _dump(body)))
-        return data if data is not None else self._compute(path, body, fn)
+        if data is not None:
+            return data
+        if path in PATIENCE:
+            return self._patient(path, body, fn, PATIENCE[path])
+        return self._compute(path, body, fn)
+
+    def _patient(self, path, body, fn, limit):
+        """Не держать запрос минутами: телефон обрывает связь и вместо отчёта видна ошибка. Повторный такой же
+        запрос ждёт тот же расчёт, а не начинает новый."""
+        with self._lock:
+            key = (self.epoch, _today().isoformat(), path, _dump(body))
+            job = self._jobs.get(key)
+            if job is None:
+                job = self._jobs[key] = {"ready": threading.Event(), "data": None, "error": None}
+
+                def work():
+                    try:
+                        job["data"] = self._compute(path, body, fn)
+                    except Exception as e:
+                        job["error"] = e
+                    finally:
+                        with self._lock:
+                            self._jobs.pop(key, None)
+                        job["ready"].set()
+                        db.close_all()
+                threading.Thread(target=work, daemon=True, name="calc").start()
+        if not job["ready"].wait(limit):
+            return {"waiting": "Считаем отчёт…"}
+        if job["error"] is not None:
+            raise job["error"]
+        return job["data"]
 
     # ---------------- пересчёт ----------------
     def refresh(self, routes):

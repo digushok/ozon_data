@@ -27,7 +27,7 @@ async function cachedApi(path, body, signal) {
   let hit = READY.get(key);
   if (!hit || Date.now() - hit.at > 300e3) {
     // общий запрос без signal: отмена одним получателем не должна отменять расчёт для другого
-    hit = { at: Date.now(), res: send(path, body) };
+    hit = { at: Date.now(), res: sendAgain(path, body) };
     READY.set(key, hit);
     if (READY.size > 60) READY.delete(READY.keys().next().value);
     const mine = hit, forget = () => { if (READY.get(key) === mine) READY.delete(key); };
@@ -46,9 +46,25 @@ function alsoReady(path, body, same) {
 
 async function send(path, body, signal) {
   const r = await fetch(path, { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-  const d = await r.json().catch(() => ({ error: "Сервер не ответил" }));
+  const d = await r.json().catch(() => { throw lost("Сервер не ответил"); });
   if (!r.ok || d.error) throw new Error(d.error || ("Ошибка " + r.status));
   return d;
+}
+
+const lost = (text) => Object.assign(new Error(text), { lost: true });
+
+// Связь оборвалась (телефон заснул, сменилась сеть, сервер перезапускается): расчёт только читает данные,
+// поэтому запрос можно повторить. Ошибка, которую прислал сам сервер, не повторяется.
+async function sendAgain(path, body) {
+  for (const pause of [1000, 3000, 6000]) {
+    try { return await send(path, body); } catch (err) {
+      if (!(err instanceof TypeError || err.lost)) throw err;
+      await new Promise((r) => setTimeout(r, pause));
+    }
+  }
+  try { return await send(path, body); } catch (err) {
+    throw err instanceof TypeError ? new Error("Нет связи с сервером. Проверьте интернет и Tailscale.") : err;
+  }
 }
 
 // ===== Единая шкала прогресса — одинаковая во всех программах Ozon (стили .pg в style.css) =====
