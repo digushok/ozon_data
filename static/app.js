@@ -31,7 +31,7 @@ async function cachedApi(path, body, signal) {
     READY.set(key, hit);
     if (READY.size > 60) READY.delete(READY.keys().next().value);
     const mine = hit, forget = () => { if (READY.get(key) === mine) READY.delete(key); };
-    hit.res.then((d) => { if (d.waiting) forget(); }, forget);
+    hit.res.then((d) => { if (d.waiting || d.updating) forget(); }, forget);
   }
   const d = await hit.res;
   signal?.throwIfAborted();
@@ -232,7 +232,7 @@ function checkStamp() {
 // ---------------- состояние ----------------
 async function refresh() {
   try {
-    S = await api("/api/state");
+    S = await api("/api/state", null, AbortSignal.timeout?.(30000));   // зависший запрос не останавливает обновление страницы
   } catch (e) { return; }
   const sel = $("#shopSel");
   const cur = sel.options.length ? sel.value : localStorage.getItem("shop") || "";
