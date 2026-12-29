@@ -305,6 +305,17 @@ def api_bytime(b):
     return r
 
 
+def api_export_fresh(b):
+    """Перед выгрузкой: собрать нужное, если оно старше 30 минут. → {job} — ждать в /api/export/fresh/status."""
+    from . import freshen
+    return freshen.start(b)
+
+
+def api_export_fresh_status(b):
+    from . import freshen
+    return freshen.status(b)
+
+
 def api_alerts(b):
     from . import adalert
     if b.get("ui_url"):
@@ -682,6 +693,7 @@ ROUTES = {
     "/api/collect": api_collect, "/api/collect/stop": api_collect_stop, "/api/runs": api_runs, "/api/coverage": api_coverage, "/api/supply": api_supply, "/api/fresh": api_fresh, "/api/fresh/status": api_fresh_status, "/api/run": api_run, "/api/slots": api_slots,
     "/api/tables": api_tables, "/api/preview": api_preview,
     "/api/export": api_export, "/api/exports": api_exports, "/api/bytime": api_bytime,
+    "/api/export/fresh": api_export_fresh, "/api/export/fresh/status": api_export_fresh_status,
     "/api/groups": api_groups, "/api/groups/mode": api_groups_mode, "/api/group/set": api_group_set, "/api/group/rename": api_group_rename,
     "/api/competitors": api_competitors, "/api/competitor/save": api_competitor_save,
     "/api/competitor/active": api_competitor_active, "/api/competitor/note": api_competitor_note,

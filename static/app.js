@@ -12,7 +12,7 @@ let editing = null;      // код магазина в форме
 // Расчёты, посчитанные заранее, лежат в памяти страницы: вкладка открывается без ожидания. Сбрасываются, когда
 // что-то сохранили, в базе появились новые данные или прошло 5 минут.
 const CACHED = /^\/api\/(analytics(\/meta|\/overview)?|finance(\/costs)?|events|discount|groups|tables|competitors)$/;
-const PASSIVE = /^\/api\/(state|progress|slots|log|runs|run|probe\/results|alerts(\/dismiss)?|backup\/info|backup\/status|coverage|exports|preview|yesterday)$/;
+const PASSIVE = /^\/api\/(state|progress|slots|log|runs|run|probe\/results|alerts(\/dismiss)?|backup\/info|backup\/status|coverage|exports|export\/fresh\/status|preview|yesterday)$/;
 const READY = new Map();
 
 async function api(path, body, signal) {
@@ -281,7 +281,7 @@ function renderProgress() {
     col.forEach(([, p]) => { many[p.shop] = (many[p.shop] || 0) + 1; });
     $("#runNow").innerHTML = col.map(([key, p]) => {
       const code = p.shop || key.split("#")[0];
-      const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || COLLECTOR_TITLES[p.what] || p.what)}</span>` : "";
+      const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || p.what.split(",").map((w) => COLLECTOR_TITLES[w] || w).join(", "))}</span>` : "";
       const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(готово ${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
       const stopping = (d.stopping || []).includes(p.run_id);
@@ -474,6 +474,25 @@ $("#exQ").addEventListener("input", () => { if (TABLES) filterTables(); });
 function saveChecked() { localStorage.setItem("exTables", JSON.stringify($$("#tblList input:checked").map((i) => i.value))); }
 $("#exAll").addEventListener("click", () => { const all = $$("#tblList .tbl:not(.hidden) input"); const on = all.some((i) => !i.checked); all.forEach((i) => (i.checked = on)); saveChecked(); filterTables(); });
 $$("#exFmt input").forEach((i) => i.addEventListener("change", () => $("#decWrap").classList.toggle("hidden", i.value !== "csv" || !i.checked)));
+// Перед выгрузкой: данные старше 30 минут сначала собираются (ozondata/freshen.py), потом скачивается файл.
+// Возвращает пояснения: что не обновилось. «Не ждать» — скачать то, что уже есть; сбор продолжится сам.
+async function freshFirst(box, body) {
+  const el = $(box);
+  const r = await pgWait(el, "Проверяю, свежие ли данные", api("/api/export/fresh", body));
+  if (!r.job) { el.innerHTML = ""; return r.notes; }
+  setTimeout(tick, 800);                 // общая шкала сбора сверху
+  let skip = false, lost = 0, st = { state: "run", pct: 0, elapsed: 0, notes: r.notes };
+  while (st.state === "run" && !skip) {
+    el.innerHTML = pgHtml({ title: "Сначала собираю свежие данные", text: st.text || r.titles.join(", "), pct: st.pct, elapsed: st.elapsed, left: st.left, flat: true,
+      stop: `<span class="pg-x" data-skip>Не ждать</span>` });
+    el.querySelector("[data-skip]").onclick = () => { skip = true; };
+    for (let i = 0; i < 6 && !skip; i++) await new Promise((ok) => setTimeout(ok, 250));
+    try { st = await api("/api/export/fresh/status", { job: r.job }); lost = 0; } catch (e) { if (++lost > 20) throw e; }
+  }
+  el.innerHTML = "";
+  return st.state === "run" ? [...st.notes, "Скачано без ожидания: в файле данные прошлого сбора."] : st.notes;
+}
+const notesHtml = (list) => list.map((n) => `<br><span class="small">${esc(n)}</span>`).join("");
 $("#exBtn").addEventListener("click", async () => {
   const tables = $$("#tblList input:checked").map((i) => i.value);
   if (!tables.length) return toast("Отметьте таблицы", true);
@@ -481,8 +500,10 @@ $("#exBtn").addEventListener("click", async () => {
   $("#exBtn").disabled = true;
   $("#exResult").innerHTML = "";
   try {
-    const r = await pgWait("#exResult", "Готовлю файлы", api("/api/export", { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value }), tables.length > 1 ? `таблиц: ${tables.length}` : tables[0]);
-    $("#exResult").innerHTML = `<div class="banner"><b>Готово.</b> ${r.files.map((f) => `${esc(f.table)}: ${f.rows.toLocaleString("ru-RU")}`).join(" · ")} — <a class="link" href="${r.download}">скачать архив</a></div>`;
+    const body = { tables, format: fmt, from: $("#exFrom").value, to: $("#exTo").value, shops: shopSel() ? [shopSel()] : null, decimal: $("#exDec").value };
+    const notes = await freshFirst("#exResult", { kind: "tables", ...body });
+    const r = await pgWait("#exResult", "Готовлю файлы", api("/api/export", body), tables.length > 1 ? `таблиц: ${tables.length}` : tables[0]);
+    $("#exResult").innerHTML = `<div class="banner"><b>Готово.</b> ${r.files.map((f) => `${esc(f.table)}: ${f.rows.toLocaleString("ru-RU")}`).join(" · ")} — <a class="link" href="${r.download}">скачать архив</a>${notesHtml(notes)}</div>`;
     loadExports();
   } catch (e) { $("#exResult").innerHTML = ""; toast(e.message, true); }
   $("#exBtn").disabled = false;
@@ -520,11 +541,13 @@ $("#btBtn").addEventListener("click", async () => {
   $("#btBtn").disabled = true;
   $("#btResult").innerHTML = "";
   try {
-    const r = await pgWait("#btResult", "Готовлю файл", api("/api/bytime", {
+    const body = {
       from: $("#btFrom").value, to: $("#btTo").value, step: $("#btStep").value, by: $("#btBy").value, goods: $("#btGoods").value,
       blocks: $$("#btBlocks input:checked:not(:disabled)").map((i) => i.value), empty: $("#btEmpty").checked,
-      format: $("#btFmt input:checked").value, shops: shopSel() ? [shopSel()] : null }));
-    $("#btResult").innerHTML = `<div class="banner"><b>Готово.</b> Строк: ${r.rows.toLocaleString("ru-RU")} — <a class="link" href="${r.download}">скачать ещё раз</a>${r.notes.map((n) => `<br><span class="small">${esc(n)}</span>`).join("")}</div>`;
+      format: $("#btFmt input:checked").value, shops: shopSel() ? [shopSel()] : null };
+    const notes = await freshFirst("#btResult", { kind: "bytime", ...body });
+    const r = await pgWait("#btResult", "Готовлю файл", api("/api/bytime", body));
+    $("#btResult").innerHTML = `<div class="banner"><b>Готово.</b> Строк: ${r.rows.toLocaleString("ru-RU")} — <a class="link" href="${r.download}">скачать ещё раз</a>${notesHtml([...notes, ...r.notes])}</div>`;
     location.href = r.download;
     loadExports();
   } catch (e) { $("#btResult").innerHTML = ""; toast(e.message, true); }
@@ -535,6 +558,8 @@ $("#sfBtn").addEventListener("click", async () => {
   if (!group) return toast("Впишите имя группы", true);
   $("#sfBtn").disabled = true;
   try {
+    const notes = await freshFirst("#sfResult", { kind: "stockflow", group, shop: shopSel() || null });
+    if (notes.length) $("#sfResult").innerHTML = `<div class="banner">${notesHtml(notes).slice(4)}</div>`;
     const r = await fetch(`/download/stockflow?group=${encodeURIComponent(group)}&shop=${encodeURIComponent(shopSel() || "")}`);
     if (!r.ok) throw new Error(new DOMParser().parseFromString(await r.text(), "text/html").body.textContent || "Ошибка");
     const a = document.createElement("a");
@@ -881,7 +906,7 @@ $("#grpMode").addEventListener("change", async (e) => {
 // ---------------- журнал ----------------
 async function loadJournal() {
   const d = await pgWait($("#runTable").rows.length ? null : "#runTable", "Загружаем журнал сборов", api("/api/runs", { limit: 50 }));
-  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история", fresh: "по просьбе «Поставок»" };
+  const TR = { schedule: "по расписанию", manual: "вручную", backfill: "история", fresh: "по просьбе «Поставок»", export: "перед выгрузкой", export_mart: "перед выгрузкой" };
   $("#runTable").innerHTML = `<thead><tr><th>№</th><th>Начало</th><th>Как</th><th>Что</th><th>Магазины</th><th>Статус</th></tr></thead><tbody>` +
     (d.runs.length ? d.runs.map((r) => `<tr class="clickable" data-id="${r.run_id}"><td>${r.run_id}</td><td>${fmtTime(r.started_at)}</td><td>${TR[r.trigger] || esc(r.trigger)}</td><td>${esc(r.what)}</td><td>${esc(shopNames(r.shops))}</td><td class="status">${chip(r.status)}</td></tr>`).join("") : `<tr class="empty"><td colspan="6">Запусков пока не было</td></tr>`) + "</tbody>";
   $$("#runTable tr.clickable").forEach((tr) => tr.addEventListener("click", () => showRun(+tr.dataset.id)));

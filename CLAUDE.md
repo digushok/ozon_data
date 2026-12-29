@@ -68,5 +68,9 @@
 - «По часам и минутам» (2.11.0) — `ozondata/bytime.py`, `/api/bytime` → файл в `exports/`: блоки показателей — `BLOCKS`, события —
   по времени события, остаток и цены — `_Last` (последний ответ не старше суток), реклама — `adalert.spent_by` (шаг ≥ часа).
   Заказы — не дальше начала последнего удачного сбора `postings`, чтобы не было ложных нулей. Тесты — `tests/test_bytime.py`.
+- Свежий сбор перед выгрузкой (2.14.0) — `ozondata/freshen.py`: `/api/export/fresh` {kind: tables|bytime|stockflow, …} → job,
+  `/api/export/fresh/status`; в `app.js` — `freshFirst`. Старше `MAX_AGE_MIN` (30) и период ещё меняется (`WINDOW`) —
+  `runner.run(trigger="export")` без пересчёта витрины; `export_mart` — если выгружают `COUNTED`. Новая таблица, зависящая от
+  чужого блока, — в `ALSO`/`COUNTED`. Сборы `fresh` («Цены») неполные и не считаются (`PARTIAL`). Тесты — `tests/test_freshen.py`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

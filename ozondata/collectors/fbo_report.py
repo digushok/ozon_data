@@ -25,6 +25,7 @@ FIRST_DAYS = 364
 REFETCH_DAYS = 30
 WINDOW = 30
 WAIT_TIMEOUT = 1800
+EXPORT_TIMEOUT = 600       # перед выгрузкой (freshen.py) — человек ждёт файл
 FRESH_TIMEOUT = 240        # короткий отчёт для вкладки «Цены»: дольше не ждём
 
 # колонка CSV → поле; заголовки — как в отчёте ЛК
@@ -151,7 +152,7 @@ def _first_done(shop):
 
 
 def _report(ctx, start, end):
-    timeout = FRESH_TIMEOUT if ctx.extra.get("fresh") else WAIT_TIMEOUT
+    timeout = FRESH_TIMEOUT if ctx.extra.get("fresh") else EXPORT_TIMEOUT if ctx.extra.get("export") else WAIT_TIMEOUT
     r = ctx.seller.post("/v1/report/postings/create", {
         "filter": {"processed_at_from": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                    "processed_at_to": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "delivery_schema": ["fbo"]},

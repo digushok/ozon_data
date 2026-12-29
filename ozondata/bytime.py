@@ -378,6 +378,8 @@ def _clean(b):
     if by not in BY or fmt not in FORMATS:
         raise ValueError("Разбивка: shop, group или sku; формат: xlsx или csv")
     blocks = {"orders"} if step == LIST else set(["orders", "paid"] if b.get("blocks") is None else b["blocks"])
+    if not blocks:
+        raise ValueError("Отметьте показатели")
     if blocks - set(BLOCKS):
         raise ValueError("Нет таких показателей: %s" % ", ".join(sorted(blocks - set(BLOCKS))))
     t0, t1 = _bound(b.get("from"), "от"), _bound(b.get("to"), "до")
