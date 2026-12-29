@@ -41,7 +41,8 @@ function fnMonthOptions(from) {   // месяцы с начала загруже
 }
 
 let financeSeq = 0, financeRequest;
-async function loadFinance() {
+// again — страница сама спрашивает ещё раз (ждём расчёт или конец сбора): шкала, часы и прошлый отчёт остаются на месте
+async function loadFinance(again) {
   const seq = ++financeSeq;
   financeRequest?.abort();
   const code = shopPicker("#fnShop");
@@ -55,9 +56,11 @@ async function loadFinance() {
     $("#fnCostSave").disabled = $("#fnPasteApply").disabled = true;
     $("#fnCostSave").textContent = "Сохранить";
   }
-  FN.data = null;
-  for (const id of ["#fnLoaded", "#fnKpi", "#fnItems", "#fnPL"]) $(id).textContent = "";
-  reportStatus("#fnStatus");
+  if (!again) {
+    FN.data = null;
+    for (const id of ["#fnLoaded", "#fnUpd", "#fnKpi", "#fnItems", "#fnPL"]) $(id).textContent = "";
+    reportStatus("#fnStatus");
+  }
   if (!code) { $("#fnPL").textContent = "Нет магазинов"; return; }
   if (!$("#fnFrom").value && !$("#fnTo").value) {
     [$("#fnFrom").value, $("#fnTo").value] = fnRange(localStorage.getItem("fnP") || "30");
@@ -71,7 +74,7 @@ async function loadFinance() {
     return;
   }
   const caption = shopName(code) + " · " + fmtDate(from) + " – " + fmtDate(to);
-  reportStatus("#fnStatus", "Загружаем финансы · " + caption);
+  if (!again) reportStatus("#fnStatus", caption + " · Загружаем финансы…");
   await new Promise(resolve => setTimeout(resolve, 75));
   if (seq !== financeSeq) return;
   financeRequest = new AbortController();
@@ -80,30 +83,42 @@ async function loadFinance() {
     d = await api("/api/finance", { shop: code, from, to, level: $("#fnLevel").value }, financeRequest.signal);
   } catch (err) {
     if (seq !== financeSeq) return;
+    if (again && FN.data) { financeAgain(seq, 20000); return; }      // прошлый отчёт на экране — не заменять ошибкой
     reportStatus("#fnStatus");
     $("#fnPL").innerHTML = `<div>Не удалось загрузить отчёт. ${esc(err.message)}</div><button class="btn" type="button" id="fnRetry">Повторить</button>`;
     $("#fnRetry").onclick = () => loadFinance().catch((e) => toast(e.message, true));
     throw err;
   }
   if (seq !== financeSeq) return;
-  reportStatus("#fnStatus");
+  if (!d.waiting) reportStatus("#fnStatus");
+  if (d.waiting && again && FN.data) { financeAgain(seq, 4000); return; }
   if (d.waiting || d.notice) {
     if (d.waiting) reportStatus("#fnStatus", caption + " · " + d.waiting, d.done, d.total);
     else $("#fnPL").textContent = d.notice;
-    if (d.waiting) {
-      const retry = () => {
-        if (seq !== financeSeq) return;
-        if (document.hidden) { setTimeout(retry, 4000); return; }
-        if ($("#fnFrom").getClientRects().length) loadFinance().catch(err => toast(err.message, true));
-      };
-      setTimeout(retry, 4000);
-    }
+    if (d.waiting) financeAgain(seq, 4000);
     return;
   }
   FN.loadedFrom ??= {};
   FN.loadedFrom[code] = d.summary.loaded_from;
   FN.data = d;
   renderFinance();
+  if (d.updating) financeAgain(seq, d.updating.busy ? 20000 : 5000);
+}
+
+function financeAgain(seq, pause) {
+  const retry = () => {
+    if (seq !== financeSeq) return;
+    if (document.hidden) { setTimeout(retry, 4000); return; }
+    if ($("#fnFrom").getClientRects().length) loadFinance(true).catch(err => toast(err.message, true));
+  };
+  setTimeout(retry, pause);
+}
+
+function fnUpdating(u) {
+  if (!u) return "";
+  const days = u.skipped ? ` Ещё не вошли новые дни: ${u.skipped}.` : "";
+  return u.busy ? "Идёт сбор: показаны данные прошлого сбора, обновится само." + days
+    : u.skipped ? "Сбор прервался." + days + " Они появятся после следующего сбора." : "Обновляем последние дни…";
 }
 
 function renderFinance() {
@@ -111,6 +126,7 @@ function renderFinance() {
   fnMonthOptions(s.loaded_from);
   $("#fnLoaded").textContent = s.loaded_from ? `начисления загружены с ${fmtDate(s.loaded_from)} по ${fmtDate(s.loaded_to)}` : "";
   if (FN.data.missing) $("#fnLoaded").textContent += " · Дней без загрузки за период — " + FN.data.missing;
+  $("#fnUpd").textContent = fnUpdating(FN.data.updating);
   if (!s.loaded_from) {
     $("#fnKpi").innerHTML = "";
     $("#fnPL").innerHTML = `<div class="empty-note">Начислений ещё нет. «Обзор → Собрать сейчас → Финансы (начисления)»: первый раз загружается год, по одному запросу на день.</div>`;

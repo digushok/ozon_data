@@ -15,16 +15,11 @@ class Prepared(DataTest):
                 db.upsert("hist_accrual", [dict(shop=shop, date_msk=d, accrual_id=i, line="total",
                                                 kind="total", amount=10+i)])
 
-    def test_pauses_for_collection_and_resumes(self):
+    def test_prepares_during_collection(self):
         from threading import Event, Thread
         from ozondata import runner
-        stop, busy, checked, done = Event(), Event(), Event(), Event()
-        busy.set()
+        stop, done = Event(), Event()
         real = bg.prepare
-
-        def active():
-            checked.set()
-            return [self.a] if busy.is_set() else []
 
         def prepare(shop, row, sig):
             ok = real(shop, row, sig)
@@ -32,21 +27,47 @@ class Prepared(DataTest):
                 done.set()
             return ok
 
-        with patch.object(runner, "busy_shops", side_effect=active), patch.object(bg, "prepare", side_effect=prepare):
+        with patch.object(runner, "busy_shops", return_value=[self.a]), patch.object(bg, "prepare", side_effect=prepare):
             thread = Thread(target=bg.run, args=(stop,), daemon=True)
             thread.start()
             try:
-                self.assertTrue(checked.wait(5))
-                self.assertIn("waiting", server.api_finance(self.q))
-                busy.clear()
-                bg.wake.set()
                 self.assertTrue(done.wait(10))
-                self.assertEqual(server.api_finance(self.q)["summary"]["payout"], 21)
+                r = server.api_finance(self.q)
+                self.assertEqual(r["summary"]["payout"], 21)
+                self.assertNotIn("updating", r)
             finally:
                 stop.set()
                 bg.wake.set()
                 thread.join(5)
             self.assertFalse(thread.is_alive())
+
+    def test_report_stays_open_while_collecting(self):
+        """Сбор перезагрузил день: до пересчёта витрины отчёт — по прошлой загрузке, а не «Идёт сбор данных…»."""
+        from ozondata import runner
+        sig = bg.signature()
+        for row in bg.missing(self.a, sig):
+            bg.prepare(self.a, row, sig)
+        db.upsert("mart_daily_sku", [dict(shop=self.a, sku=1, date_msk=self.hi, fin_payout=11, profit=5)])
+        db.upsert("hist_accrual", [dict(shop=self.a, date_msk=self.hi, accrual_id=1, line="total", kind="total", amount=99)])
+        db.upsert("fin_days", [dict(shop=self.a, date_msk=self.hi, revision="b", mart_pending=1)])
+        self.assertEqual(bg.missing(self.a, sig), [])         # новые суммы — вместе с новой витриной
+        with patch.object(runner, "busy_shops", return_value=[self.a]):
+            r = server.api_finance(self.q)
+            self.assertEqual(r["summary"]["payout"], 21)
+            self.assertEqual(r["updating"], {"busy": True, "skipped": 0, "old": 1})
+            # новый день, которого в витрине ещё не было: без него, а не с прибылью без себестоимости
+            db.upsert("fin_days", [dict(shop=self.a, date_msk="2026-12-03", revision="a", mart_pending=1)])
+            r = server.api_finance(dict(self.q, to="2026-12-03"))
+            self.assertEqual(r["summary"]["payout"], 21)
+            self.assertEqual(r["updating"]["skipped"], 1)
+            self.assertIn("waiting", server.api_finance({"shop": self.a, "from": "2026-12-03", "to": "2026-12-03"}))
+        self.assertIn("notice", server.api_finance({"shop": self.a, "from": "2026-12-03", "to": "2026-12-03"}))
+        db.connect().execute("UPDATE fin_days SET mart_pending=0")
+        for row in bg.missing(self.a, sig):
+            bg.prepare(self.a, row, sig)
+        r = server.api_finance(self.q)
+        self.assertEqual(r["summary"]["payout"], 109)
+        self.assertNotIn("updating", r)
 
     def test_persistent(self):
         expected = finance.summary(self.a, self.lo, self.hi)
@@ -74,5 +95,5 @@ class Prepared(DataTest):
         self.assertFalse(bg.prepare(self.a, rows[0], sig))
         self.assertTrue(bg.prepare(self.a, rows[1], sig))
         self.assertEqual(len(bg.missing(self.a, sig)), 1)
-        self.assertIn("waiting", server.api_finance(self.q))
+        self.assertIn("waiting", server.api_finance(self.q))      # итогов за этот день ещё не было
         self.assertIn("notice", server.api_finance(dict(self.q, to="2026-11-30")))

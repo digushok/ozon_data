@@ -106,7 +106,7 @@ class Precalc:
         value = fn(body)
         data = _dump(value).encode("utf-8")
         with self._lock:
-            if epoch == self.epoch and not value.get("waiting"):
+            if epoch == self.epoch and not value.get("waiting") and not value.get("updating"):
                 self.results[(today, path, _dump(body))] = data
         return data
 

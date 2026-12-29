@@ -591,21 +591,27 @@ def api_finance(b):
         args = shop, start, end
         info = db.rows("""SELECT count(*) n, MAX(mart_pending) pending FROM fin_days
                           WHERE shop=? AND date_msk BETWEEN ? AND ?""", args)[0]
-        if info["pending"] or not info["n"]:
-            if shop in runner.busy_shops():
+        busy = shop in runner.busy_shops()
+        skip = finance_precompute.not_in_mart(*args) if info["pending"] else set()
+        if len(skip) >= info["n"]:
+            if busy:
                 return {"waiting": "Идёт сбор данных…"}
-            if info["pending"]:
+            if skip:
                 return {"notice": "Сбор прерван. Запустите сбор финансов для завершения расчёта."}
             return {"notice": "За выбранный период начисления ещё не загружены."}
-        amounts, pending = finance_precompute.read(*args)
+        amounts, pending, old = finance_precompute.read(*args, skip=skip)
         if pending:
+            finance_precompute.wake.set()
             return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending,
                     "done": info["n"] - pending, "total": info["n"]}
         days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
         summary = finance.summary(*args, prepared=amounts)
         items = finance.by_items(*args, b.get("level") or "group")
-        return {"summary": summary, "items": items, "outside": finance.outside(summary, items),
-                "missing": max(0, days - info["n"]), "tax_modes": finance.TAX_MODES}
+        out = {"summary": summary, "items": items, "outside": finance.outside(summary, items),
+               "missing": max(0, days - info["n"]), "tax_modes": finance.TAX_MODES}
+        if skip or old:        # отчёт не прячем: показываем, что есть, и говорим, чего не хватает
+            out["updating"] = {"busy": busy, "skipped": len(skip), "old": old}
+        return out
 
 
 def api_finance_costs(b):
@@ -699,6 +705,9 @@ CORS = ("/api/alerts", "/api/alerts/dismiss")
 
 def api_backup_info(_):
     return backup.info()
+
+
+SLOW = 10      # с: ответ страницы дольше — строка в журнале
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -831,9 +840,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+            t0 = time.monotonic()
             try:
                 return self._send(200, PRECALC.serve(p, body, fn))
             finally:
+                if time.monotonic() - t0 > SLOW:
+                    log.warning("Медленный ответ %s: %.0f с", p, time.monotonic() - t0)
                 if p in precalc.CHANGES:
                     PRECALC.invalidate()
         except (ValueError, KeyError) as e:

@@ -5,8 +5,9 @@
 дописываются), первый раз — год назад; прерванная догрузка продолжается с того дня, где остановилась
 (какие дни загружены — в fin_days). Справочник типов начислений — /v1/finance/accrual/types.
 """
+import hashlib
+import json
 import logging
-import uuid
 import re
 from datetime import date, timedelta
 
@@ -105,11 +106,13 @@ def load_types(ctx):
 
 
 def _load_day(ctx, day, excluded):
-    """Не держать в памяти все страницы дня и не занимать запись в БД в ожидании сети."""
-    import json
+    """Не держать в памяти все страницы дня и не занимать запись в БД в ожидании сети.
+
+    Версия дня (fin_days.revision) — отпечаток его строк: Озон прислал то же самое — день не переписывается и
+    отчёт за него не пересчитывается (при ежечасном сборе это почти все дни)."""
     import tempfile
     from .. import rfbs
-    last, seen, count = "", set(), 0
+    last, seen, count, size, mark = "", set(), 0, 0, 0
     with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as tmp:
         for _ in range(1000):
             db.checkpoint()
@@ -121,6 +124,9 @@ def _load_day(ctx, day, excluded):
             count += len(acc)
             last = result.get("last_id") or ""
             rows = rfbs.keep(ctx.code, parse_day(ctx.code, day, acc), excluded=excluded)
+            size += len(rows)
+            for r in rows:         # сумма, а не цепочка: порядок строк в ответе Озона не важен
+                mark += int.from_bytes(hashlib.sha256(json.dumps(r, sort_keys=True).encode()).digest()[:16], "big")
             if not last or not acc:
                 break
             if last in seen:
@@ -131,8 +137,11 @@ def _load_day(ctx, day, excluded):
         else:
             raise ApiError(0, "Слишком много страниц начислений", "/v1/finance/accrual/by-day")
 
-        tmp.seek(0)
         c = db.connect()
+        revision = "%x-%d-%d" % (mark % (1 << 128), size, count)
+        if db.rows("SELECT 1 FROM fin_days WHERE shop=? AND date_msk=? AND revision=?", (ctx.code, day, revision)):
+            return size
+        tmp.seek(0)
         n = 0
         with db.transaction(c):
             c.execute("DELETE FROM hist_accrual WHERE shop=? AND date_msk=?", (ctx.code, day))
@@ -141,7 +150,7 @@ def _load_day(ctx, day, excluded):
                 n += db.upsert("hist_accrual", json.loads(page))
             n += db.upsert("hist_accrual", rows)
             db.upsert("fin_days", [{"shop": ctx.code, "date_msk": day, "accruals": count,
-                                    "revision": uuid.uuid4().hex, "mart_pending": 1}])
+                                    "revision": revision, "mart_pending": 1}])
         return n
 
 

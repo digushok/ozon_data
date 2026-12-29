@@ -25,6 +25,8 @@
   `collectors/disposals.py` → `hist_disposal`, себестоимость один раз (`finance.disposed`), плата — только из начислений;
   таблица товаров + `finance.outside` = чистая прибыль; база налога — `tax.base` all/paid. Правки разбора начислений —
   поднять номер в `finance_precompute.signature` и `server.MART_LOGIC`. Ответ Озона по списаниям вживую не проверен.
+  Отчёт во время сбора не прячем (2.13.2): `updating` в `api_finance`, день до витрины — по прошлой загрузке
+  (`finance_precompute.read/not_in_mart`), `fin_days.revision` — отпечаток строк дня (не изменился — не переписывать).
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
 - Новые партии из «Характеристик Ozon» (1.23.0): `groups.apply_chars_requests` в начале `refresh_auto` читает чужой

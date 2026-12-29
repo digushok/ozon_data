@@ -187,6 +187,15 @@ class Workload(DataTest):
         ctx.seller.post.side_effect = [page(1, "a"), page(2, "")]
         fc._load_day(ctx, day, set())
         self.assertEqual(db.rows("SELECT accruals FROM fin_days"), [{"accruals": 2}])
+        db.connect().execute("UPDATE fin_days SET mart_pending=0")
+        ctx.seller.post.side_effect = [page(2, "a"), page(1, "")]      # то же самое в другом порядке
+        self.assertEqual(fc._load_day(ctx, day, set()), 2)
+        self.assertEqual(db.rows("SELECT mart_pending FROM fin_days"), [{"mart_pending": 0}])
+        ctx.seller.post.side_effect = [page(1, "")]                    # начисление убрали — день новый
+        fc._load_day(ctx, day, set())
+        self.assertEqual(db.rows("SELECT mart_pending, accruals FROM fin_days"), [{"mart_pending": 1, "accruals": 1}])
+        ctx.seller.post.side_effect = [page(1, "a"), page(2, "")]
+        fc._load_day(ctx, day, set())
         ctx.seller.post.side_effect = [page(3, "b"), page(4, "b")]
         with self.assertRaises(http.ApiError):
             fc._load_day(ctx, day, set())
