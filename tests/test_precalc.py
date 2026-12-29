@@ -1,6 +1,8 @@
 """Готовые расчёты: считаются заранее, не переживают сохранения пользователя и смену дня."""
 import json
+import threading
 from datetime import timedelta
+from unittest.mock import patch
 
 from ozondata import config, precalc, runner
 
@@ -55,6 +57,29 @@ class PrecalcTest(DataTest):
         self.serve()
         self.answer = {"n": 2}
         self.assertEqual(self.serve(), {"n": 2})
+
+    def test_long_finance_answers_wait_and_counts_once(self):
+        go = threading.Event()
+
+        def slow(body):
+            self.calls.append(body)
+            go.wait(10)
+            return {"summary": 1}
+        path = "/api/finance"
+        with patch.dict(precalc.PATIENCE, {path: .05}):
+            for _ in range(2):
+                self.assertIn("waiting", self.p.serve(path, self.body(), slow))
+            go.set()
+            with patch.dict(precalc.PATIENCE, {path: 10}):
+                self.assertEqual(json.loads(self.p.serve(path, self.body(), slow)), {"summary": 1})
+        self.assertEqual(len(self.calls), 1)
+
+    def test_long_finance_error_reaches_page(self):
+        def broken(body):
+            raise KeyError("shop")
+        with self.assertRaises(KeyError):
+            self.p.serve("/api/finance", self.body(), broken)
+        self.assertEqual(self.p._jobs, {})
 
     def test_other_requests_and_inactive_are_live(self):
         self.p.serve("/api/preview", {}, self.fn)

@@ -81,7 +81,8 @@ async function loadFinance() {
   } catch (err) {
     if (seq !== financeSeq) return;
     reportStatus("#fnStatus");
-    $("#fnPL").textContent = "Не удалось загрузить отчёт. " + err.message;
+    $("#fnPL").innerHTML = `<div>Не удалось загрузить отчёт. ${esc(err.message)}</div><button class="btn" type="button" id="fnRetry">Повторить</button>`;
+    $("#fnRetry").onclick = () => loadFinance().catch((e) => toast(e.message, true));
     throw err;
   }
   if (seq !== financeSeq) return;
