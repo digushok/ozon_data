@@ -23,6 +23,7 @@ MAX_DAYS_PER_RUN = 400
 
 BUCKETS = [  # статья отчёта о прибыли по описанию типа начисления (первое совпадение).
     # Озон отдаёт в name английский код (PayPerClick, Logistic…), русское название — в description: смотрим оба.
+    ("disposal", r"утилиз|dispos|utiliz"),
     ("ads", r"реклам|оплата за клик|оплата за заказ|продвижение товара|продвижение в поиске|трафарет|вывод в топ|"
             r"внешнее продвижение|подключение продвижения|бренд-?полк|брендовая полка|payperclick|^promotion$"),
     ("storage", r"хранен|размещен"),
@@ -54,12 +55,15 @@ def parse_day(shop, day, accruals):
     """Ответ by-day → строки hist_accrual (одинаковые строки внутри начисления складываются)."""
     out = {}
 
-    def put(acc, line, kind, amount, sku=None, qty=None, type_id=None):
+    def put(acc, line, kind, amount, sku=None, qty=None, type_id=None, more=False):
+        """more — та же строка у другого товара начисления (один SKU двумя строками): штуки тоже складываются."""
         if amount is None:
             return
         k = (acc["accrual_id"], line)
         if k in out:
             out[k]["amount"] = round(out[k]["amount"] + amount, 2)
+            if more and qty:
+                out[k]["quantity"] = (out[k]["quantity"] or 0) + qty
             return
         out[k] = {"shop": shop, "date_msk": (acc.get("date") or day)[:10], "accrual_id": acc["accrual_id"],
                   "unit_number": acc.get("unit_number"), "category": acc.get("accrued_category"),
@@ -75,7 +79,7 @@ def parse_day(shop, day, accruals):
             c = p.get("commission") or {}
             for f in ("seller_price", "sale_price", "sale_amount", "sale_commission", "commission", "bonus",
                       "coinvestment"):
-                put(a, "p:%s:%s" % (sku, f), f, _amt(c.get(f)), sku, q)
+                put(a, "p:%s:%s" % (sku, f), f, _amt(c.get(f)), sku, q, more=True)
             dl = p.get("delivery") or {}
             put(a, "p:%s:delivery_total" % sku, "delivery_total", _amt(dl.get("total_accrued")), sku, q)
             for sv in dl.get("services") or []:

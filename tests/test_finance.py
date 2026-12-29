@@ -1,3 +1,6 @@
+from datetime import date
+from types import SimpleNamespace
+
 from tests.base import DataTest
 
 from ozondata import config, db, finance, mart, runner, shops
@@ -145,9 +148,9 @@ class FinanceRunTest(DataTest):
         self.assertEqual({x["sku"]: x["cost"] for x in finance.cost_list("M1")}[9003], 250.5)
         self.assertAlmostEqual(s["tax"], rev * .06, places=1)
         self.assertAlmostEqual(s["net"], s["payout"] - s["cogs"] - s["tax"], places=1)
-        m_row = db.rows("""SELECT SUM(fin_qty) q, SUM(cogs) c FROM mart_daily_sku WHERE sku=9001
+        m_row = db.rows("""SELECT SUM(fin_qty + fin_returned_qty + COALESCE(disposed_qty, 0)) q, SUM(cogs) c FROM mart_daily_sku WHERE sku=9001
                            AND date_msk BETWEEN ? AND ?""", (d0, d1))[0]
-        self.assertAlmostEqual(m_row["c"], m_row["q"] * 300, places=1)
+        self.assertAlmostEqual(m_row["c"], m_row["q"] * 300, places=1)      # карта памяти: возврат и списание — потеря
         shops.set_tax("M1", {"mode": "income", "rate": 6, "vat": 5})
         s = finance.summary("M1", d0, d1)
         self.assertAlmostEqual(s["vat"], rev * 5 / 105, places=1)
@@ -196,7 +199,7 @@ class CabinetCostTest(DataTest):
         self.assertEqual(cab, {9001: 280, 9002: None, 9003: 150, 9004: None})
         self.assertEqual(finance.costs("M1"), {9001: 280, 9003: 150})
         d0, d1 = "2026-11-01", "2026-11-30"
-        q = lambda sku: db.rows("""SELECT SUM(fin_qty) q, SUM(cogs) c, SUM(cogs_missing_qty) miss FROM mart_daily_sku
+        q = lambda sku: db.rows("""SELECT SUM(fin_qty + fin_returned_qty + COALESCE(disposed_qty, 0)) q, SUM(cogs) c, SUM(cogs_missing_qty) miss FROM mart_daily_sku
                                    WHERE shop='M1' AND sku=? AND date_msk BETWEEN ? AND ?""", (sku, d0, d1))[0]  # noqa: E731
         a = q(9001)
         self.assertGreater(a["q"], 0)
@@ -217,3 +220,212 @@ class CabinetCostTest(DataTest):
         a = q(9001)
         self.assertAlmostEqual(a["c"], a["q"] * 250, places=1)
         self.assertEqual(q(9003)["c"], 0)
+
+
+class ProfitAuditTest(DataTest):
+    """Проверка чистой прибыли (2.13.0): реклама без продаж, штуки, возвраты карт и флешек, списания, база налога."""
+    D = "2026-12-01"
+
+    def setUp(self):
+        super().setUp()
+        self.add_shops(1)
+
+    def load(self, acc, day=D):
+        db.upsert("hist_accrual", fcol.parse_day("M1", day, acc))
+        db.upsert("fin_days", [{"shop": "M1", "date_msk": day, "revision": "a", "mart_pending": 0}])
+
+    def goods(self, sku=7001, name="Геймпад", group="ДЖ1", cost=100):
+        db.upsert("dim_sku", [{"shop": "M1", "sku": sku, "product_id": sku, "offer_id": str(sku)}])
+        db.upsert("dim_product", [{"shop": "M1", "product_id": sku, "sku": sku, "name": name}])
+        db.upsert("sku_groups", [{"shop": "M1", "sku": sku, "group_key": group}])
+        if cost is not None:
+            db.upsert("dim_cost", [{"shop": "M1", "sku": sku, "cost": cost}])
+
+    def dispose(self, *rows):
+        db.upsert("hist_disposal", [dict({"shop": "M1", "row_key": str(i), "date_msk": self.D, "sku": 7001, "quantity": 1},
+                                         **r) for i, r in enumerate(rows)])
+
+    def one(self, sku=7001, day=D):
+        return db.rows("SELECT * FROM mart_daily_sku WHERE shop='M1' AND sku=? AND date_msk=?", (sku, day))[0]
+
+    SALE = {"seller_price": 500, "sale_price": 300, "sale_amount": 300, "bonus": 200, "coinvestment": 0, "commission": -100}
+    BACK = {k: -v for k, v in SALE.items()}
+
+    def pair(self, back=True):
+        a = [dict(posting(1, self.SALE, -50, 350), unit_number="P-1")]
+        if back:
+            a.append(dict(posting(2, self.BACK, None, -400), unit_number="P-1"))
+        return a
+
+    def check_sum(self):
+        """Строки товаров + «вне товаров» = чистая прибыль отчёта."""
+        s = finance.summary("M1", self.D, self.D)
+        items = finance.by_items("M1", self.D, self.D, "sku")
+        out = finance.outside(s, items)
+        self.assertAlmostEqual(sum(r["profit"] for r in items) + out["profit"], s["net"], places=1)
+        self.assertAlmostEqual(out["fees"] + out["ads"] + out["tax"], out["profit"], places=1)
+        for r in items:
+            self.assertAlmostEqual(r["payout"] - r["ads"] - r["cogs"] - r["vat"] - r["tax"], r["profit"], places=1)
+        return s, items, out
+
+    def test_ads_without_accruals(self):
+        self.goods()
+        self.load([{"accrual_id": 9, "accrued_category": "NON_ITEM", "date": self.D,
+                    "non_item_fee": {"type_id": 52, "accrued": R(-33)}, "total_amount": R(-33)}])
+        db.upsert("hist_ad_sku_day", [{"shop": "M1", "date_msk": d, "campaign_id": "1", "sku": 7001, "expense": 70}
+                                      for d in (self.D, "2026-12-02")])
+        mart.rebuild("M1", self.D, "2026-12-02")
+        self.assertEqual(self.one()["profit"], -70)
+        self.assertIsNone(self.one(day="2026-12-02")["profit"])        # начисления за день ещё не загружены
+        s, items, out = self.check_sum()
+        self.assertEqual((items[0]["ads"], items[0]["profit"], out["fees"], s["net"]), (70, -70, -33, -103))
+        self.assertEqual(finance.summary("M1", self.D, "2026-12-02")["perf_ads"], 70)
+        finance.rebuild_mart("M1")
+        self.assertEqual(self.one()["profit"], -70)
+
+    def test_ads_from_accruals_without_cabinet(self):
+        self.goods()
+        db.upsert("dim_accrual_type", [{"type_id": 41, "name": "PayPerClick", "description": "Оплата за клик"}])
+        self.load(self.pair(False) + [{"accrual_id": 5, "accrued_category": "ITEM", "date": self.D, "item_fees": {"fees": [
+            {"sku": 7001, "quantity": 1, "fees": [{"type_id": 41, "accrued": R(-40)}]}]}, "total_amount": R(-40)}])
+        mart.rebuild("M1", self.D, self.D)
+        self.assertEqual(self.one()["profit"], 350 - 100 - 40)
+        _, items, out = self.check_sum()
+        self.assertEqual((items[0]["ads"], out["profit"]), (40, 0))
+
+    def test_same_sku_twice_and_unit_price(self):
+        self.goods()
+        a = posting(1, self.SALE, -50, 700)
+        a["posting"]["products"] *= 2                                    # один SKU двумя строками
+        b = posting(2, self.SALE, -50, 850)                              # 2 шт, цена и баллы — за штуку
+        b["posting"]["products"][0]["quantity"] = 2
+        self.load([a, b])
+        x = finance.sku_days("M1", self.D, self.D)[(7001, self.D)]
+        self.assertEqual((x["qty"], x["revenue"], x["points"]), (4, 2000, 800))
+        self.assertAlmostEqual(x["services"], 0)
+        # цена сразу за все штуки — ничего не умножается
+        self.load([dict(b, accrual_id=3, total_amount=R(350))])
+        x = finance.sku_days("M1", self.D, self.D)[(7001, self.D)]
+        self.assertEqual((x["qty"], x["revenue"]), (6, 2500))
+
+    def test_return_and_disposal(self):
+        cases = [  # (группа, возврат денег, списано по отправлению, со склада) → штук в себестоимости
+            ("ДЖ1", False, 0, 0, 1), ("ДЖ1", True, 0, 0, 0), ("ДЖ1", True, 1, 0, 1), ("ДЖ1", False, 1, 0, 1),
+            ("ДЖ1", True, 1, 3, 4),
+            ("12микро", False, 0, 0, 1), ("12микро", True, 0, 0, 1), ("12микро", True, 1, 0, 1),
+            ("1юсб", True, 1, 2, 3)]
+        for group, back, by_post, stock, units in cases:
+            with self.subTest(group=group, back=back, by_post=by_post, stock=stock):
+                for t in ("hist_accrual", "hist_disposal", "mart_daily_sku"):
+                    db.connect().execute("DELETE FROM " + t)
+                self.goods(group=group)
+                self.load(self.pair(back))
+                rows = ([{"posting_number": "P-1"}] if by_post else []) + ([{"quantity": stock}] if stock else [])
+                if rows:
+                    self.dispose(*rows)
+                mart.rebuild("M1", self.D, self.D)
+                m = self.one()
+                self.assertEqual((m["cogs"], m["fin_qty"], m["disposed_qty"]), (units * 100, 0 if back else 1, by_post + stock))
+                self.assertEqual(m["profit"], (-50 if back else 350) - units * 100)
+                self.check_sum()
+                finance.rebuild_mart("M1")
+                self.assertEqual(self.one()["cogs"], units * 100)
+
+    def test_cancelled_then_disposed(self):
+        """Отмена: продажи не было, штуку утилизировали — себестоимость вычитается и у карт, и частями в разные дни."""
+        self.goods(group="8сд")
+        self.load([], self.D)
+        self.load([], "2026-12-02")
+        self.dispose({"posting_number": "P-9"}, {"posting_number": "P-9", "date_msk": "2026-12-02", "quantity": 2})
+        mart.rebuild("M1", self.D, "2026-12-02")
+        self.assertEqual((self.one()["cogs"], self.one(day="2026-12-02")["cogs"]), (100, 200))
+        # без себестоимости — в предупреждении
+        db.connect().execute("DELETE FROM dim_cost")
+        mart.rebuild("M1", self.D, "2026-12-02")
+        s = finance.summary("M1", self.D, "2026-12-02")
+        self.assertEqual((s["cogs_missing_qty"], s["cogs_missing_skus"], s["disposed_qty"]), (3, [7001], 3))
+
+    def test_kind(self):
+        for i, (name, group, loss) in enumerate([
+                ("Карта памяти microSD 64 ГБ", "2026-10", True), ("USB-флешка 32 ГБ", None, True),
+                ("Флеш-накопитель", None, True), ("что угодно", "10юсб", True), ("что угодно", "9микро", True),
+                ("Видеоняня с картой памяти 64 ГБ", "няня", False), ("Повербанк 2 USB", "2повер5000", False),
+                ("Микрофон", "2 микрофона", False)]):
+            self.goods(sku=100 + i, name=name, group=group, cost=None)
+            self.assertEqual(100 + i in finance.return_is_loss("M1"), loss, (name, group))
+
+    def test_disposal_fee(self):
+        self.assertEqual(fcol.bucket_of("Disposal", "Утилизация возвратов"), "disposal")
+        self.goods()
+        db.upsert("dim_accrual_type", [{"type_id": 77, "name": "Disposal", "description": "Утилизация товара"}])
+        self.load([{"accrual_id": 5, "accrued_category": "ITEM", "date": self.D, "item_fees": {"fees": [
+            {"sku": 7001, "quantity": 2, "fees": [{"type_id": 77, "accrued": R(-30)}]}]}, "total_amount": R(-30)}])
+        self.dispose({"quantity": 2, "disposal_fee": 30})
+        mart.rebuild("M1", self.D, self.D)
+        s, items, _ = self.check_sum()
+        self.assertEqual({l["key"]: l["amount"] for l in s["lines"]}["disposal"], -30)
+        self.assertEqual((s["net"], items[0]["profit"], items[0]["disposed"]), (-230, -230, 2))   # плата — один раз
+
+    def test_tax_base(self):
+        self.goods()
+        self.load(self.pair(False))
+        for base, rev in (("all", 500), ("paid", 300)):
+            shops.set_tax("M1", {"mode": "income", "rate": 6, "vat": 5, "base": base})
+            mart.rebuild("M1", self.D, self.D)
+            s, items, _ = self.check_sum()
+            self.assertEqual((s["tax_base"], s["points"]), (rev, 200))
+            self.assertAlmostEqual(s["vat"], rev * 5 / 105, places=2)
+            self.assertAlmostEqual(items[0]["tax"], (rev - rev * 5 / 105) * .06, places=2)
+            self.assertAlmostEqual(s["net"], 350 - 100 - s["vat"] - s["tax"], places=2)
+        self.assertEqual(shops.set_tax("M1", {"mode": "income"})["base"], "all")
+        with self.assertRaises(ValueError):
+            shops.set_tax("M1", {"mode": "income", "base": "x"})
+
+    def test_minimal_tax_goes_outside(self):
+        self.goods(cost=1000)
+        self.load(self.pair(False))
+        shops.set_tax("M1", {"mode": "profit", "rate": 15, "min_rate": 1})
+        mart.rebuild("M1", self.D, self.D)
+        s, _, out = self.check_sum()
+        self.assertEqual(s["tax"], 5)
+        self.assertNotEqual(out["tax"], 0)
+
+    def test_removed_accrual(self):
+        self.goods()
+        self.load(self.pair(False))
+        mart.rebuild("M1", self.D, self.D)
+        self.assertEqual(self.one()["profit"], 250)
+        db.connect().execute("DELETE FROM hist_accrual")
+        mart.rebuild("M1", self.D, self.D)
+        self.assertIsNone(self.one()["profit"])
+
+
+class DisposalCollectTest(DataTest):
+    def test_collect_and_replace(self):
+        self.add_shops(1)
+        r = runner.run("M1", "products,disposals", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        n = db.rows("SELECT COUNT(*) n, COUNT(DISTINCT date_msk) d FROM hist_disposal")[0]
+        self.assertGreater(n["n"], 30)
+        self.assertEqual(n["n"], n["d"])                      # дни на стыке кусков не задвоены
+        runner.run("M1", "disposals", opener=MockOzon(), sleep=NOSLEEP)
+        self.assertEqual(db.rows("SELECT COUNT(*) n FROM hist_disposal")[0]["n"], n["n"])
+
+    def pages(self, base):
+        """Страницы с нуля или с единицы, 250 строк, среди них одинаковые."""
+        data = [{"date": "2026-12-05T10:00:00Z", "sku": 1 + i % 5, "quantity": 1, "delivery_schema": "FBO",
+                 "dispose_reason": "OZON_LOSS", "posting_number": ""} for i in range(250)]
+        data = [dict(x, supply_id=i // 10) for i, x in enumerate(data)]
+
+        def post(path, body, **kw):
+            k = body["page"] - base
+            return {"items": data[k * 99:(k + 1) * 99] if k >= 0 else []}
+        return SimpleNamespace(seller=SimpleNamespace(post=post))
+
+    def test_pages_and_duplicates(self):
+        from ozondata.collectors import disposals
+        for base in (0, 1):
+            items = disposals._pages(self.pages(base), "FBO", date(2026, 12, 1), date(2026, 12, 30))
+            self.assertEqual(len(items), 250, base)
+            rows = disposals.parse("M1", items)
+            self.assertEqual(len({x["row_key"] for x in rows}), 250)

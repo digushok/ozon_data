@@ -78,6 +78,8 @@ def _seller_probes(ctx):
         ("Возвраты", "/v1/returns/list", "POST",
          {"filter": {"return_schema": "FBO", "logistic_return_date": {"time_from": since, "time_to": to}}, "limit": 1},
          None),
+        ("Списанные товары", "/v1/analytics/decommissioned-goods", "POST",
+         {"filter": {"date_from": since, "date_to": to, "delivery_schema": "FBO"}, "page": 1, "page_size": 1}, None),
         ("Рейтинг", "/v1/rating/summary", "POST", {}, None),
         ("Рейтинг", "/v1/rating/history", "POST", lambda: {
             "date_from": _days(14) + "T00:00:00Z", "date_to": y + "T00:00:00Z",

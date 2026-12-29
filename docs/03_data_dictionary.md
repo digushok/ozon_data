@@ -88,7 +88,7 @@
 |---|---|---|
 | `id` | INTEGER | Номер |
 | `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
-| `api` | TEXT | seller, performance или wb_public |
+| `api` | TEXT | seller, performance, ozon_public или wb_public |
 | `method` | TEXT | Путь метода, например /v5/product/info/prices |
 | `http_status` | INTEGER | HTTP-код ответа |
 | `file` | TEXT | Файл относительно папки raw/ (JSON, сжатый gzip) |
@@ -104,7 +104,7 @@
 | Колонка | Тип | Что значит |
 |---|---|---|
 | `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
-| `api` | TEXT | seller, performance или wb_public (открытая карточка WB) |
+| `api` | TEXT | seller, performance, ozon_public или wb_public (открытая карточка WB) |
 | `method` | TEXT | Путь метода |
 | `block` | TEXT | Блок данных (Товары, Цены, …) |
 | `seq` | INTEGER | Порядок проверки |
@@ -974,12 +974,20 @@
 | `fin_logistics` | REAL | Финансы: логистика и доставка, ₽ |
 | `fin_services` | REAL | Финансы: прочие услуги Озона по товару (хранение, баллы, соинвестирование…), ₽ |
 | `fin_payout` | REAL | Финансы: начислено Озоном по товару итого (без рекламы), ₽ |
-| `cogs` | REAL | Себестоимость проданного (продано минус возвращено × себестоимость), ₽ |
-| `cogs_missing_qty` | REAL | Продано штук, у которых не задана себестоимость |
+| `cogs` | REAL | Себестоимость, ₽: продано минус возвращено, плюс возвраты карт памяти и флешек (возврат = потеря товара), плюс списанное Озоном (утилизация, брак, потери) |
+| `cogs_missing_qty` | REAL | Штук в расчёте себестоимости, у которых она не задана |
+| `fin_returned_qty` | REAL | Финансы: возвращено по начислениям, шт |
+| `disposed_qty` | REAL | Списано Озоном за день: утилизация, брак, потери, шт (hist_disposal) |
+| `cogs_returns` | REAL | В том числе себестоимость возвращённых карт памяти и флешек, ₽ |
+| `cogs_disposed` | REAL | В том числе себестоимость списанного, ₽ (без штук, уже вычтенных при продаже) |
 | `vat` | REAL | НДС с продаж, ₽ (по ставке магазина) |
 | `tax` | REAL | Налог, ₽ (по настройке магазина; с прибыли — без учёта убытков других дней) |
 | `profit` | REAL | Чистая прибыль по товару: начислено − себестоимость − реклама − НДС − налог, ₽ |
 | `profit_margin` | REAL | Рентабельность: прибыль / продажи, % |
+| `comp_ozon_count` | INTEGER | Конкуренты Ozon группы с ценой |
+| `comp_ozon_min` | REAL | Минимальная публичная цена группы на Ozon, ₽ |
+| `comp_ozon_median` | REAL | Медиана публичных цен группы на Ozon, ₽ |
+| `comp_ozon_gap_median` | REAL | Наша цена к медиане конкурентов Ozon, % |
 | `comp_wb_count` | INTEGER | Конкуренты WB группы: сколько с ценой в этот день (последний снимок дня, status=ok, price>0; одинаково для всех SKU группы) |
 | `comp_wb_min` | REAL | Минимальная цена конкурентов группы на WB, ₽ |
 | `comp_wb_median` | REAL | Медиана цен конкурентов группы на WB, ₽ |
@@ -1063,6 +1071,30 @@
 | `mart_pending` | INTEGER | День ещё не учтён в витрине |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
+## `hist_disposal` — Списанные товары FBO: утилизация, брак, потери
+
+- Тип: история — за период, догружается и обновляется (upsert)
+- Источник: `/v1/analytics/decommissioned-goods`
+- Ключ (повтор не создаёт дублей): `shop + row_key`
+- Период при выгрузке: по колонке `date_msk`
+- Первый сбор — за год, дальше — последние 45 дней: период заменяется целиком.
+
+| Колонка | Тип | Что значит |
+|---|---|---|
+| `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
+| `row_key` | TEXT | Ключ строки: у Озона номера нет — дата, SKU, отправление, поставка, причина и порядковый номер |
+| `date_msk` | TEXT | Дата списания по Москве |
+| `sku` | INTEGER | SKU |
+| `posting_number` | TEXT | Отправление (возврат или отмена); пусто — товар списан со склада |
+| `supply_id` | INTEGER | Поставка |
+| `schema` | TEXT | FBO или FBS |
+| `reason` | TEXT | Причина: RETURNS_AUTO_VALID / RETURNS_AUTO_INVALID — автоутилизация возвратов и отмен, AUTODISPOSAL_STOCK — автоутилизация со стока, SELLER_UTILIZATION — по заявке продавца, OZON_LOSS — потеря по вине Озона, OZON_DEFECT — брак по вине Озона, DAMAGED_BY_CUSTOMER — повредил покупатель и другие |
+| `quantity` | REAL | Списано, шт |
+| `disposal_fee` | REAL | Начисление за утилизацию, ₽ (для справки: в прибыль идёт из hist_accrual) |
+| `compensation_type` | TEXT | NO_COMPENSATION — без компенсации, PRELIMINARY_COMPENSATION — предварительная, CLOSED_COMPENSATION — выплачена |
+| `compensation_price` | REAL | Выплаченная компенсация, ₽ (для справки: в прибыль идёт из hist_accrual) |
+| `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
+
 ## `dim_cost` — Себестоимость товаров (вносится вручную во вкладке «Финансы»)
 
 - Тип: вносится вручную в интерфейсе
@@ -1105,7 +1137,7 @@
 |---|---|---|
 | `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
 | `group_key` | TEXT | Группа SKU (sku_groups.group_key); конкурент задаётся внутри магазина |
-| `marketplace` | TEXT | wb или ozon (цены Ozon-конкурентов пока не собираются) |
+| `marketplace` | TEXT | wb или ozon |
 | `article` | TEXT | nm_id на WB или SKU на Ozon |
 | `url` | TEXT | Ссылка, которую ввёл пользователь |
 | `note` | TEXT | Пометка пользователя |
@@ -1113,20 +1145,20 @@
 | `added_at` | TEXT | Когда добавлен, UTC |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
-## `snap_competitor_price` — Снимки цен конкурентов на WB (раз в день)
+## `snap_competitor_price` — Снимки цен конкурентов на WB и Ozon (раз в день)
 
 - Тип: снимок — API отдаёт только «на сейчас», сохраняется каждый запуск
-- Источник: `открытая карточка WB card.wb.ru/cards/v4/detail`
+- Источник: `открытые карточки WB и Ozon`
 - Ключ (повтор не создаёт дублей): `shop + group_key + marketplace + article + slot`
 - Период при выгрузке: по колонке `date_msk`
-- Цены WB в ответе — в копейках, в таблице — в рублях. Медиана и минимум по группе — в mart_daily_sku (comp_wb_*).
+- Цены WB в ответе — в копейках, в таблице — в рублях. Медиана и минимум по группе — в mart_daily_sku (comp_wb_* и comp_ozon_*).
 
 | Колонка | Тип | Что значит |
 |---|---|---|
 | `shop` | TEXT | Внутренний ключ магазина; название — в dim_shop |
 | `group_key` | TEXT | Группа SKU, как в dim_competitor |
-| `marketplace` | TEXT | wb |
-| `article` | TEXT | nm_id на WB |
+| `marketplace` | TEXT | wb или ozon |
+| `article` | TEXT | nm_id WB или SKU Ozon |
 | `slot` | TEXT | Слот снимка по Москве, YYYY-MM-DDTHH:MM |
 | `snapshot_at` | TEXT | Фактическое время снимка, UTC |
 | `date_msk` | TEXT | Дата снимка по Москве |
@@ -1138,7 +1170,7 @@
 | `in_stock` | INTEGER | Остаток, шт., если есть в ответе; 0 — нет в наличии |
 | `rating` | REAL | Рейтинг товара |
 | `feedbacks` | INTEGER | Число отзывов |
-| `status` | TEXT | ok, not_found (карточки нет), error (WB не ответил) |
+| `status` | TEXT | ok, not_found (карточки нет), error, blocked, limited, no_price, wrong_sku, out_of_stock |
 | `collected_at` | TEXT | Когда строка записана или обновлена, UTC (ISO 8601) |
 
 ## `events` — Журнал событий: что менялось у товаров, групп и магазина

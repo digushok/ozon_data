@@ -453,9 +453,11 @@ def api_settings(b):
 
 
 # поднять, когда меняется расчёт витрины (а не только колонки) — после обновления она пересчитается за всё собранное
-MART_LOGIC = 3   # 1 — штуки и себестоимость без отдельных начислений за логистику (1.21.x);
+MART_LOGIC = 4   # 1 — штуки и себестоимость без отдельных начислений за логистику (1.21.x);
 #               2 — продажи по оплате покупателя + баллы, реклама по русскому описанию типа (1.21.3);
-#               3 — расход «оплата за заказ» из JSON «все товары» (adv_money_spent, 1.23.1)
+#               3 — расход «оплата за заказ» из JSON «все товары» (adv_money_spent, 1.23.1);
+#               4 — реклама в дни без начислений и штуки одинаковых товаров в начислении, возвраты карт и флешек
+#                   и списанное (2.13.0)
 
 
 def _mart_signature():
@@ -600,8 +602,9 @@ def api_finance(b):
             return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending,
                     "done": info["n"] - pending, "total": info["n"]}
         days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
-        return {"summary": finance.summary(*args, prepared=amounts),
-                "items": finance.by_items(*args, b.get("level") or "group"),
+        summary = finance.summary(*args, prepared=amounts)
+        items = finance.by_items(*args, b.get("level") or "group")
+        return {"summary": summary, "items": items, "outside": finance.outside(summary, items),
                 "missing": max(0, days - info["n"]), "tax_modes": finance.TAX_MODES}
 
 

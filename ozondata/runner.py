@@ -156,7 +156,7 @@ def _work_for(chosen, schedule=None):
     sources = {
         "mart": {"prices", "price_details", "fbo_report", "returns", "analytics", "local_sale",
                  "ads_campaigns", "ads_cpc_sku", "ads_cpo", "ozon_actions", "pricing_strategy",
-                 "seller_rating", "finance", "content_rating", "reviews", "questions", "competitors_wb", "competitors_ozon"},
+                 "seller_rating", "finance", "disposals", "content_rating", "reviews", "questions", "competitors_wb", "competitors_ozon"},
         "cost": {"prices"},
         "events": {"prices", "fbo_report", "ozon_actions", "ads_campaigns", "ads_bids",
                    "ads_cpo", "ads_cpc_sku", "competitors_wb"},

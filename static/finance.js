@@ -2,7 +2,7 @@
 // Вкладка «Финансы» (прибыль, по группам и товарам, себестоимость) и «Настройки → Налоги».
 
 const FN = { shop: null, data: null, costs: null, edited: new Map() };
-const rub = (v) => (v == null ? "—" : Math.round(v).toLocaleString("ru-RU") + " ₽");
+const rub = (v) => (v == null ? "—" : (Math.round(v) || 0).toLocaleString("ru-RU") + " ₽");
 const sgn = (v) => (v == null ? "" : v < 0 ? "neg" : "");
 
 function fnRange(p) {
@@ -125,13 +125,16 @@ function renderFinance() {
   ].map(([a, b, c]) => `<div class="kpi"><span>${a}</span><b class="${sgn(b === rub(s.net) ? s.net : 0)}">${b}</b><small>${c}</small></div>`).join("");
   const taxName = t.mode === "income" ? `УСН ${fmtN(t.rate, 1)}% от выручки без НДС` : t.mode === "profit" ? `УСН ${fmtN(t.rate, 1)}% от прибыли (не меньше ${fmtN(t.min_rate, 1)}% от выручки без НДС)` : "УСН не учитывается";
   const row = (title, v, cls = "", note = "") => `<tr class="${cls}"><td>${title}${note ? `<div class="muted small">${note}</div>` : ""}</td><td class="r ${sgn(v)}">${rub(v)}</td><td class="r muted small">${rev && v != null ? fmtN(v / rev * 100, 1) + "%" : ""}</td></tr>`;
-  let h = s.lines.map((l) => row(l.title, l.amount, l.key === "revenue" ? "b" : "")).join("");
+  const lineNote = (l) => l.key === "ads" && s.ads_in_accruals && s.cabinet_ads ? `Списано с баланса продавца. По рекламному кабинету — ${rub(s.cabinet_ads)}` : "";
+  let h = s.lines.filter((l) => l.key !== "disposal" || l.amount).map((l) => row(l.title, l.amount, l.key === "revenue" ? "b" : "", lineNote(l))).join("");
   h += row("Перечислил Озон итого", s.payout, "sum");
   if (!s.ads_in_accruals) h += row("Реклама из рекламного кабинета", -s.perf_ads, "", "Озон не списывал рекламу с баланса продавца — берём расход из рекламного кабинета");
   const missN = (s.cogs_missing_skus || []).length;
-  h += row("Себестоимость", -s.cogs, "", missN ? `<span class="warn-t">не задана у ${fmtN(missN)} ${missN % 10 === 1 && missN % 100 !== 11 ? "товара" : "товаров"} (за период ими продано ${fmtN(s.cogs_missing_qty)} шт, без себестоимости прибыль завышена)</span> <span class="link small" id="fnMissShow">показать их</span>` : "");
-  if (t.vat) h += row(`НДС ${fmtN(t.vat, 1)}%`, -s.vat, "", `Выручка без НДС — ${rub(rev - s.vat)}`);
-  h += row(taxName, -s.tax);
+  const lost = [s.cogs_returns ? `возвраты карт и флешек ${rub(s.cogs_returns)}` : "", s.disposed_qty ? `списано Озоном ${fmtN(s.disposed_qty)} шт (утилизация, брак, потери) ${rub(s.cogs_disposed)}` : ""].filter(Boolean).join(", ");
+  h += row("Себестоимость", -s.cogs, "", (lost ? `В том числе ${lost}${missN ? "<br>" : ""}` : "") + (missN ? `<span class="warn-t">не задана у ${fmtN(missN)} ${missN % 10 === 1 && missN % 100 !== 11 ? "товара" : "товаров"} (за период ими продано ${fmtN(s.cogs_missing_qty)} шт, без себестоимости прибыль завышена)</span> <span class="link small" id="fnMissShow">показать их</span>` : ""));
+  const baseNote = t.base === "paid" && s.points && (t.vat || t.mode !== "none") ? `Для налога из продаж вычтены баллы Озона ${rub(s.points)}` : "";
+  if (t.vat) h += row(`НДС ${fmtN(t.vat, 1)}%`, -s.vat, "", `${baseNote ? baseNote + ". " : ""}Выручка без НДС — ${rub(s.tax_base - s.vat)}`);
+  h += row(taxName, -s.tax, "", t.vat ? "" : baseNote);
   h += row("Чистая прибыль", s.net, "sum big");
   $("#fnPL").innerHTML = `<table class="grid pl-t"><tbody>${h}</tbody></table>` +
     (Math.abs(s.no_sku) >= 1 ? `<p class="muted small">Из них без привязки к товару (подписки, реклама и услуги по магазину): ${rub(s.no_sku)}.</p>` : "");
@@ -141,14 +144,23 @@ function renderFinance() {
   renderFnItems();
 }
 
+function lostTip(r) {     // из чего себестоимость, кроме проданного
+  const p = [r.cogs_returns ? `возвраты карт и флешек ${rub(r.cogs_returns)}` : "", r.disposed ? `списано ${fmtN(r.disposed)} шт ${rub(r.cogs_disposed)}` : ""].filter(Boolean);
+  return p.length ? ` title="В том числе ${p.join(", ")}"` : "";
+}
+
 function renderFnItems() {
   const items = FN.data.items, lvl = $("#fnLevel").value;
   if (!items.length) { $("#fnItems").innerHTML = `<tbody><tr class="empty"><td>Нет начислений по товарам за период</td></tr></tbody>`; return; }
+  const out = FN.data.outside || {}, net = FN.data.summary.net;
+  const why = [["услуги и подписки магазина", out.fees], ["разница рекламы с кабинетом", out.ads], ["налог", out.tax]].filter(([, v]) => Math.abs(v || 0) >= 1).map(([n, v]) => `${n} ${rub(v)}`).join(", ");
+  const total = (title, note, v) => `<tr class="sum"><td colspan="10"><b>${title}</b>${note ? ` <span class="muted small">${note}</span>` : ""}</td><td class="r ${sgn(v)}"><b>${rub(v)}</b></td><td></td><td></td></tr>`;
+  const foot = (Math.abs(out.profit || 0) >= 1 ? total("Вне товаров", why, out.profit) : "") + total("Чистая прибыль", "", net);
   $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС</th><th class="r">УСН</th><th class="r">Прибыль</th><th class="r" title="Прибыль ÷ продано, шт (возвраты вычтены)">Прибыль за 1 шт</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
     items.map((r) => `<tr><td>${lvl === "group" ? esc(r.item) + ` <span class="muted small">${r.skus} SKU</span>` : `<b>${esc(r.offer_id || r.item)}</b><div class="muted small">${esc(r.item)} · ${esc(r.name || "")}</div>`}</td>
       <td class="r">${fmtN(r.qty)}</td><td class="r">${rub(r.revenue)}</td><td class="r">${rub(r.commission)}</td><td class="r">${rub(r.logistics)}</td><td class="r">${rub(r.services)}</td>
-      <td class="r">${rub(-(r.ads || 0))}</td><td class="r">${r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)}</td>
-      <td class="r">${rub(-r.vat)}</td><td class="r">${rub(-r.tax)}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.unit_profit)}">${rub(r.unit_profit)}</td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + `</tbody>`;
+      <td class="r">${rub(-(r.ads || 0))}</td><td class="r"${lostTip(r)}>${r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)}</td>
+      <td class="r">${rub(-r.vat)}</td><td class="r">${rub(-r.tax)}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.unit_profit)}">${rub(r.unit_profit)}</td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + foot + `</tbody>`;
 }
 
 // ---------------- себестоимость ----------------
@@ -278,7 +290,7 @@ function taxValues(tr) {
   }
   const vat = key.endsWith("_vat") ? number(".tv", 50) : 0;
   if (key.endsWith("_vat") && !vat) throw new Error("Укажите ставку НДС больше нуля");
-  return { mode, vat, rate: mode === "none" ? 6 : number(".tr", 100),
+  return { mode, vat, base: $(".tb", tr).value, rate: mode === "none" ? 6 : number(".tr", 100),
     min_rate: mode === "profit" ? number(".tn", 100) : 1 };
 }
 
@@ -288,6 +300,7 @@ function previewTax(tr) {
   if ($(".tv", tr).disabled) $(".tv", tr).value = "";
   $(".tr", tr).disabled = key.startsWith("none");
   $(".tn", tr).disabled = !key.startsWith("profit");
+  $(".tb", tr).hidden = key === "none";
   const note = $(".tax-note", tr);
   const save = $(".ts", tr);
   try {
@@ -320,7 +333,8 @@ function renderTaxes() {
       const options = Object.entries(TAX_MODES).map(([k, label]) =>
         `<option value="${k}"${key === k ? " selected" : ""}>${label}</option>`).join("");
       return `<tr data-code="${esc(s.code)}"><td><b>${esc(s.name)}</b></td>
-        <td><select class="tm" aria-label="Режим">${options}</select><div class="tax-note muted small" aria-live="polite"></div></td>
+        <td><select class="tm" aria-label="Режим">${options}</select>
+          <select class="tb" aria-label="Выручка для налога"><option value="all">выручка с баллами Озона</option><option value="paid"${t.base === "paid" ? " selected" : ""}>выручка без баллов Озона</option></select><div class="tax-note muted small" aria-live="polite"></div></td>
         <td><input class="tr" aria-label="УСН, %" inputmode="decimal" value="${esc(t.rate ?? 6)}"></td>
         <td><input class="tn" aria-label="Минимальный налог, %" inputmode="decimal" value="${esc(t.min_rate ?? 1)}"></td>
         <td><input class="tv" aria-label="НДС, %" inputmode="decimal" list="taxVatRates" value="${esc(t.vat || "")}" placeholder="—"></td>
