@@ -17,7 +17,7 @@ from datetime import timedelta
 from .. import config, db
 from ..http import ApiError
 from . import register
-from .util import intv, step
+from .util import dirty, intv, mart_from, step
 
 log = logging.getLogger("ozondata.fbo_report")
 
@@ -99,10 +99,10 @@ def _pct(base, paid):
     return round((base - paid) / base * 100, 2)
 
 
-def apply_to_orders(shop, date_from=None):
+def apply_to_orders(shop, date_from=None, days=None):
     """«Оплачено покупателем» → hist_posting_item.customer_price и скидки; итог по отправлению — в hist_posting.
     Вызывается после загрузки отчёта и после каждого сбора заказов (тот перезаписывает строки без цены покупателя).
-    → самая ранняя дата заказа, у которой что-то поменялось (для пересчёта витрины)."""
+    → самая ранняя дата заказа, у которой что-то поменялось (для пересчёта витрины); все такие даты — в days."""
     args = [shop]
     cond = ""
     if date_from:
@@ -129,6 +129,8 @@ def apply_to_orders(shop, date_from=None):
             for r in batch:
                 if r["date_msk"] and (first is None or r["date_msk"] < first):
                     first = r["date_msk"]
+                if days is not None:
+                    days.add(r["date_msk"])
             con.executemany("""UPDATE hist_posting_item SET customer_price=?, ozon_discount_pct=?, buyer_discount_pct=?,
                                customer_price_source='fbo_report' WHERE shop=? AND posting_number=? AND sku=?""",
                             ((r["cp"], _pct(r["price"], r["cp"]), _pct(r["old_price"], r["cp"]),
@@ -170,7 +172,7 @@ def _report(ctx, start, end):
             raise ApiError(0, "Озон не сформировал отчёт: %s" % (info.get("error") or "ошибка"), "/v1/report/info")
         if waited >= timeout:
             raise ApiError(0, "отчёт %s не готов за %d с" % (code, timeout), "/v1/report/info")
-        pause = min(30, 3 * (i + 1))
+        pause = min(15, 2 + i)           # спрашивать, готов ли отчёт, дёшево: реже — дольше ждать готовый
         ctx.seller.sleep(pause)
         waited += pause
         i += 1
@@ -188,19 +190,27 @@ def run(ctx):
         days = REPORT_DAYS
     elif _first_done(ctx.code):
         days = max(int(ctx.settings["history_days"]), REFETCH_DAYS) + 1
+        if ctx.extra.get("short") and days == WINDOW + 1:
+            days = WINDOW       # ежечасно — один отчёт; второй, за один лишний день, собирает ежедневный сбор
     else:
         days = FIRST_DAYS
     start = to - timedelta(days=min(days, FIRST_DAYS))
     window, n = WINDOW, 0
     # от свежих дат к старым: если Озон не отдаст старый период, свежие данные уже будут
-    end = to
+    end, waited = to, False
     span = max((to - start).total_seconds(), 1)
     while end > start:
         step(ctx, (to - end).total_seconds(), span, "отчёт ЛК по заказам: %s…%s" % (
             max(start, end - timedelta(days=window)).strftime("%d.%m.%Y"), end.strftime("%d.%m.%Y")))
         a = max(start, end - timedelta(days=window))
         try:
-            n += db.upsert("hist_fbo_report", parse_csv(ctx.code, _report(ctx, a, end)))
+            data = _report(ctx, a, end)
+            if not waited and getattr(ctx, "wait", None):
+                # Озон готовит отчёт, пока загружаются заказы (runner.EARLY); записывать — после них
+                step(ctx, None, None, "отчёт ЛК готов, жду загрузку заказов")
+                ctx.wait("postings")
+                waited = True
+            n += db.upsert("hist_fbo_report", parse_csv(ctx.code, data))
         except ApiError as e:
             msg = str(e.message).lower()
             if e.status == 400 and window > 1 and any(w in msg for w in ("range", "interval", "period", "days")):
@@ -209,7 +219,9 @@ def run(ctx):
                 continue
             raise
         end = a
-    first = apply_to_orders(ctx.code, (start - timedelta(days=1)).strftime("%Y-%m-%d") if ctx.extra.get("fresh") else None)
-    if first:
-        ctx.extra["mart_from"] = min(first, ctx.extra.get("mart_from") or first)
+    days = set()
+    first = apply_to_orders(ctx.code, (start - timedelta(days=1)).strftime("%Y-%m-%d") if ctx.extra.get("fresh") else None, days)
+    dirty(ctx, days)
+    if not ctx.extra.get("short"):
+        mart_from(ctx, first)
     return n

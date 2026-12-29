@@ -116,7 +116,7 @@ def wait_report(ctx, uuid, timeout=1200):
             raise ApiError(0, "Озон не сформировал отчёт: %s" % (st.get("error") or "ошибка"), "/api/client/statistics")
         if waited >= timeout:
             raise ApiError(0, "отчёт %s не готов за %d с" % (uuid, timeout), "/api/client/statistics")
-        pause = min(30, 3 * (i + 1))
+        pause = min(20, 3 + i)
         ctx.perf.sleep(pause)
         waited += pause
         i += 1

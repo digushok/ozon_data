@@ -198,7 +198,8 @@ def run(ctx):
         r = ctx.seller.post("/v3/supply-order/get", {"order_ids": [str(i) for i in part]})
         for o in r.get("orders") or []:
             n += _save(ctx, o, names, now)
-    supply.rebuild(shop)
+    if not ctx.extra.get("derive"):       # иначе то же самое посчитает runner в конце сбора
+        supply.rebuild(shop)
     log.info("%s: заявки на поставку — обновлено %d из %d (закрытых не трогали: %d)", shop, n, len(ids) + len(closed),
              len(closed))
     return n

@@ -184,7 +184,20 @@ def _days(date_from, date_to):
         d += timedelta(days=1)
 
 
-def rebuild(shop, date_from=None, date_to=None):
+def _spans(days):
+    """Дни → отрезки подряд идущих дней (не длиннее 14, соседние через день — вместе): [(с, по)]."""
+    out = []
+    for d in sorted(days):
+        x = date.fromisoformat(d)
+        if out and (x - out[-1][1]).days <= 2 and (x - out[-1][0]).days <= 13:
+            out[-1][1] = x
+        else:
+            out.append([x, x])
+    return out
+
+
+def rebuild(shop, date_from=None, date_to=None, days=()):
+    """Витрина с date_from по date_to; days — ещё отдельные более ранние дни, где поменялись заказы или возвраты."""
     today = config.now_msk().date()
     date_to = date_to or today.isoformat()
     date_from = date_from or (today - timedelta(days=int(config.settings()["history_days"]))).isoformat()
@@ -192,8 +205,12 @@ def rebuild(shop, date_from=None, date_to=None):
     start, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
     n = 0
     history = {}
+    spans = []
     while start <= end:
         first = max(start, end - timedelta(days=13))
+        spans.append((first, end))
+        end = first - timedelta(days=1)
+    for first, end in spans + _spans(d for d in days if d < date_from):
         with db.heavy():
             bounds = (shop, first.isoformat(), end.isoformat())
             pending = db.rows("""SELECT date_msk, revision FROM fin_days WHERE shop=?
@@ -204,7 +221,6 @@ def rebuild(shop, date_from=None, date_to=None):
                 with db.transaction(c):
                     c.executemany("UPDATE fin_days SET mart_pending=0 WHERE shop=? AND date_msk=? AND revision=?",
                                   ((shop, r["date_msk"], r["revision"]) for r in pending))
-        end = first - timedelta(days=1)
     return n
 
 
@@ -338,14 +354,14 @@ def _period(shop, date_from, date_to, history):
         })
 
     # ---- возвраты: вычитаются из заказов того дня, когда заказ сделан (не больше заказанного) ----
-    for r in db.rows("""SELECT i.sku, i.date_msk,
-               SUM(MIN(rt.q, i.quantity)) rq, SUM(MIN(rt.q, i.quantity) * i.price) rs
-           FROM hist_posting_item i
-           JOIN (SELECT posting_number, sku, SUM(quantity) q FROM hist_return WHERE shop=?
-                 GROUP BY posting_number, sku) rt ON rt.posting_number=i.posting_number AND rt.sku=i.sku
-           WHERE i.shop=? AND i.date_msk BETWEEN ? AND ? AND i.scheme IN (%s)
-                 AND COALESCE(i.status,'') NOT LIKE 'cancelled%%'
-           GROUP BY i.sku, i.date_msk""" % ph, [shop, shop, date_from, date_to] + list(schemes)):
+    # подзапрос — по индексу отправления: возвраты всего года ради двух недель заказов не читаются
+    for r in db.rows("""SELECT sku, date_msk, SUM(MIN(back, quantity)) rq, SUM(MIN(back, quantity) * price) rs
+           FROM (SELECT i.sku, i.date_msk, i.quantity, i.price,
+                        (SELECT SUM(rt.quantity) FROM hist_return rt WHERE rt.shop=i.shop
+                         AND rt.posting_number=i.posting_number AND rt.sku=i.sku) back
+                 FROM hist_posting_item i WHERE i.shop=? AND i.date_msk BETWEEN ? AND ? AND i.scheme IN (%s)
+                 AND COALESCE(i.status,'') NOT LIKE 'cancelled%%')
+           WHERE back IS NOT NULL GROUP BY sku, date_msk""" % ph, [shop, date_from, date_to] + list(schemes)):
         x = rows[(r["sku"], r["date_msk"])]
         x["orders_returned_qty"] = r["rq"] or 0
         x["orders_returned_sum"] = round(r["rs"] or 0, 2)
@@ -590,8 +606,8 @@ def _cpc_search(shop, date_from, date_to, ads):
     Размещение берётся из снимка кампаний (ad_campaigns) на этот день или раньше; если раньше снимков нет —
     из самого раннего (размещение кампании обычно не меняется)."""
     camps = defaultdict(list)
-    for r in db.rows("""SELECT campaign_id, date_msk, placement FROM ad_campaigns WHERE shop=? AND date_msk<=?
-                        ORDER BY date_msk""", (shop, date_to)):
+    for r in db.rows("""SELECT campaign_id, date_msk, placement FROM ad_campaigns WHERE shop=?
+                        ORDER BY date_msk""", (shop,)):
         camps[r["campaign_id"]].append((r["date_msk"], r["placement"] or ""))
     if not camps:
         return

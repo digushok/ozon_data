@@ -128,7 +128,7 @@ class OzonCardClient:
                                      headers={"Accept": "text/html", "Accept-Language": "ru-RU"})
         self.limiter.wait("product", self.sleep)
         http.check_stop(self.sleep)
-        self.counter.n += 1
+        self.counter.add()
         try:
             fetch = self.opener or urllib.request.build_opener(ProductRedirect()).open
             with fetch(req, 15) as response:

@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from . import collectors, config, db, progress, shops
 from .ozon_card import OzonCardClient
@@ -33,6 +34,9 @@ AFTER = {
     "fbo_report": ["postings"], "returns": ["postings"], "stocks_cluster": ["postings"],   # hist_posting_item
     "supply_orders": ["stocks_cluster"],     # остаток на складе назначения — из snap_stock_cluster
 }
+# блоку хватает, что другой уже начался: отчёт ЛК Озон готовит, пока грузятся заказы, а записывает его блок сам
+# после них (ctx.wait)
+EARLY = {"fbo_report": {"postings"}}
 # блоки одной «полосы» — друг за другом: рекламный API строит отчёты по очереди и выдаёт токен на аккаунт
 LANES = {"performance": "performance", "wb_public": "wb", "ozon_public": "ozon"}
 PARALLEL_FRESH = 1800   # с: шаг, собранный параллельным запуском не раньше этого, не повторяется
@@ -40,12 +44,27 @@ _locks_guard = threading.Lock()
 _col_locks = {}                  # (магазин, сборщик) → замок
 _fin_locks = {}                  # магазин → замок завершения (rFBS, витрина, события)
 _done_ok = {}                    # (магазин, сборщик) → (perf_counter конца, run_id, подпись параметров)
+_owed = {}                       # магазин → дни, где данные изменились, а витрина ещё не пересчитана
 _active = {}                     # магазин → сколько запусков идёт
 _runs = {}                       # run_id → коды магазинов, идущие сейчас запуски
 _stops = {}                      # run_id → Event «остановить» (кнопка «Остановить», 1.18.0)
 CURRENT = {"run_id": None, "what": None, "shop": None, "collector": None, "started_at": None, "active": {}}
 _cur_lock = threading.Lock()
 _tl = threading.local()          # какой блок идёт в этом потоке (для ctx.step)
+
+
+def _owe(code, ctx, today, history):
+    """Запомнить изменившиеся дни до удачного пересчёта витрины: сбор могли остановить, а сбор для «Цен» и
+    выгрузки витрину не считает. Перезапуск программы их забудет — тогда всё сверит ежедневный сбор."""
+    days = set(ctx.extra.get("mart_days") or ())
+    first = ctx.extra.get("mart_from")
+    if first:
+        d, edge = date.fromisoformat(first), today - timedelta(days=history)
+        while d < edge:
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    with _locks_guard:
+        _owed.setdefault(code, set()).update(days)
 
 
 def after_of(c):
@@ -134,6 +153,8 @@ class Ctx:
     pkey: str = None           # ключ шкалы этого запуска («M1#12»): у магазина может идти несколько сборов
 
     ozon_card: object = None
+    io: object = None          # сеть в дополнительных потоках блока (util.ahead); None — всё в одном потоке
+    wait: object = None        # wait(блок) — дождаться другого блока этого же сбора
 
     def step(self, done=None, total=None, text=""):
         """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись.
@@ -207,6 +228,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     # свежие данные для соседней программы (fresh.py): она читает заказы, остатки и цены, витрина ей не нужна
     no_mart = extra.get("fresh") or (extra.get("export") and not extra.get("mart"))
     required = set() if no_mart else _work_for(chosen, schedule)
+    if extra.pop("more", None) and required:     # сразу за снимком цен идёт полный сбор — журнал посчитает он
+        required.discard("events")
+    # ежечасный повтор и сбор перед выгрузкой: давно закрытые дни аналитики не перезапрашиваются, в витрине
+    # пересчитываются только изменившиеся дни; полностью всё сверяет ежедневный сбор
+    short = bool(schedule == "refresh" or extra.get("export"))
     started = config.now_utc()
     now_msk = config.now_msk()
     slot = slot or slot_of(now_msk, cfg["price_every_hours"])
@@ -231,8 +257,20 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
 
     owner = threading.current_thread()
 
-    def run_one(shop, base, c, caps, made):
+    def run_one(shop, base, c, caps, made, names, begun, finished, cond):
         code = shop["code"]
+        def wait(name):
+            """Дождаться другого блока этого сбора (если он в нём есть)."""
+            with cond:
+                while name in names and name not in finished:
+                    if ev.is_set():
+                        raise Stopped()
+                    cond.wait(.2)
+
+        def io():
+            """Сеть для дополнительного потока этого блока — вызывается в нём самом."""
+            _tl.collector = c.name
+            return interruptible_io(ev, _tl)
         # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
         # ежечасный повтор перекачивает те же дни: сырые ответы не копим (их пишет ежедневный сбор), кроме
         # остатков — по ним строится журнал stock_log
@@ -241,7 +279,8 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                                   seller=SellerClient(shop, run_id, opener=opener, sleep=sleep, save_raw=keep),
                                   perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep, save_raw=keep),
                                   ozon_card=OzonCardClient(opener=opener, sleep=sleep),
-                                  wb=WbClient(shop, run_id, opener=opener, sleep=sleep))
+                                  wb=WbClient(shop, run_id, opener=opener, sleep=sleep),
+                                  io=io, wait=wait)
         made.extend([ctx.seller, ctx.perf, ctx.wb, ctx.ozon_card])
         client = {"performance": ctx.perf, "wb_public": ctx.wb, "ozon_public": ctx.ozon_card}.get(c.api, ctx.seller)
         _tl.collector = c.name
@@ -249,7 +288,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         row = {"run_id": run_id, "shop": code, "collector": c.name,
                "started_at": config.iso(config.now_utc()), "rows": 0, "error": None}
         done = _done_ok.get((code, c.name))
-        if (done and done[1] != run_id and done[2] == sig
+        if (done and done[1] != run_id and done[2] == sig and (short or not done[3])
                 and done[0] > t_start and done[0] >= time.perf_counter() - PARALLEL_FRESH):
             row.update(status="skipped", parallel=True,
                        error="уже собрано параллельным запуском №%s — повторять не нужно" % done[1])
@@ -261,6 +300,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         else:
             try:
                 with db.cancellable(ev), db.heavy(_slots), interruptible_io(ev, _tl):
+                    with cond:               # место в общем пределе уже занято: ждать этот блок другим можно
+                        begun.add(c.name)
+                        cond.notify_all()
                     row["rows"] = int(c.run(ctx) or 0)
                 row["status"] = "ok"
             except Stopped:
@@ -276,7 +318,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             finally:
                 _tl.collector = None
         if row["status"] == "ok":
-            _done_ok[(code, c.name)] = (time.perf_counter(), run_id, sig)
+            _done_ok[(code, c.name)] = (time.perf_counter(), run_id, sig, short)
         row["requests"] = client.counter.n
         row["seconds"] = round(time.monotonic() - t0, 2)
         row["outcome"] = outcome_of(row)
@@ -296,11 +338,12 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         code = shop["code"]
         caps = shop.get("caps") or {}
         names = {c.name for c in chosen}
-        pending, finished, lanes = list(chosen), set(), set()
+        pending, begun, finished, lanes = list(chosen), set(), set(), set()
         cond = threading.Condition()
 
         def ready(c):
-            return (set(after_of(c)) & names) <= finished and not (lane_of(c) and lane_of(c) in lanes)
+            need, early = set(after_of(c)) & names, EARLY.get(c.name, set())
+            return need - early <= finished and need & early <= begun | finished and not (lane_of(c) and lane_of(c) in lanes)
 
         def worker():
             try:
@@ -337,7 +380,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
                     CURRENT["active"][pk] = CURRENT["active"][pk] + [c.name]
                     CURRENT.update(shop=code, collector=c.name)
                 try:
-                    run_one(shop, ctx, c, caps, made)
+                    run_one(shop, ctx, c, caps, made, names, begun, finished, cond)
                 finally:
                     lk.release()
                     progress.step_end(pk, c.name)
@@ -380,7 +423,11 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             progress.step_start(pk, mk)
             try:
                 if required is None or "mart" in required:
-                    mart.rebuild(code, mart_from.get(code))
+                    with _locks_guard:
+                        days = set(_owed.get(code) or ())
+                    mart.rebuild(code, mart_from.get(code), None, days)
+                    with _locks_guard:
+                        _owed.get(code, set()).difference_update(days)
             except Exception:
                 db.checkpoint()
                 log.error("Витрина %s не пересчиталась:\n%s", code, traceback.format_exc())
@@ -406,7 +453,9 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         code = shop["code"]
         pk = keys[code] = "%s#%s" % (code, run_id)
         ctx = Ctx(shop, code, run_id, None, None, slot, config.iso(config.now_utc()),
-                  now_msk.strftime("%Y-%m-%d"), cfg, dict(extra))
+                  now_msk.strftime("%Y-%m-%d"), cfg, dict(extra, short=short))
+        if required is None or "supply" in required:
+            ctx.extra["derive"] = True
         ctx.pkey = pk
         ctxs[code] = ctx
         made = []
@@ -418,12 +467,15 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         finally:
             with _cur_lock:
                 CURRENT["active"].pop(pk, None)
+            _owe(code, ctx, now_msk.date(), int(cfg["history_days"]))
             # сборщик может попросить пересчитать витрину с более ранней даты (первая загрузка заказов за год)
             mart_from[code] = ctx.extra.get("mart_from") or extra.get("date_from")
+            if ctx.extra.get("mart_from") and not extra.get("date_from"):
+                # блоки просят только раньше обычного окна; само окно (history_days) считается всегда
+                mart_from[code] = min(mart_from[code], (now_msk.date() - timedelta(days=int(cfg["history_days"]))).isoformat())
             if not ev.is_set():
                 if not mart_from[code] and chosen and (extra.get("fresh") or
                                                        all(c.schedule == "prices" for c in chosen)):
-                    from datetime import timedelta
                     mart_from[code] = (now_msk.date() - timedelta(days=1)).isoformat()
                 progress.to_finish(pk, long_mart=_long_mart(mart_from[code], cfg))
         # витрина и расчёты магазина — сразу после его сбора, не дожидаясь других магазинов
@@ -447,7 +499,6 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
             db.close_all()
 
     def refresh_live():
-        from datetime import date, timedelta
         from . import mart
         cursors = {}
         while not stop.wait(LIVE_EVERY):

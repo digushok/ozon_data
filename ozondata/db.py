@@ -1427,6 +1427,27 @@ def upsert(table, rows, c=None):
     return len(rows)
 
 
+def changed(table, rows, cols):
+    """Какие строки новые или отличаются от записанных в базе по колонкам cols: [(новая, старая или None)].
+    Вызывать до upsert: по этим строкам видно, какие дни витрины надо пересчитать."""
+    if not rows:
+        return []
+    key = TABLE_BY_NAME[table]["key"]
+    old, ids = {}, sorted({r[key[1]] for r in rows})
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for o in stream("SELECT %s FROM %s WHERE shop=? AND %s IN (%s)" % (
+                ", ".join(dict.fromkeys(key + list(cols))), table, key[1], ",".join("?" * len(part))),
+                [rows[0]["shop"]] + part):
+            old[tuple(o[k] for k in key)] = o
+    out = []
+    for r in rows:
+        o = old.get(tuple(r[k] for k in key))
+        if o is None or any(o[n] != r.get(n) for n in cols):
+            out.append((r, o))
+    return out
+
+
 def insert(table, row, c=None):
     c = c or connect()
     cols = list(row)
@@ -1442,15 +1463,35 @@ def update(table, key, values, c=None):
     c.execute("UPDATE %s SET %s WHERE %s" % (table, sets, where), tuple(values.values()) + tuple(key.values()))
 
 
-def stream(sql, args=(), c=None):
-    cursor = (c or connect()).execute(sql, args)
+def _batches(sql, args, c):
+    """Курсор без sqlite3.Row, строки — пачками: на сотнях тысяч строк это треть времени чтения."""
+    cursor = (c or connect()).cursor()
+    cursor.row_factory = None
     try:
-        for i, r in enumerate(cursor):
-            if i % 256 == 0:
-                checkpoint()
-            yield dict(r)
+        cursor.execute(sql, args)
+        while True:
+            checkpoint()
+            part = cursor.fetchmany(256)
+            if not part:
+                return
+            yield [x[0] for x in cursor.description], part
     finally:
         cursor.close()
+
+
+def stream(sql, args=(), c=None):
+    for names, part in _batches(sql, args, c):
+        if len(set(names)) < len(names):          # одноимённые колонки: берётся первая, как в sqlite3.Row
+            first = [names.index(n) for n in dict.fromkeys(names)]
+            names, part = [names[i] for i in first], [[r[i] for i in first] for r in part]
+        for r in part:
+            yield dict(zip(names, r))
+
+
+def tuples(sql, args=(), c=None):
+    """То же, но строки — кортежи: для расчётов, которые проходят все заказы или остатки."""
+    for _, part in _batches(sql, args, c):
+        yield from part
 
 
 def rows(sql, args=(), c=None):

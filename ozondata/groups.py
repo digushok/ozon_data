@@ -105,7 +105,8 @@ def sync_mart(shop):
     db.connect().execute(
         """UPDATE mart_daily_sku SET group_key=(SELECT g.group_key FROM sku_groups g
                                               WHERE g.shop=mart_daily_sku.shop AND g.sku=mart_daily_sku.sku)
-           WHERE shop=?""", (shop,))
+           WHERE shop=? AND group_key IS NOT (SELECT g.group_key FROM sku_groups g
+                                              WHERE g.shop=mart_daily_sku.shop AND g.sku=mart_daily_sku.sku)""", (shop,))
 
 
 def _cards(shop):
