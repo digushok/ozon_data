@@ -144,11 +144,11 @@ function renderFinance() {
 function renderFnItems() {
   const items = FN.data.items, lvl = $("#fnLevel").value;
   if (!items.length) { $("#fnItems").innerHTML = `<tbody><tr class="empty"><td>Нет начислений по товарам за период</td></tr></tbody>`; return; }
-  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС</th><th class="r">УСН</th><th class="r">Прибыль</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
+  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС</th><th class="r">УСН</th><th class="r">Прибыль</th><th class="r" title="Прибыль ÷ продано, шт (возвраты вычтены)">Прибыль за 1 шт</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
     items.map((r) => `<tr><td>${lvl === "group" ? esc(r.item) + ` <span class="muted small">${r.skus} SKU</span>` : `<b>${esc(r.offer_id || r.item)}</b><div class="muted small">${esc(r.item)} · ${esc(r.name || "")}</div>`}</td>
       <td class="r">${fmtN(r.qty)}</td><td class="r">${rub(r.revenue)}</td><td class="r">${rub(r.commission)}</td><td class="r">${rub(r.logistics)}</td><td class="r">${rub(r.services)}</td>
       <td class="r">${rub(-(r.ads || 0))}</td><td class="r">${r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)}</td>
-      <td class="r">${rub(-r.vat)}</td><td class="r">${rub(-r.tax)}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + `</tbody>`;
+      <td class="r">${rub(-r.vat)}</td><td class="r">${rub(-r.tax)}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.unit_profit)}">${rub(r.unit_profit)}</td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + `</tbody>`;
 }
 
 // ---------------- себестоимость ----------------

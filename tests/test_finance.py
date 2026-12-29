@@ -160,6 +160,14 @@ class FinanceRunTest(DataTest):
         self.assertAlmostEqual(s["tax"], max(max(s["profit_before_tax"], 0) * .15, (rev - s["vat"]) * .01), places=1)
         items = finance.by_items("M1", d0, d1, "sku")
         self.assertEqual({r["item"] for r in items}, {9001, 9002, 9003})
+        # прибыль за 1 шт — и по товарам, и по группам; без продаж (только возвраты) — пусто
+        for r in items + finance.by_items("M1", d0, d1, "group"):
+            self.assertGreater(r["qty"], 0)
+            self.assertAlmostEqual(r["unit_profit"], r["profit"] / r["qty"], places=2)
+        db.connect().execute("UPDATE mart_daily_sku SET fin_qty=0 WHERE shop='M1' AND sku=9001")
+        no_qty = {r["item"]: r["unit_profit"] for r in finance.by_items("M1", d0, d1, "sku")}
+        self.assertIsNone(no_qty[9001])
+        self.assertIsNotNone(no_qty[9002])
         # показатель в «Аналитике»
         ser = mart.series("M1", "profit", d0, d1)
         self.assertTrue(ser)
