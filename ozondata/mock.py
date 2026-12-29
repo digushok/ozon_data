@@ -727,6 +727,16 @@ class MockOzon:
         lim = int(b.get("limit") or 500)
         return {"returns": out[:lim], "has_next": len(out) > lim}
 
+    def _v1_analytics_decommissioned_goods(self, b, q, r):
+        """Списанные товары: каждые 10 дней одна штука со склада."""
+        f, size, page = b["filter"], b["page_size"], b["page"]
+        if page < 1:
+            return _err(r, 400, "page must be greater than 0")
+        out = [{"date": d + "T09:00:00Z", "sku": PRODUCTS[0][1], "quantity": 1, "delivery_schema": "FBO",
+                "dispose_reason": "AUTODISPOSAL_STOCK", "disposal_fee": 25, "compensation_type": "NO_COMPENSATION",
+                "compensation_price": 0} for d in _days(f["date_from"][:10], f["date_to"][:10]) if d.endswith("0")]
+        return {"items": out[(page - 1) * size:page * size], "total_count": len(out)}
+
     # ---- Performance API ----
     def _api_client_token(self, b, q, r):
         if not self.ads:

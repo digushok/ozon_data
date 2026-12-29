@@ -162,10 +162,14 @@ def set_caps(code, caps):
 
 
 def set_tax(code, tax):
-    """Налог магазина: mode none/income/profit, rate %, min_rate % (минимальный налог с выручки), vat % (НДС)."""
+    """Налог магазина: mode none/income/profit, rate %, min_rate % (минимальный налог с выручки), vat % (НДС),
+    base all/paid — выручка для налога с баллами Озона или без них."""
     mode = (tax or {}).get("mode") or "none"
     if mode not in ("none", "income", "profit"):
         raise ValueError("Налог: none, income или profit")
+    base = (tax or {}).get("base") or "all"
+    if base not in ("all", "paid"):
+        raise ValueError("База налога: all (с баллами Озона) или paid (без баллов)")
 
     def num(k, default, hi):
         v = (tax or {}).get(k)
@@ -173,7 +177,8 @@ def set_tax(code, tax):
         if not 0 <= v <= hi:
             raise ValueError("Ставка вне диапазона 0–%s %%" % hi)
         return v
-    t = {"mode": mode, "rate": num("rate", 6, 100), "min_rate": num("min_rate", 1, 100), "vat": num("vat", 0, 50)}
+    t = {"mode": mode, "rate": num("rate", 6, 100), "min_rate": num("min_rate", 1, 100), "vat": num("vat", 0, 50),
+         "base": base}
     with _lock:
         d = _load()
         for s in d["shops"]:

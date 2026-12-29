@@ -21,6 +21,10 @@
   `ozondata/discount.py`; оба пересчитываются после сбора (`runner.derived`), пороги — в `config.DEFAULT_SETTINGS`.
 - Финансы — сбор `collectors/finance.py` (начисления по дням), расчёт `ozondata/finance.py` (статьи, себестоимость
   `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
+  С 2.13.0: возврат карт и флешек — потеря (`return_is_loss`, решение владельца), списанное Озоном — сбор
+  `collectors/disposals.py` → `hist_disposal`, себестоимость один раз (`finance.disposed`), плата — только из начислений;
+  таблица товаров + `finance.outside` = чистая прибыль; база налога — `tax.base` all/paid. Правки разбора начислений —
+  поднять номер в `finance_precompute.signature` и `server.MART_LOGIC`. Ответ Озона по списаниям вживую не проверен.
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
 - Новые партии из «Характеристик Ozon» (1.23.0): `groups.apply_chars_requests` в начале `refresh_auto` читает чужой

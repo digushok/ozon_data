@@ -54,6 +54,7 @@
 | `hist_realization_row` | отчёт о реализации (месячный и позаказный) | shop, report_number, row_number | sku, offer_id, seller_price_per_instance, qty, bonus, standard_fee, bank_coinvestment, stars, pup_coinvestment, total, return_* |
 | `hist_analytics_daily` | `/v1/analytics/data` | shop, date, sku | revenue, ordered_units, (P+) hits_view*, hits_tocart*, session_view*, conv_*, position_category, returns, cancellations, delivered_units |
 | `hist_return` | `/v1/returns/list` | shop, return_id | posting_number, sku, type, reason, return_date, final_moment, status, compensation, price |
+| `hist_disposal` | `/v1/analytics/decommissioned-goods` | shop, row_key | date, sku, posting_number, reason, quantity, disposal_fee, compensation |
 | `hist_supply_order` / `hist_supply_item` | `/v3/supply-order/*`, `/v1/supply-order/bundle` | shop, supply_order_id (+sku) | статус, склад, даты, количество план и факт |
 | `hist_seller_rating` | `/v1/rating/history` | shop, rating, date_from | value, status |
 | `hist_review` | `/v2/review/list` (если есть подписка) | shop, review_id | sku, rating, published_at, order_status, text |

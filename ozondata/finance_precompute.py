@@ -15,7 +15,7 @@ def signature():
     # Увеличить номер при изменении правил разбора начислений.
     spec = sorted((str(k), v.get("name"), v.get("description"))
                   for k, v in finance.types().items())
-    return "1:" + hashlib.sha256(json.dumps(spec).encode()).hexdigest()
+    return "2:" + hashlib.sha256(json.dumps(spec).encode()).hexdigest()
 
 
 def read(shop, start, end):

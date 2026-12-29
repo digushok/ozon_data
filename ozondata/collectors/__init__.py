@@ -37,7 +37,7 @@ def register(**kw):
 
 
 def load_all():
-    from . import products, prices, orders, analytics, ads, stocks, actions, rating, returns, fbo_report, finance, competitors, reviews, pricing, questions, supply  # noqa: F401  (регистрация)
+    from . import products, prices, orders, analytics, ads, stocks, actions, rating, returns, disposals, fbo_report, finance, competitors, reviews, pricing, questions, supply  # noqa: F401  (регистрация)
     return REGISTRY
 
 

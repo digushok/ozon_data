@@ -448,6 +448,7 @@ def _period(shop, date_from, date_to, history):
     from . import finance
     fin = finance.mart_values(shop, date_from, date_to,
                               {k: r["ads_expense"] for k, r in rows.items() if r.get("ads_expense")})
+    finance.clear_stale(shop, date_from, date_to, fin)
     for k, v in fin.items():
         rows[k].update(v)
 
