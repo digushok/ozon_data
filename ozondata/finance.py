@@ -299,6 +299,7 @@ def by_items(shop, date_from, date_to, level="group"):
             if isinstance(r[k], float):
                 r[k] = round(r[k], 2)
         r["margin"] = round(r["profit"] / r["revenue"] * 100, 1) if r["revenue"] else None
+        r["unit_profit"] = round(r["profit"] / r["qty"], 2) if (r["qty"] or 0) > 0 else None   # только возвраты — нет
     return rows
 
 

@@ -529,6 +529,7 @@ details.more > summary { cursor: pointer; color: var(--accent); font-weight: 500
 .warn-t { color: var(--warn); }
 .empty-note { color: var(--muted); padding: 24px 0; }
 #fnPeriod .btn.on { background: var(--accent-soft); color: var(--accent); }
+#fnItems td.r { white-space: nowrap; }
 #fnKpi { margin-bottom: 16px; }
 .pl-t { max-width: 720px; }
 .pl-t td { padding: 7px 8px; }
