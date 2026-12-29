@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from .. import config, db
 from ..perfreport import ru_date
 from . import register
-from .util import dumps, flag, intv, money, num, step
+from .util import ahead, dirty, dumps, flag, intv, mart_from, money, num, step
 
 log = logging.getLogger("ozondata.orders")
 
@@ -25,6 +25,11 @@ SCHEMES = ("FBO", "FBS")      # rFBS программа не учитывает:
 PAGE = 100
 REFETCH_DAYS = 30
 WITH = {"analytics_data": True, "financial_data": True}
+PIECE_DAYS = 8         # период делится на куски, которые загружаются одновременно; год — кусками подлиннее
+# от чего зависит витрина (mart.py): изменилось — пересчитать день заказа
+ITEM_COLS = ("date_msk", "scheme", "status", "quantity", "price", "old_price", "customer_price", "payout",
+             "commission_amount", "actions")
+HEAD_COLS = ("date_msk", "order_number", "is_premium", "is_ozon_bank", "is_legal", "items", "cluster_to")
 
 
 def is_ozon_bank(payment):
@@ -76,8 +81,18 @@ def _pct(base, paid):
     return round((base - paid) / base * 100, 2)
 
 
-def parse(shop, postings, scheme_of):
-    """→ (строки hist_posting, строки hist_posting_item)."""
+def paid_known(shop, postings):
+    """{(отправление, SKU): сколько заплатил покупатель} — из уже загруженного отчёта ЛК."""
+    nums = [p.get("posting_number") for p in postings]
+    return {(r["posting_number"], r["sku"]): r["customer_price"] for r in db.rows(
+        """SELECT posting_number, sku, customer_price FROM hist_fbo_report WHERE shop=? AND customer_price>0
+           AND posting_number IN (%s)""" % ",".join("?" * len(nums)), [shop] + nums)}
+
+
+def parse(shop, postings, scheme_of, paid=None):
+    """→ (строки hist_posting, строки hist_posting_item). paid — оплата покупателя из отчёта ЛК (paid_known): API её
+    не отдаёт, и без неё цена покупателя пропадала из базы до конца сбора заказов."""
+    paid = paid or {}
     heads, out = [], []
     for p in postings:
         scheme = scheme_of(p)
@@ -102,6 +117,10 @@ def parse(shop, postings, scheme_of):
             items += q
             amount += (price or 0) * q
             cp = num(f.get("customer_price")) or None
+            cp_src = "api_financial_data" if cp else None
+            rep = paid.get((p.get("posting_number"), sku))
+            if rep and (cp is None or abs(cp - rep) >= 0.005):       # как в fbo_report.apply_to_orders
+                cp, cp_src = rep, "fbo_report"
             old = num(f.get("old_price"))
             if cp and price:
                 c_amount += cp * q
@@ -115,7 +134,7 @@ def parse(shop, postings, scheme_of):
                         "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
                         "old_price": num(f.get("old_price")),
                         "customer_price": cp, "price_source": price_src,
-                        "customer_price_source": "api_financial_data" if cp else None,
+                        "customer_price_source": cp_src,
                         "ozon_discount_pct": _pct(price, cp), "buyer_discount_pct": _pct(old, cp),
                         "total_discount_value": num(f.get("total_discount_value")),
                         "total_discount_percent": num(f.get("total_discount_percent")),
@@ -198,11 +217,60 @@ def _ts(s):
         return None
 
 
+def _pieces(since, to):
+    """Период → куски [(с, по)] подряд, от старых к новым. Короткая догрузка — одним куском."""
+    from datetime import datetime
+    f = "%Y-%m-%dT%H:%M:%SZ"
+    a, end = datetime.strptime(since, f), datetime.strptime(to, f)
+    days = (end - a).total_seconds() / 86400
+    size = timedelta(days=days if days <= 4 else PIECE_DAYS if days <= 62 else 21)
+    out = []
+    while a < end:
+        b = a + size
+        if end - b < timedelta(days=1):          # хвост в несколько часов — в последний кусок
+            b = end
+        out.append((a.strftime(f), b.strftime(f)))
+        a = b
+    return out or [(since, to)]
+
+
+def _load(ctx, path, since, to):
+    """Все отправления периода, страницами: куски периода — одновременно. Ход для шкалы — сумма по кускам."""
+    pieces = _pieces(since, to)
+    done, n, whole = {}, 0, max((_ts(to) or 0) - (_ts(since) or 0), 1)
+
+    def source(a, b):
+        return lambda: ((a, part) for part in _pages(ctx, path, a, b))
+    for a, postings in ahead(ctx, [source(*x) for x in pieces]):
+        if postings:
+            n += len(postings)
+            at = postings[-1].get("created_at") or postings[-1].get("in_process_at") or ""
+            done[a] = max(0, (_ts(at) or _ts(a)) - _ts(a))
+            step(ctx, min(sum(done.values()), whole), whole, "загружено %s отправлений" % format(n, ",").replace(",", " "))
+        yield postings
+
+
+def _save(ctx, heads, items):
+    """Записать и отметить дни витрины, где что-то поменялось: отмена, оплата, выплата по заказам прошлых недель."""
+    days, first = set(), []
+    for r, o in db.changed("hist_posting_item", items, ITEM_COLS):
+        off = lambda x: str(x["status"] or "").startswith("cancelled")  # noqa: E731
+        if o is None or any(o[k] != r[k] for k in ITEM_COLS if k != "status") or off(o) != off(r):
+            days.add(r["date_msk"])
+    for r, o in db.changed("hist_posting", heads, HEAD_COLS):
+        days.add(r["date_msk"])
+        if o is None or o["cluster_to"] != r["cluster_to"]:
+            first.append(r["date_msk"])       # по кластерам витрина смотрит на 28 дней назад — поменялись и следующие дни
+    dirty(ctx, days)
+    mart_from(ctx, min((d for d in first if d), default=None))
+    db.upsert("hist_posting", heads)
+    return db.upsert("hist_posting_item", items)
+
+
 def _pages(ctx, path, since, to):
     """Страницы по курсору. В журнал — ход загрузки каждые 20 страниц (первая загрузка за год идёт долго).
     Защита от зацикливания: курсор повторился или страница целиком из уже виденных отправлений — стоп."""
     cursor, seen_cursors, seen, page, total = "", set(), set(), 0, 0
-    t0, t1 = _ts(since), _ts(to)
     while True:
         r = ctx.seller.post(path, {"cursor": cursor, "filter": {"since": since, "to": to}, "limit": PAGE,
                                    "sort_dir": "ASC", "with": WITH})
@@ -212,12 +280,6 @@ def _pages(ctx, path, since, to):
         nums = {p.get("posting_number") for p in postings}
         repeat = bool(nums) and nums <= seen
         seen |= nums
-        if postings:
-            # сортировка по дате: доля пройденного периода — это и есть ход загрузки
-            cur = _ts(postings[-1].get("created_at") or postings[-1].get("in_process_at") or "")
-            step(ctx, (cur - t0) if cur and t0 and t1 else None, (t1 - t0) if t0 and t1 else None,
-                 "загружено %s отправлений, дошли до %s" % (format(total, ",").replace(",", " "),
-                                                         (postings[-1].get("created_at") or "")[:10]))
         if page % 20 == 0:
             log.info("%s %s: страница %d, отправлений %d, дошли до %s", ctx.code, path, page, total,
                      (postings[-1].get("created_at") or "")[:10] if postings else "—")
@@ -240,18 +302,15 @@ def run(ctx):
     n = 0
     if "FBO" in schemes:
         since, to = _period(ctx, ["FBO"])
-        for part in _pages(ctx, "/v3/posting/fbo/list", since, to):
-            heads, items = parse(ctx.code, part, lambda p: "FBO")
-            db.upsert("hist_posting", heads)
-            n += db.upsert("hist_posting_item", items)
-        # API не отдаёт цену покупателя и перезаписал её пустой — вернуть из отчёта ЛК (если уже загружен)
+        for part in _load(ctx, "/v3/posting/fbo/list", since, to):
+            n += _save(ctx, *parse(ctx.code, part, lambda p: "FBO", paid_known(ctx.code, part)))
+        # отчёт ЛК мог загрузиться посреди сбора — проверить, что оплата покупателя у заказов из него
         from .fbo_report import apply_to_orders
         apply_to_orders(ctx.code, since[:10])
     fbs_kinds = [s for s in schemes if s == "FBS"]
     if fbs_kinds:
         since, to = _period(ctx, fbs_kinds)
-        for part in _pages(ctx, "/v4/posting/fbs/list", since, to):
+        for part in _load(ctx, "/v4/posting/fbs/list", since, to):
             heads, items = parse(ctx.code, part, fbs_scheme)
-            db.upsert("hist_posting", [r for r in heads if r["scheme"] in fbs_kinds])
-            n += db.upsert("hist_posting_item", [r for r in items if r["scheme"] in fbs_kinds])
+            n += _save(ctx, [r for r in heads if r["scheme"] in fbs_kinds], [r for r in items if r["scheme"] in fbs_kinds])
     return n

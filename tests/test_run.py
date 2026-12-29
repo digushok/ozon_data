@@ -72,7 +72,7 @@ class SchedulerTest(DataTest):
         config.save_settings({"price_every_hours": 3, "refresh_every_hours": 0})
         calls = []
 
-        def fake_run(code, what, trigger, slot, schedule):
+        def fake_run(code, what, trigger, slot, schedule, extra=None):
             calls.append((schedule, slot))
             return {"status": "ok", "run_id": len(calls)}
 
@@ -96,7 +96,7 @@ class SchedulerTest(DataTest):
         self.add_shops(1)
         calls = []
 
-        def fake_run(code, what, trigger, slot, schedule):
+        def fake_run(code, what, trigger, slot, schedule, extra=None):
             calls.append((schedule, slot))
             return {"status": "ok", "run_id": len(calls)}
 
@@ -296,8 +296,8 @@ class StopRunTest(DataTest):
 
 class ParallelCollectorsTest(DataTest):
     def test_blocks_of_one_shop_run_in_parallel_with_order(self):
-        """Блоки магазина идут одновременно, но «Товары» — раньше всех, «Заказы» — раньше отчёта ЛК и остатков,
-        рекламные блоки — друг за другом; итог тот же, что при сборе по очереди."""
+        """Блоки магазина идут одновременно, но «Товары» — раньше всех, «Заказы» — раньше возвратов, остатков и
+        записи отчёта ЛК (заказывается он сразу, пока грузятся заказы), рекламные блоки — друг за другом; итог тот же, что при сборе по очереди."""
         import threading
         import time as _t
         self.add_shops(1)
@@ -319,13 +319,19 @@ class ParallelCollectorsTest(DataTest):
                 with lock:
                     last[c] = _t.monotonic()
                     live.discard(c)
-        r = runner.run("M1", "all", opener=opener, sleep=lambda s: None)
+        from unittest import mock as um
+        from ozondata.collectors import fbo_report
+        written, parse = [], fbo_report.parse_csv
+        with um.patch.object(fbo_report, "parse_csv", side_effect=lambda *a: (written.append(_t.monotonic()), parse(*a))[1]):
+            r = runner.run("M1", "all", opener=opener, sleep=lambda s: None)
         self.assertIn(r["status"], ("ok", "partial"), r["summary"])
+        self.assertLess(first["fbo_report"], last["postings"])
+        self.assertGreaterEqual(min(written), last["postings"])
         self.assertGreater(peak[0], 1)                                   # блоки шли одновременно
         for c in first:
             if c not in ("products", None):
                 self.assertGreaterEqual(first[c], last["products"], c)
-        for c in ("fbo_report", "returns", "stocks_cluster"):
+        for c in ("returns", "stocks_cluster"):
             if c in first:
                 self.assertGreaterEqual(first[c], last["postings"], c)
         names = [x["collector"] for x in r["items"]]

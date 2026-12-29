@@ -16,7 +16,7 @@ from .. import config, db
 from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
-from .util import intv, num, step
+from .util import dirty, intv, mart_from, num, step
 
 log = logging.getLogger("ozondata.returns")
 
@@ -91,7 +91,7 @@ def run(ctx):
     from .. import rfbs
     start, to = _windows(ctx)
     ex = rfbs.skus(ctx.code)
-    window, n, postings = WINDOW, 0, set()
+    window, n, postings, short = WINDOW, 0, set(), ctx.extra.get("short")
     first, span = start, max((to - start).total_seconds(), 1)
     while start < to:
         step(ctx, (start - first).total_seconds(), span, "период с %s" % start.strftime("%d.%m.%Y"))
@@ -100,8 +100,11 @@ def run(ctx):
             for part in _fetch(ctx, start, end):
                 rows = [x for x in rfbs.keep(ctx.code, parse(ctx.code, part), excluded=ex)
                         if str(x["schema"] or "").upper() != "RFBS"]       # rFBS программа не учитывает
+                # ежечасно — только то, что поменялось; ежедневный сбор пересчитывает всё, начиная с самого раннего
+                fresh = [x for pair in db.changed("hist_return", rows, ("posting_number", "sku", "quantity"))
+                         for x in pair if x] if short else rows
                 n += db.upsert("hist_return", rows)
-                postings |= {x["posting_number"] for x in rows if x["posting_number"]}
+                postings |= {x["posting_number"] for x in fresh if x["posting_number"]}
         except ApiError as e:
             if e.status == 400 and window > 1 and any(w in str(e.message).lower()
                                                       for w in ("range", "interval", "period", "days")):
@@ -111,12 +114,12 @@ def run(ctx):
             raise
         start = end
     # возврат меняет заказы того дня, когда заказ сделан, — витрину пересчитать с самого раннего такого дня
-    first = None
+    days = set()
     for chunk in [list(postings)[i:i + 500] for i in range(0, len(postings), 500)]:
-        d = db.rows("SELECT MIN(date_msk) d FROM hist_posting_item WHERE shop=? AND posting_number IN (%s)"
-                    % ",".join("?" * len(chunk)), [ctx.code] + chunk)[0]["d"]
-        if d and (first is None or d < first):
-            first = d
-    if first:
-        ctx.extra["mart_from"] = min(first, ctx.extra.get("mart_from") or first)
+        days |= {r["d"] for r in db.rows("SELECT DISTINCT date_msk d FROM hist_posting_item WHERE shop=? AND "
+                                         "posting_number IN (%s)" % ",".join("?" * len(chunk)), [ctx.code] + chunk)}
+    days.discard(None)
+    dirty(ctx, days)
+    if not short:
+        mart_from(ctx, min(days, default=None))
     return n

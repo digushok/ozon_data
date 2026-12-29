@@ -17,6 +17,7 @@ from .ads import deep_done, mark_deep
 log = logging.getLogger("ozondata.analytics")
 DEEP_DAYS = 364
 BASIC_DAYS = 89
+SHORT_DAYS = 3         # ежечасный сбор: сегодня и 3 дня назад — один запрос; остальные дни сверяет ежедневный сбор
 
 BASIC = ["revenue", "ordered_units"]
 PREMIUM = BASIC + ["hits_view_search", "hits_view_pdp", "hits_view", "hits_tocart_search", "hits_tocart_pdp",
@@ -56,7 +57,8 @@ def run(ctx):
     elif deep:
         d_from = (today - timedelta(days=DEEP_DAYS)).isoformat()
     else:
-        d_from = (today - timedelta(days=int(ctx.settings["history_days"]))).isoformat()
+        days = int(ctx.settings["history_days"])
+        d_from = (today - timedelta(days=min(days, SHORT_DAYS) if ctx.extra.get("short") else days)).isoformat()
     if floor:
         d_from = max(d_from, floor)
     try:

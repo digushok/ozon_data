@@ -47,6 +47,11 @@ def _limiter(key, rate, per_method=None):
 class Counter:
     def __init__(self):
         self.n = 0
+        self._lock = threading.Lock()
+
+    def add(self):          # один блок может ходить в Озон несколькими потоками (util.ahead)
+        with self._lock:
+            self.n += 1
 
 
 class SellerClient:
@@ -71,7 +76,7 @@ class SellerClient:
             raise http.ApiError(0, "не заданы Client-Id и API-ключ", path)
         http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
-        self.counter.n += 1
+        self.counter.add()
 
         def keep(status, parsed, _raw, _h):
             if self.save_raw:
@@ -92,7 +97,7 @@ class SellerClient:
     def download(self, url, retries=6):
         """Файл готового отчёта (ссылка из /v1/report/info) — без ключей, байты как есть."""
         http.check_stop(self.sleep)
-        self.counter.n += 1
+        self.counter.add()
         _, _, rawb, _ = http.request(url, "GET", {"Accept": "*/*"}, None, opener=self.opener,
                                      label="файл отчёта", retries=retries, sleep=self.sleep)
         return rawb
@@ -129,7 +134,7 @@ class PerformanceClient:
             return self.token
         if not self.configured:
             raise http.ApiError(0, "не заданы client_id и client_secret Performance API", "/api/client/token")
-        self.counter.n += 1
+        self.counter.add()
         _, parsed, _, _ = http.request(
             config.PERF_BASE + "/api/client/token", "POST", {},
             {"client_id": self.shop["perf_client_id"], "client_secret": self.shop["perf_client_secret"],
@@ -147,7 +152,7 @@ class PerformanceClient:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
         http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
-        self.counter.n += 1
+        self.counter.add()
         captured = {}
 
         def keep(status, parsed, rawb, _h):
@@ -205,7 +210,7 @@ class WbClient:
             path = urllib.parse.urlsplit(base).path
             http.check_stop(self.sleep)
             self.limiter.wait("wb", self.sleep)
-            self.counter.n += 1
+            self.counter.add()
 
             def keep(status, parsed, _raw, _h, path=path):
                 if self.save_raw:

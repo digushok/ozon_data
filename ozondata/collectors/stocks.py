@@ -109,18 +109,13 @@ def run_stocks(ctx):
         _asked.update(asked)
         return 0
     c = db.connect()
-    c.execute("BEGIN IMMEDIATE")
-    try:
+    with db.transaction(c):         # удаление и запись вместе: сосед не должен застать день без остатков
         if drop is None:
             c.execute("DELETE FROM snap_stock_cluster WHERE shop=? AND date_msk=?", (ctx.code, ctx.date_msk))
         for part in chunks(drop or [], 500):
             c.execute("DELETE FROM snap_stock_cluster WHERE shop=? AND date_msk=? AND sku IN (%s)"
                       % ",".join("?" * len(part)), (ctx.code, ctx.date_msk, *part))
-        c.execute("COMMIT")
-    except Exception:
-        c.execute("ROLLBACK")
-        raise
-    n = db.upsert("snap_stock_cluster", rows)
+        n = db.upsert("snap_stock_cluster", rows)
     stockflow.sync(ctx.code)
     _asked.update(asked)
     return n

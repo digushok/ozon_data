@@ -8,7 +8,9 @@
 (N=12 → за сутки до, N=24 → за сутки до, N=36 → за двое) — чтобы не сравнивать ночь с днём.
 """
 import bisect
+from functools import lru_cache
 from itertools import groupby
+from operator import itemgetter
 import logging
 import math
 from datetime import date, datetime, timedelta, timezone
@@ -87,10 +89,12 @@ def ts(s):
     return d.replace(tzinfo=timezone.utc).timestamp() - off * 60
 
 
+@lru_cache(maxsize=16384)
 def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@lru_cache(maxsize=16384)
 def msk(t):
     return datetime.fromtimestamp(t, MSK).strftime("%Y-%m-%d %H:%M")
 
@@ -130,15 +134,14 @@ class Orders:
     def __init__(self, shop):
         self.groups = {r["sku"]: r["group_key"] for r in db.rows(
             "SELECT sku, group_key FROM sku_groups WHERE shop=? AND group_key IS NOT NULL", (shop,))}
-        rows = db.stream("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
+        rows = db.tuples("""SELECT sku, created_at, date_msk, quantity q, price, customer_price cp FROM hist_posting_item
                           WHERE shop=? AND scheme='FBO' AND COALESCE(status,'') NOT LIKE 'cancelled%'
                           AND created_at IS NOT NULL""", (shop,))
         items = []
-        for r in rows:
-            t = ts(r["created_at"])
-            if t is None:
-                continue
-            items.append((t, r["sku"], float(r["q"] or 1), r["price"] or 0, r["cp"] or 0, r["date_msk"]))
+        for sku, created, day, q, price, cp in rows:
+            t = ts(created)
+            if t is not None:
+                items.append((t, sku, float(q or 1), price or 0, cp or 0, day))
         items.sort()
         self.items = items
         self.by = {}
@@ -276,11 +279,12 @@ def detect_prices(f, cfg):
         cur = prev = None
         src = "cabinet_marketing_seller_price" if field == "m" else "cabinet_price"
         for r in sn:
-            t1 = ts(r["snapshot_at"])
-            if prev is not None:
-                tp = ts(prev["snapshot_at"])
-                v = r["v"]
-                if cur and v and abs(v / cur - 1) * 100 >= pct:
+            v = r["v"]
+            moved = cur and v and abs(v / cur - 1) * 100 >= pct
+            # время снимка разбираем, только если что-то изменилось: снимков сотни тысяч, перемен — единицы
+            if prev is not None and (moved or r["a"] != prev["a"] or r["c"] != prev["c"]):
+                t1, tp = ts(r["snapshot_at"]), ts(prev["snapshot_at"])
+                if moved:
                     t = o.first_near(sku, tp, t1, v, pct / 200)
                     f.add("seller_price", "snap", t or t1, "Цена продавца %.0f → %.0f ₽" % (cur, v),
                           rnd(cur), rnd(v), sku, change=_pct(cur, v), precision="order" if t else "snapshot",
@@ -307,9 +311,9 @@ def detect_prices(f, cfg):
                   value_source="order_customer_price")
 
 
-def _consecutive(rows):
+def _consecutive(rows, col="date_msk"):
     """На входе ORDER BY date_msk, в памяти остаётся один день."""
-    for day, group in groupby(rows, lambda r: r["date_msk"]):
+    for day, group in groupby(rows, itemgetter(col)):
         db.checkpoint()
         yield day, list(group)
 
@@ -340,41 +344,47 @@ def detect_actions(f):
 
 def detect_stock(f, cfg):
     o = f.o
-    rows = db.stream("""SELECT date_msk, sku, cluster_name, SUM(available) a, MIN(snapshot_at) s
+    rows = db.tuples("""SELECT date_msk, sku, cluster_name, SUM(available) a, MIN(snapshot_at) s
                       FROM snap_stock_cluster WHERE shop=? GROUP BY date_msk, sku, cluster_name ORDER BY date_msk""", (f.shop,))
-    days = _consecutive(rows)
+    days = _consecutive(rows, 0)
     # средние продажи в день за 14 дней до даты
     sold, first = {}, {}
     for it in o.items:
-        sold.setdefault((it[1], it[5]), 0)
-        sold[(it[1], it[5])] += it[2]
-        first.setdefault(it[1], it[5])
+        by = sold.get(it[1])
+        if by is None:
+            by = sold[it[1]] = {}
+            first[it[1]] = it[5]
+        by[it[5]] = by.get(it[5], 0) + it[2]
     low_days = float(cfg["stock_low_days"])
     prev, prev_low = None, {}
     for d, lst in days:
         cur, tot = {}, {}
-        t = min(ts(s) or msk_to_ts(d) for s in {r["s"] for r in lst})
-        for r in lst:
-            a = r["a"] or 0
-            cur.setdefault(r["sku"], {})[r["cluster_name"] or "?"] = a
-            tot[r["sku"]] = tot.get(r["sku"], 0) + a
+        t = min(ts(s) or msk_to_ts(d) for s in {r[4] for r in lst})
+        for _, sku, cl, a, _ in lst:
+            by = cur.get(sku)
+            if by is None:
+                by = cur[sku] = {}
+            by[cl or "?"] = a or 0
+            tot[sku] = tot.get(sku, 0) + (a or 0)
         if prev is not None and len(cur) < len(prev) * 0.5:
             continue                  # снимок неполный (сбор прервался) — сравнивать не с чем
         d0 = date.fromisoformat(d)
+        back = [(d0 - timedelta(days=k)).isoformat() for k in range(1, 15)]
         for sku in set(cur) | set(prev or {}):
             if prev is not None:
                 a, b = prev.get(sku, {}), cur.get(sku, {})
-                for cl in set(a) | set(b):
-                    if (a.get(cl) or 0) <= 0 < (b.get(cl) or 0):
+                on, was = {x for x, v in b.items() if v > 0}, {x for x, v in a.items() if v > 0}
+                for cl in on ^ was:
+                    if cl in on:
                         f.add("cluster_in", cl, t, "Появился в кластере %s (%d шт)" % (cl, b[cl]), 0, b[cl], sku,
                               cluster=cl, key_time=d)
-                    elif (a.get(cl) or 0) > 0 >= (b.get(cl) or 0):
+                    else:
                         f.add("cluster_out", cl, t, "Закончился в кластере %s" % cl, a[cl], 0, sku,
                               cluster=cl, key_time=d)
             # средние продажи за 14 дней до даты (у нового товара — за дни с первой продажи, если их ≥ 3)
             span = min(14, (d0 - date.fromisoformat(first[sku])).days) if sku in first else 0
-            avg = sum(sold.get((sku, (d0 - timedelta(days=k)).isoformat()), 0)
-                      for k in range(1, span + 1)) / span if span >= 3 else 0
+            by = sold.get(sku) or {}
+            avg = sum(by.get(x, 0) for x in back[:span]) / span if span >= 3 else 0
             left = tot.get(sku, 0) / avg if avg > 0 else None
             low = left is not None and left < low_days
             if low and prev is not None and not prev_low.get(sku):
@@ -570,17 +580,36 @@ def refresh_windows(shop, keys=None, orders=None):
         db.checkpoint()
         rows.extend(windows_for(o, e, hours, stats=stats))
         if len(rows) >= 2000:
-            saved += db.upsert("event_windows", rows)
+            saved += len(rows)
+            _write("event_windows", rows)
             rows.clear()
     c = db.connect()
     if keys is None:
         c.execute("DELETE FROM event_windows WHERE shop=? AND (hours NOT IN (%s) OR event_key NOT IN "
                   "(SELECT event_key FROM events WHERE shop=?))" % ",".join("?" * len(hours)),
                   [shop] + list(hours) + [shop])
-    return saved + db.upsert("event_windows", rows)
+    _write("event_windows", rows)
+    return saved + len(rows)
 
 
 # ---------------- пересчёт ----------------
+
+def _write(table, rows):
+    """Записать только новые и изменившиеся строки: журнал пересчитывается каждый час целиком, а меняются в нём
+    единицы — остальное диск зря не нагружает. Незаполненное поле стирает прошлое значение, как и при полной записи."""
+    if not rows:
+        return
+    key = [k for k in db.TABLE_BY_NAME[table]["key"] if k != "shop"]
+    cols = key + sorted({n for r in rows for n in r} - set(key) - {"collected_at"})
+    part = [tuple([r.get(n) for n in cols]) for r in rows]
+    ids = sorted({x[0] for x in part})
+    old = set()
+    for i in range(0, len(ids), 500):
+        ask = ids[i:i + 500]
+        old.update(db.tuples("SELECT %s FROM %s WHERE shop=? AND event_key IN (%s)" % (
+            ", ".join(cols), table, ",".join("?" * len(ask))), [rows[0]["shop"]] + ask))
+    db.upsert(table, [dict(zip(cols, x)) for x in part if x not in old])
+
 
 def rebuild(shop):
     """Найти авто-события магазина заново, удалить исчезнувшие, посчитать окна. → число событий."""
@@ -605,7 +634,7 @@ def rebuild(shop):
         c.execute("DELETE FROM events WHERE shop=? AND source='auto' AND event_key IN (%s)" % ",".join("?" * len(part)),
                   [shop] + part)
     for i in range(0, len(new), 2000):
-        db.upsert("events", new[i:i + 2000])
+        _write("events", new[i:i + 2000])
     refresh_windows(shop, orders=o)
     log.info("%s: журнал событий — %d авто-событий", shop, len(new))
     return len(new)

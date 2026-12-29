@@ -19,7 +19,7 @@ log = logging.getLogger("ozondata.freshen")
 MAX_AGE_MIN = 30
 # за сколько последних дней блок перекачивает историю (или history_days, если больше); старше — не изменится
 WINDOW = {"postings": 30, "fbo_report": 30, "returns": 30, "reviews": 30, "questions": 30, "disposals": 45,
-          "finance": 14, "supply_orders": 120, "ads_today": 1, "local_sale": 2}
+          "finance": 14, "supply_orders": 120, "ads_today": 1, "local_sale": 2, "analytics": 3}
 # таблица → блоки сверх тех, что пишут её сами
 ALSO = {"hist_posting": ["fbo_report"], "hist_posting_item": ["fbo_report"], "stock_log": ["stocks_cluster"],
         "dim_cost_cabinet": ["prices"], "ads_alert": ["ads_campaigns", "ads_today"]}
@@ -106,7 +106,7 @@ def stale(code, want, mart=False):
         if z is not None:
             if reg[n].kind == "snapshot" and z <= at:
                 continue
-            days = WINDOW[n] if n in ("ads_today", "local_sale") else max(hist, WINDOW.get(n, 0))
+            days = WINDOW[n] if n in ("ads_today", "local_sale", "analytics") else max(hist, WINDOW.get(n, 0))
             if reg[n].kind == "history" and z <= _day((now.astimezone(config.MSK) - timedelta(days=days)).date()):
                 continue
         todo.append(n)

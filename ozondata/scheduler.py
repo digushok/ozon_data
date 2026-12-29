@@ -11,7 +11,8 @@
 - Ежечасный повтор (refresh): то же, что в ежедневном сборе (кроме цен конкурентов), чтобы при открытии
   всё было свежим. Начинается после первого ежедневного сбора; пропущенные часы не догоняются и не отмечаются.
 
-Долгие сборы (ежедневный и повтор) идут в отдельном потоке, по одному: снимки цен их не ждут.
+Долгие сборы (ежедневный и повтор) идут в отдельном потоке, снимки цен их не ждут. Магазины — одновременно: ключи и
+лимиты Озона у них свои. Новый долгий сбор начинается, когда закончились все прошлые.
 """
 import logging
 import threading
@@ -23,7 +24,7 @@ from . import config, db, runner, shops
 log = logging.getLogger("ozondata.scheduler")
 
 STATE = {"running": False, "last_tick": None, "next": {}}
-_heavy = []          # поток долгого сбора (не больше одного)
+_heavy = []          # потоки долгих сборов (по одному на магазин)
 
 
 def _parse_slot(s):
@@ -76,17 +77,18 @@ def _heavy_busy():
     return any(t.is_alive() for t in _heavy)
 
 
-def _background(job):
-    def work():
+def _background(jobs):
+    """Каждый долгий сбор — в своём потоке. Расчёты после сбора всё равно идут по одному (db.heavy)."""
+    def work(job):
         try:
             job()
         except Exception:
             log.exception("Ошибка расписания")
         finally:
             db.close_all()
-    t = threading.Thread(target=work, daemon=True, name="scheduler-heavy")
-    _heavy[:] = [t]
-    t.start()
+    _heavy[:] = [threading.Thread(target=work, args=(j,), daemon=True, name="scheduler-heavy") for j in jobs]
+    for t in _heavy:
+        t.start()
 
 
 def tick(now_msk=None, run=runner.run, spawn=None):
@@ -119,21 +121,34 @@ def tick(now_msk=None, run=runner.run, spawn=None):
                 if not _has(code, "prices", miss):
                     _mark(code, "prices", miss, "missed")
                     done.append(("missed", code, "prices", miss))
-            res = run(code, "all", trigger="schedule", slot=due_price, schedule="prices")
+            # сразу за снимком идёт полный сбор — журнал событий посчитает он, второй раз не нужно
+            more = not _heavy_busy() and _heavy_due(code, now_msk, d_slot_dt, due_refresh)
+            res = run(code, "all", trigger="schedule", slot=due_price, schedule="prices",
+                      **({"extra": {"more": True}} if more else {}))
             _close(code, "prices", due_price, res)
             done.append(("run", code, "prices", due_price))
         # --- раз в день и ежечасный повтор ---
         if not _heavy_busy():
             heavy.extend(_due_heavy(code, now_msk, d_slot_dt, due_price, due_refresh, done))
     if heavy:
-        def job(items=tuple(heavy)):
-            for code, kind, slot, price_slot, also in items:
-                res = run(code, "all", trigger="schedule", slot=price_slot, schedule=kind)
-                _close(code, kind, slot, res)
-                if also:                        # ежедневный сбор заменяет повтор этого часа
-                    _close(code, "refresh", also, res)
-        (spawn or (lambda f: f()))(job)
+        def one(code, kind, slot, price_slot, also):
+            res = run(code, "all", trigger="schedule", slot=price_slot, schedule=kind)
+            _close(code, kind, slot, res)
+            if also:                        # ежедневный сбор заменяет повтор этого часа
+                _close(code, "refresh", also, res)
+        if spawn:
+            spawn([lambda x=x: one(*x) for x in heavy])
+        else:
+            for x in heavy:
+                one(*x)
     return done
+
+
+def _heavy_due(code, now_msk, d_slot_dt, due_refresh):
+    """Пора ли магазину собираться долгим сбором (без отметок о пропусках)."""
+    if now_msk >= d_slot_dt and not _has(code, "daily", _fmt(d_slot_dt)):
+        return True
+    return bool(due_refresh and _last_slot(code, "daily") and not _has(code, "refresh", due_refresh))
 
 
 def _due_heavy(code, now_msk, d_slot_dt, due_price, due_refresh, done):

@@ -72,5 +72,12 @@
   `/api/export/fresh/status`; в `app.js` — `freshFirst`. Старше `MAX_AGE_MIN` (30) и период ещё меняется (`WINDOW`) —
   `runner.run(trigger="export")` без пересчёта витрины; `export_mart` — если выгружают `COUNTED`. Новая таблица, зависящая от
   чужого блока, — в `ALSO`/`COUNTED`. Сборы `fresh` («Цены») неполные и не считаются (`PARTIAL`). Тесты — `tests/test_freshen.py`.
+- Ускорение сборов (2.15.0): `short` (повтор и сбор перед выгрузкой) — аналитика за `analytics.SHORT_DAYS`, отчёт ЛК одним
+  окном, витрина — обычное окно + `mart_days` (`util.dirty`: дни, изменившиеся задним числом; `runner._owed` — до удачного
+  пересчёта); ежедневный сбор сверяет всё широко, как раньше. Новый блок, меняющий прошлые дни, зовёт `dirty` (день) или
+  `mart_from` (с этого дня), сравнение с базой — `db.changed`. Куски периода одновременно — `util.ahead` (сеть в потоках,
+  разбор и запись — в потоке блока). `runner.EARLY` + `ctx.wait` — блок начинает раньше, пишет после другого. По расписанию
+  магазины одновременно (`scheduler._background`), `extra={"more": True}` — снимок цен без журнала (его посчитает сбор
+  следом). Журнал пишет только изменения (`events._write`). Тесты — `tests/test_speed.py`.
 - Тесты: `python -m unittest discover -s tests -t .` (Озон заменён `MockOzon`).
 - Выпуск: VERSION и CHANGES в `version.py` + CHANGELOG.md → влить в main → GitHub соберёт образ.

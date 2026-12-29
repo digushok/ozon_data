@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from .. import config, db
 from ..perfreport import ru_date
 from . import register
-from .util import intv
+from .util import intv, mart_from
 
 log = logging.getLogger("ozondata.reviews")
 
@@ -88,6 +88,9 @@ def run(ctx):
     n, first = 0, None
     for part in _fetch(ctx, since):
         rows = rfbs.keep(ctx.code, parse(ctx.code, part), excluded=ex)
+        # счётчики накопительные: поменялась запись прошлых недель — пересчитать витрину с её дня
+        mart_from(ctx, min((x["date_msk"] for pair in db.changed("hist_review", rows, ("sku", "date_msk", "rating", "is_rating_participant"))
+                            for x in pair if x and x["date_msk"]), default=None) if since else None)
         n += db.upsert("hist_review", rows)
         days = [x["date_msk"] for x in rows if x["date_msk"]]
         if days and (first is None or min(days) < first):
