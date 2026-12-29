@@ -135,7 +135,7 @@
   <!-- ======================= ДАННЫЕ ======================= -->
   <section id="tab-data" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Выгрузка</h2><p class="sub">Выберите таблицы и период. CSV открывается в Excel двойным щелчком (разделитель «;», UTF-8).</p></div>
+      <div class="card-h"><div><h2>Выгрузка</h2><p class="sub">Выберите таблицы и период. CSV открывается в Excel двойным щелчком (разделитель «;», UTF-8). Если данные старше 30 минут, сначала пройдёт сбор.</p></div>
         <div class="actions"><button class="btn soft" id="bkOpen" title="Вся база SQLite — для pandas, DBeaver, Power BI; или резервная копия с настройками">Скачать всю базу</button></div>
       </div>
       <div id="bkProg" class="hidden" style="margin:0 0 12px"></div>
@@ -189,6 +189,7 @@
         <label class="inl">Группа <input type="text" id="sfGroup" placeholder="например, 7сд"></label>
         <button class="btn soft" id="sfBtn">Скачать Excel</button>
       </div>
+      <div id="sfResult"></div>
     </div>
     <div class="card">
       <div class="card-h"><div><h2>Просмотр таблицы</h2><p class="sub" id="pvSub">Последние 200 строк выбранного магазина</p></div>

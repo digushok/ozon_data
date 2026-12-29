@@ -201,10 +201,12 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     shops.sync_dim()            # код → название для соседних программ (и для старых установок после обновления)
     targets = shops.resolve(shop_arg)
     chosen = collectors.select(what, schedule)
-    if extra.get("fresh"):          # «prices» — это и группа: лишние блоки (стратегии, цена покупателя) не нужны
+    # «prices» — это и группа: лишние блоки (стратегии, цена покупателя) не нужны ни соседу, ни выгрузке (freshen.py)
+    if extra.get("fresh") or extra.get("export"):
         chosen = [c for c in chosen if c.name in str(what).split(",")]
     # свежие данные для соседней программы (fresh.py): она читает заказы, остатки и цены, витрина ей не нужна
-    required = set() if extra.get("fresh") else _work_for(chosen, schedule)
+    no_mart = extra.get("fresh") or (extra.get("export") and not extra.get("mart"))
+    required = set() if no_mart else _work_for(chosen, schedule)
     started = config.now_utc()
     now_msk = config.now_msk()
     slot = slot or slot_of(now_msk, cfg["price_every_hours"])
@@ -222,7 +224,8 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     report = {s["code"]: [] for s in targets}
     mart_from = {}
     ctxs = {}
-    sig = json.dumps(extra or {}, sort_keys=True, default=str)     # «тот же сбор» — с теми же параметрами
+    # «тот же сбор» — с теми же параметрами; перед выгрузкой блоки собираются так же полно, как обычно
+    sig = json.dumps({k: v for k, v in extra.items() if k not in ("export", "mart")}, sort_keys=True, default=str)
     # В Windows monotonic() может дать одну отметку двум последовательным запускам.
     t_start = time.perf_counter()
 
@@ -233,7 +236,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         # у каждого блока свои клиенты (счётчик запросов — его собственный), ограничитель — общий на ключ
         # ежечасный повтор перекачивает те же дни: сырые ответы не копим (их пишет ежедневный сбор), кроме
         # остатков — по ним строится журнал stock_log
-        keep = schedule != "refresh" or c.name == "stocks_cluster"
+        keep = not (schedule == "refresh" or extra.get("export")) or c.name == "stocks_cluster"
         ctx = dataclasses.replace(base,
                                   seller=SellerClient(shop, run_id, opener=opener, sleep=sleep, save_raw=keep),
                                   perf=PerformanceClient(shop, run_id, opener=opener, sleep=sleep, save_raw=keep),
