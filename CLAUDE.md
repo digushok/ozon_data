@@ -37,7 +37,8 @@
 - Наблюдения источников — `source_observation` (пишет `runner.observe`; data/empty/missing/no_access), сводка —
   `ozondata/coverage.py`. Старт партии для всех — `batch_start` (`discount.rebuild`); «Округление» не акция —
   `discount.is_real_action`.
-- Заявки на поставку FBO (только чтение) — сбор `collectors/supply.py` (закрытые не перезапрашиваются), витрины
+- Заявки на поставку FBO (только чтение) — сбор `collectors/supply.py` (закрытые не перезапрашиваются; состав после отгрузки — из
+  базы `_known_items`, акты — очередь `_acts_to_ask` по `act_checked_at`, до `ACTS_SHORT`/`ACTS_FULL` за сбор, 2.15.1), витрины
   `mart_supply_eta` и `supply_lead_time` — `ozondata/supply.py`, для «Поставок» — `/api/supply`.
 - Свежие данные для соседей (2.3.0) — `ozondata/fresh.py`: `/api/fresh` {client_id|shop, max_age}, `/api/fresh/status`; `skus` (2.4.1) — остатки только этих товаров одним запросом (`stocks.fresh_only`); короткий сбор
   заказов (`since_of`), остатков и цен — только устаревшие блоки (2.5.0), витрина не пересчитывается; `report` — отчёт ЛК за

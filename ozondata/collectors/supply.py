@@ -8,7 +8,9 @@
                                    приёмка закончена.
 
 Заявки в незакрытых статусах обновляются при каждом сборе, закрытые (принята и акт получен, отменена, отклонена,
-просрочена) повторно не запрашиваются. Смены статусов копятся в hist_supply_order_state: каждый новый статус с датой
+просрочена) повторно не запрашиваются. Состав уехавшей заявки уже не меняется — берётся из базы (2.15.1), акты
+приёмки спрашиваются понемногу, давно не спрошенные — первыми: у этих методов по запросу на поставку, не чаще раза
+в 1–2 с, и сотни незакрытых заявок держали каждый сбор по полчаса. Смены статусов копятся в hist_supply_order_state: каждый новый статус с датой
 обновления из Озона (state_updated_date) и моментом, когда программа его увидела.
 """
 import json
@@ -19,7 +21,7 @@ from .. import config, db
 from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
-from .util import chunks, intv
+from .util import chunks, intv, step
 
 log = logging.getLogger("ozondata.supply")
 
@@ -34,6 +36,10 @@ ACTS_AFTER = {"REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED", "COMPLETED"}
 LIST_PAGE = 100
 GET_PAGE = 50
 BUNDLE_PAGE = 100
+EDITABLE = {"DATA_FILLING", "READY_TO_SUPPLY"}      # до отгрузки состав ещё можно поменять — спрашиваем каждый раз
+ACTS_SHORT, ACTS_FULL = 30, 100     # сколько актов спросить за ежечасный и за полный сбор (по 2 с на акт)
+ACT_FRESH_DAYS = 2                  # статус сменился недавно — ежечасно ждём акт; дальше — раз в ACT_AGAIN_H часов
+ACT_AGAIN_H = 20
 
 
 def list_ids(ctx):
@@ -66,7 +72,7 @@ def accepted_qty(ctx, supply_id):
     if ctx.extra.get("acts_paused"):           # Озон уже ответил «слишком часто» — остальные акты в следующий раз
         return None
     try:
-        r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id}, retries=2)
+        r = ctx.seller.post("/v1/supply-order/act/product/get", {"supply_id": supply_id}, retries=1)
     except ApiError as e:
         # лимит запросов или сбой у одного акта не останавливает сбор остальных заявок: акт спросим в следующий раз.
         # На лимит (429) Озон просит ждать по минуте на запрос — до конца сбора акты больше не спрашиваем (1.21.1)
@@ -194,10 +200,17 @@ def run(ctx):
     clusters(ctx)
     names = _cluster_names(shop)
     n = 0
+    orders = []
     for part in chunks(ids, GET_PAGE):
         r = ctx.seller.post("/v3/supply-order/get", {"order_ids": [str(i) for i in part]})
-        for o in r.get("orders") or []:
-            n += _save(ctx, o, names, now)
+        orders += r.get("orders") or []
+    was = {(r["order_id"], r["supply_id"]): r for r in db.rows(
+        """SELECT order_id, supply_id, state, bundle_id, items_count, qty_accepted, act_checked_at
+           FROM hist_supply_order WHERE shop=?""", (shop,))}
+    ask = _acts_to_ask(orders, was, ctx.extra.get("short"))
+    for i, o in enumerate(orders):
+        step(ctx, i, len(orders), "заявка %d из %d" % (i + 1, len(orders)))
+        n += _save(ctx, o, names, now, was, ask)
     if not ctx.extra.get("derive"):       # иначе то же самое посчитает runner в конце сбора
         supply.rebuild(shop)
     log.info("%s: заявки на поставку — обновлено %d из %d (закрытых не трогали: %d)", shop, n, len(ids) + len(closed),
@@ -216,7 +229,38 @@ def _act_too_old(o):
         return False
 
 
-def _save(ctx, o, names, now):
+def _acts_to_ask(orders, was, short):
+    """{supply_id}: у каких поставок спросить акт в этом сборе. Первыми — ни разу не спрошенные (от новых к старым),
+    потом — спрошенные раньше всех: так за несколько сборов доходит очередь до каждой."""
+    now = config.now_utc()
+    again, fresh = config.iso(now - timedelta(hours=ACT_AGAIN_H)), config.iso(now - timedelta(days=ACT_FRESH_DAYS))
+    out = []
+    for o in orders:
+        if o.get("state") not in ACTS_AFTER:
+            continue
+        for s in o.get("supplies") or []:
+            sid = intv(s.get("supply_id"))
+            old = was.get((intv(o.get("order_id")), sid)) or {}
+            at = old.get("act_checked_at") or ""
+            if not sid or (short and at > again and old.get("state") == o.get("state")
+                           and str(o.get("state_updated_date") or "") < fresh):
+                continue
+            out.append((at, sid))
+    out.sort(key=lambda x: x[0])             # устойчиво: при равном времени порядок Озона — от новых заявок
+    return {sid for _, sid in out[:ACTS_SHORT if short else ACTS_FULL]}
+
+
+def _known_items(ctx, old, r):
+    """Состав поставки из базы, если спрашивать его заново незачем: после отгрузки он уже прочитан."""
+    if not old or old["items_count"] is None or old["bundle_id"] != r["bundle_id"] \
+            or r["state"] in EDITABLE or old["state"] in EDITABLE:
+        return None
+    lst = db.rows("""SELECT sku, offer_id, product_id, qty_declared quantity FROM hist_supply_order_item
+                     WHERE shop=? AND order_id=? AND supply_id=? ORDER BY rowid""", (ctx.code, r["order_id"], r["supply_id"]))
+    return lst if lst or ctx.extra.get("short") else None
+
+
+def _save(ctx, o, names, now, was, ask):
     shop = ctx.code
     rows = parse_order(shop, o, names)
     oid = rows[0]["order_id"]
@@ -229,12 +273,23 @@ def _save(ctx, o, names, now):
     items = []
     done = True
     for r in rows:
-        lst = bundle(ctx, r["bundle_id"]) if r["bundle_id"] else []
-        acc = None
+        old = was.get((oid, r["supply_id"]))
+        lst = _known_items(ctx, old, r)
+        if lst is None:
+            lst = bundle(ctx, r["bundle_id"]) if r["bundle_id"] else []
+        acc, checked = None, old and old["act_checked_at"]
         if o.get("state") in ACTS_AFTER and r["supply_id"]:
-            acc = accepted_qty(ctx, r["supply_id"])
-            if acc is None and (ctx.extra.get("acts_paused") or not _act_too_old(o)):
-                done = False                       # акт пустой — спросим ещё раз
+            asked = r["supply_id"] in ask and not ctx.extra.get("acts_paused")
+            if asked:
+                acc = accepted_qty(ctx, r["supply_id"])
+                asked = not ctx.extra.get("acts_paused")        # на 429 Озон не ответил — спросим первым
+                checked = now if asked else checked
+            if not asked and old and old["qty_accepted"] is not None:       # уже известное «принято» не теряем
+                acc = {x["sku"]: x["qty_accepted"] for x in db.rows(
+                    """SELECT sku, qty_accepted FROM hist_supply_order_item
+                       WHERE shop=? AND order_id=? AND supply_id=? AND qty_accepted IS NOT NULL""", (shop, oid, r["supply_id"]))}
+            if acc is None and not (asked and _act_too_old(o)):
+                done = False                       # акт пустой или очередь не дошла — спросим ещё раз
         elif o.get("state") == "COMPLETED":
             done = False
         by = {}
@@ -255,12 +310,13 @@ def _save(ctx, o, names, now):
         items += by.values()
         r.update(items_count=len(by), qty_declared=sum(x["qty_declared"] for x in by.values()),
                  qty_accepted=sum(x["qty_accepted"] for x in by.values()) if acc is not None else None,
-                 accepted_at=acc_at, accepted_date=ru_date(acc_at) if acc_at else None, accepted_source=acc_src,
+                 accepted_at=acc_at, accepted_date=ru_date(acc_at) if acc_at else None, accepted_source=acc_src, act_checked_at=checked,
                  state_history=json.dumps([{"state": h["state"], "at": h["state_updated_at"] or h["seen_at"]}
                                            for h in hist], ensure_ascii=False),
                  is_closed=1 if o.get("state") in CLOSED and done else 0, first_seen_at=now)
     c = db.connect()
-    c.execute("DELETE FROM hist_supply_order_item WHERE shop=? AND order_id=?", (shop, oid))   # состав могли изменить
-    db.upsert("hist_supply_order", rows)
-    db.upsert("hist_supply_order_item", items)
+    with db.transaction(c):
+        c.execute("DELETE FROM hist_supply_order_item WHERE shop=? AND order_id=?", (shop, oid))   # состав могли изменить
+        db.upsert("hist_supply_order", rows)
+        db.upsert("hist_supply_order_item", items)
     return 1

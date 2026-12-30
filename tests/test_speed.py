@@ -8,8 +8,9 @@ from unittest import mock
 from tests.base import DataTest
 from ozondata import config, db, events, mart, runner, scheduler, shops
 from ozondata.collectors import analytics, fbo_report, orders, util
+from ozondata.collectors import supply as supply_col
 from ozondata.http import Stopped
-from ozondata.mock import MockOzon
+from ozondata.mock import MockOzon, supply_order
 
 
 def dump(table, skip=("collected_at",)):
@@ -217,3 +218,71 @@ class ScheduleTest(DataTest):
         with mock.patch.object(scheduler, "_heavy_busy", return_value=True):
             scheduler.tick(t.replace(hour=7), run=fake)
         self.assertEqual(calls[4:], [("M1", "prices", False), ("M2", "prices", False)])   # долгий занят — журнал считает снимок
+
+
+class SupplyTest(DataTest):
+    """Сотни незакрытых заявок: каждый час не спрашивается то, что не изменилось."""
+    N = 150
+
+    def setUp(self):
+        super().setUp()
+        self.add_shops(1)
+        self.oz = MockOzon()
+        now = config.now_utc()
+        at = lambda d: (now - timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        self.at = at
+        self.oz.supply_orders = {i: supply_order(i, "COMPLETED", at(20), 154, 501, "ХОРУГВИНО_РФЦ", at(12), at(12), updated=at(10))
+                                 for i in range(1, self.N + 1)}
+        self.oz.supply_orders[900] = supply_order(900, "READY_TO_SUPPLY", at(1), 154, 501, "ХОРУГВИНО_РФЦ", at(-2), at(-2))
+        self.oz.supply_bundles = {"b-%d-0" % i: [{"sku": 9001, "offer_id": "A", "quantity": 10}] for i in self.oz.supply_orders}
+        self.oz.supply_acts = {}
+
+    def go(self, schedule="refresh"):
+        self.oz.bodies.clear()
+        r = runner.run("M1", "supply_orders", schedule=schedule, opener=self.oz, sleep=lambda s: None)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        return ([b["bundle_ids"][0] for p, b in self.oz.bodies if p == "/v1/supply-order/bundle"],
+                [b["supply_id"] for p, b in self.oz.bodies if p == "/v1/supply-order/act/product/get"])
+
+    def act(self, sid, q):
+        self.oz.supply_acts[sid] = [{"act_id": 1, "type": "ACCEPTANCE", "items": [
+            {"sku_info": {"sku": 9001, "offer_id": "A"}, "declared_quantity": 10, "fact_quantity": q}]}]
+
+    def test_hour_asks_little_and_reaches_everyone(self):
+        bundles, acts = self.go()
+        self.assertEqual((len(bundles), len(acts)), (self.N + 1, supply_col.ACTS_SHORT))
+        full, asked = dump("hist_supply_order_item"), set(acts)
+        self.act(20, 9)                                                  # акт появился у одной из старых
+        for _ in range(4):
+            bundles, acts = self.go()
+            self.assertEqual(bundles, ["b-900-0"])                       # неотгруженную могли изменить
+            self.assertLessEqual(len(acts), supply_col.ACTS_SHORT)
+            self.assertFalse(asked & set(acts))
+            asked |= set(acts)
+        self.assertEqual(len(asked), self.N)                             # очередь дошла до всех
+        self.assertEqual(self.go(), (["b-900-0"], []))                   # и сегодня больше никого не спрашиваем
+        o = db.rows("SELECT qty_accepted, is_closed, qty_declared FROM hist_supply_order WHERE order_id=2")[0]
+        self.assertEqual(tuple(o.values()), (9, 1, 10))
+        self.assertEqual([x[:4] for x in dump("hist_supply_order_item")], [x[:4] for x in full])
+
+    def test_status_change_reads_again(self):
+        self.go()
+        self.oz.supply_bundles["b-900-0"] = [{"sku": 9001, "offer_id": "A", "quantity": 7}]
+        self.oz.supply_orders[900].update(state="IN_TRANSIT", state_updated_date=self.at(0))
+        self.assertEqual(self.go()[0], ["b-900-0"])                      # уехала — состав прочитан последний раз
+        self.assertEqual(self.go()[0], [])
+        self.assertEqual(db.rows("SELECT qty_declared q FROM hist_supply_order WHERE order_id=900")[0]["q"], 7)
+        # приняли: акт ждём каждый час, а известное «принято» не стирается, когда акт не спрашивали или был 429
+        self.oz.supply_orders[900].update(state="REPORTS_CONFIRMATION_AWAITING", state_updated_date=self.at(0))
+        for _ in range(6):
+            self.go()
+        self.assertIn(9000, self.go()[1])
+        self.act(9000, 6)
+        self.go()
+        for fail in (True, False):
+            if fail:
+                self.oz.fail["/v1/supply-order/act/product/get"] = 429
+            self.go()
+            self.oz.fail.clear()
+            o = db.rows("SELECT qty_accepted, is_closed FROM hist_supply_order WHERE order_id=900")[0]
+            self.assertEqual(tuple(o.values()), (6, 0))
