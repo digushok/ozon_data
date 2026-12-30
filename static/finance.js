@@ -163,22 +163,61 @@ function renderFinance() {
 
 function lostTip(r) {     // из чего себестоимость, кроме проданного
   const p = [r.cogs_returns ? `возвраты карт и флешек ${rub(r.cogs_returns)}` : "", r.disposed ? `списано ${fmtN(r.disposed)} шт ${rub(r.cogs_disposed)}` : ""].filter(Boolean);
-  return p.length ? ` title="В том числе ${p.join(", ")}"` : "";
+  return p.length ? `В том числе ${p.join(", ")}` : "";
 }
 
+// Столбцы таблицы товаров: на компьютере все, в узком окне списания Озона вместе, на телефоне — восемь
+// чисел парами в четырёх столбцах, название — строкой над ними (выбор владельца 30.12.2026).
+const FN_PHONE = matchMedia("(max-width: 700px)"), FN_NARROW = matchMedia("(max-width: 1240px)");
+const fnTax = (r) => (r.vat || 0) + (r.tax || 0);
+// ключ: заголовок, значение, подсказка заголовка, подсказка ячейки, число для цвета
+const FN_COL = {
+  qty: { t: "Продано, шт", v: (r) => fmtN(r.qty) },
+  revenue: { t: "Продажи", v: (r) => rub(r.revenue) },
+  commission: { t: "Комиссия", v: (r) => rub(r.commission) },
+  logistics: { t: "Логистика", v: (r) => rub(r.logistics) },
+  services: { t: "Услуги", v: (r) => rub(r.services) },
+  ozon: { t: "Озон списал", hint: "Комиссия, логистика и услуги", v: (r) => rub(r.commission + r.logistics + r.services),
+    tip: (r) => `Комиссия ${rub(r.commission)} · логистика ${rub(r.logistics)} · услуги ${rub(r.services)}` },
+  ads: { t: "Реклама", v: (r) => rub(-(r.ads || 0)) },
+  cogs: { t: "Себестоимость", tip: lostTip,
+    v: (r) => (r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)) },
+  tax: { t: "НДС и УСН", v: (r) => rub(-fnTax(r)), tip: (r) => `НДС ${rub(r.vat)} · УСН ${rub(r.tax)}` },
+  profit: { t: "Прибыль", v: (r) => `<b>${rub(r.profit)}</b>`, sign: (r) => r.profit },
+  unit: { t: "Прибыль за 1 шт", hint: "Прибыль ÷ продано, шт (возвраты вычтены)", v: (r) => rub(r.unit_profit), sign: (r) => r.unit_profit },
+  margin: { t: "Рентаб.", v: (r) => (r.margin == null ? "—" : fmtN(r.margin, 1) + "%"), sign: (r) => r.margin },
+};
+const FN_FULL = ["qty", "revenue", "commission", "logistics", "services", "ads", "cogs", "tax", "profit", "unit", "margin"];
+const FN_SHORT = ["qty", "revenue", "ozon", "ads", "cogs", "tax", "profit", "unit", "margin"];
+const FN_PAIRS = [["qty", "revenue"], ["ozon", "ads"], ["cogs", "tax"], ["profit", "unit"]];
+const FN_SMALL = { qty: "Продано, шт", ozon: "Озон", cogs: "Себест.", tax: "Налог", unit: "За 1 шт" };       // заголовки покороче
+
 function renderFnItems() {
-  const items = FN.data.items, lvl = $("#fnLevel").value;
+  const items = FN.data.items, lvl = $("#fnLevel").value, phone = FN_PHONE.matches;
   if (!items.length) { $("#fnItems").innerHTML = `<tbody><tr class="empty"><td>Нет начислений по товарам за период</td></tr></tbody>`; return; }
+  const cols = FN_NARROW.matches ? FN_SHORT : FN_FULL;
+  const before = phone ? 2 : cols.indexOf("profit") + 1, after = phone ? 0 : cols.length - before;
   const out = FN.data.outside || {}, net = FN.data.summary.net;
   const why = [["услуги и подписки магазина", out.fees], ["разница рекламы с кабинетом", out.ads], ["налог", out.tax]].filter(([, v]) => Math.abs(v || 0) >= 1).map(([n, v]) => `${n} ${rub(v)}`).join(", ");
-  const total = (title, note, v) => `<tr class="sum"><td colspan="10"><b>${title}</b>${note ? ` <span class="muted small">${note}</span>` : ""}</td><td class="r ${sgn(v)}"><b>${rub(v)}</b></td><td></td><td></td></tr>`;
+  const total = (title, note, v) => `<tr class="sum"><td colspan="${before}"><b>${title}</b>${note ? ` <span class="muted small">${note}</span>` : ""}</td><td class="r ${sgn(v)}"${phone ? ' colspan="2"' : ""}><b>${rub(v)}</b></td>${"<td></td>".repeat(after)}</tr>`;
   const foot = (Math.abs(out.profit || 0) >= 1 ? total("Вне товаров", why, out.profit) : "") + total("Чистая прибыль", "", net);
-  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th><th class="r">Продано, шт</th><th class="r">Продажи</th><th class="r">Комиссия</th><th class="r">Логистика</th><th class="r">Услуги</th><th class="r">Реклама</th><th class="r">Себестоимость</th><th class="r">НДС</th><th class="r">УСН</th><th class="r">Прибыль</th><th class="r" title="Прибыль ÷ продано, шт (возвраты вычтены)">Прибыль за 1 шт</th><th class="r">Рентаб.</th></tr></thead><tbody>` +
-    items.map((r) => `<tr><td>${lvl === "group" ? esc(r.item) + ` <span class="muted small">${r.skus} SKU</span>` : `<b>${esc(r.offer_id || r.item)}</b><div class="muted small">${esc(r.item)} · ${esc(r.name || "")}</div>`}</td>
-      <td class="r">${fmtN(r.qty)}</td><td class="r">${rub(r.revenue)}</td><td class="r">${rub(r.commission)}</td><td class="r">${rub(r.logistics)}</td><td class="r">${rub(r.services)}</td>
-      <td class="r">${rub(-(r.ads || 0))}</td><td class="r"${lostTip(r)}>${r.miss ? `<span class="warn-t" title="Не задана себестоимость у ${fmtN(r.miss)} шт">${rub(-r.cogs)} ⚠</span>` : rub(-r.cogs)}</td>
-      <td class="r">${rub(-r.vat)}</td><td class="r">${rub(-r.tax)}</td><td class="r ${sgn(r.profit)}"><b>${rub(r.profit)}</b></td><td class="r ${sgn(r.unit_profit)}">${rub(r.unit_profit)}</td><td class="r ${sgn(r.margin)}">${r.margin == null ? "—" : fmtN(r.margin, 1) + "%"}</td></tr>`).join("") + foot + `</tbody>`;
+  const cell = (k, r) => {
+    const c = FN_COL[k], tip = c.tip ? c.tip(r) : "";
+    return `<td class="r ${c.sign ? sgn(c.sign(r)) : ""}"${tip ? ` title="${tip}"` : ""}>${c.v(r)}</td>`;
+  };
+  const name = (r) => (lvl === "group" ? `${esc(r.item)} <span class="muted small">${r.skus} SKU</span>`
+    : `<b>${esc(r.offer_id || r.item)}</b><div class="muted small fn-name">${esc(r.item)} · ${esc(r.name || "")}</div>`);
+  if (phone) {
+    const pair = (r) => ([a, b]) => `<td class="r">${[a, b].map((k) => `<div class="${FN_COL[k].sign ? sgn(FN_COL[k].sign(r)) : ""}">${FN_COL[k].v(r).replace(/ ₽( ⚠)?/, "")}</div>`).join("")}</td>`;      // без ₽ — иначе миллионы не помещаются
+    $("#fnItems").innerHTML = `<thead><tr>${FN_PAIRS.map((p) => `<th class="r">${p.map((k) => `<div>${FN_SMALL[k] || FN_COL[k].t}</div>`).join("")}</th>`).join("")}</tr></thead><tbody>` +
+      items.map((r) => `<tr class="fn-h"><td colspan="4">${name(r)}</td></tr><tr class="fn-v">${FN_PAIRS.map(pair(r)).join("")}</tr>`).join("") + foot + `</tbody>`;
+    return;
+  }
+  const head = cols.map((k) => `<th class="r"${FN_COL[k].hint ? ` title="${FN_COL[k].hint}"` : ""}>${FN_COL[k].t}</th>`).join("");
+  $("#fnItems").innerHTML = `<thead><tr><th>${lvl === "group" ? "Группа" : "Товар"}</th>${head}</tr></thead><tbody>` +
+    items.map((r) => `<tr><td>${name(r)}</td>${cols.map((k) => cell(k, r)).join("")}</tr>`).join("") + foot + `</tbody>`;
 }
+[FN_PHONE, FN_NARROW].forEach((m) => m.addEventListener("change", () => { if (FN.data?.items) renderFnItems(); }));
 
 // ---------------- себестоимость ----------------
 async function loadCosts() {
