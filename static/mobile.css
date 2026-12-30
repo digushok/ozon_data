@@ -42,3 +42,23 @@ html.m .m-fold.m-open > .card-h h2::after { content: " ⌄"; }
 @media (min-width: 701px) and (max-width: 1000px) {
   html.m #evTable th, html.m #evTable td, html.m #dsTable th, html.m #dsTable td { padding-left: 4px; padding-right: 4px; font-size: 12px; white-space: normal; letter-spacing: 0; }
 }
+
+/* период, показатели и пустые кнопки: плотно, без пустых полос (внешний экран Duo — 382 точки под содержимое) */
+@media (max-width: 599px) {
+  html.m .card-h .actions:not(:has(> :not(.hidden))) { display: none; }
+  html.m #fnPeriod { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+  html.m #fnPeriod > * { grid-column: span 2; min-width: 0; width: 100%; margin: 0; }
+  html.m #fnPeriod > .btn { justify-content: center; text-align: center; padding: 8px 0; font-size: 12.5px; white-space: nowrap; border: 1px solid var(--line); }
+  html.m #fnPeriod > label { grid-column: span 3; display: flex; align-items: center; gap: 6px; }
+  html.m #fnPeriod > label input { flex: 1; min-width: 0; width: 100%; padding-inline: 8px; }
+  html.m #fnPeriod > #fnLoaded { display: none; }
+  html.m .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  html.m .kpis .kpi { padding: 9px 12px; }
+  html.m .kpis .kpi:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
+  html.m .kpis .kpi b { font-size: 18px; white-space: nowrap; }
+  html.m .opts > label.inl:has(input[type=date]) { flex: 1 1 40%; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  html.m .opts > label.inl input[type=date] { flex: 1; min-width: 0; width: 100%; padding-inline: 8px; }
+  html.m #evTable td:first-child { white-space: normal; min-width: 78px; }
+  html.m #evTable th { white-space: normal; }
+}
+@media (max-width: 700px) { #anFilters { margin-bottom: 0; } }   /* шторка — до самого низа экрана */
