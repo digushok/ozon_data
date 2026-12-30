@@ -24,6 +24,8 @@ log = logging.getLogger("ozondata.orders")
 SCHEMES = ("FBO", "FBS")      # rFBS программа не учитывает: такие отправления не сохраняются
 PAGE = 100
 REFETCH_DAYS = 30
+SHORT_DAYS = 7         # ежечасный сбор: сегодня и 7 дней назад (решение владельца 30.12.2026), все 30 — раз в сутки
+WIDE_EVERY_H = 26      # столько часов не было сбора за 30 дней (утренний не прошёл) — его сделает ежечасный
 WITH = {"analytics_data": True, "financial_data": True}
 PIECE_DAYS = 8         # период делится на куски, которые загружаются одновременно; год — кусками подлиннее
 # от чего зависит витрина (mart.py): изменилось — пересчитать день заказа
@@ -182,6 +184,13 @@ def first_load_done(shop, scheme_list):
                            AND started_at<=? LIMIT 1""", (shop, first)))
 
 
+def wide_recent(shop):
+    """Заказы за все REFETCH_DAYS дней удачно загружались не больше WIDE_EVERY_H часов назад."""
+    from . import ads
+    at = config.read_json(ads._deep_path(), {}).get("%s:postings_wide" % shop)
+    return bool(at) and str(at) >= config.iso(config.now_utc() - timedelta(hours=WIDE_EVERY_H))
+
+
 def _period(ctx, scheme_list):
     to = config.now_utc()
     have = first_load_done(ctx.code, scheme_list)
@@ -189,6 +198,8 @@ def _period(ctx, scheme_list):
         days = (to.date() - date.fromisoformat(ctx.extra["date_from"][:10])).days + 1
     elif have:
         days = max(int(ctx.settings["history_days"]), REFETCH_DAYS) + 1
+        if ctx.extra.get("short") and not ctx.extra.get("export") and wide_recent(ctx.code):
+            days = SHORT_DAYS + 1
     else:
         days = 364          # первый сбор — «хоть раз продавался» за последний год
     since = to - timedelta(days=min(days, 364))
@@ -224,7 +235,7 @@ def _pieces(since, to):
     f = "%Y-%m-%dT%H:%M:%SZ"
     a, end = datetime.strptime(since, f), datetime.strptime(to, f)
     days = (end - a).total_seconds() / 86400
-    size = timedelta(days=days if days <= 4 else PIECE_DAYS if days <= 62 else 21)
+    size = timedelta(days=days if days <= 4 else 2 if days <= 14 else PIECE_DAYS if days <= 62 else 21)
     out = []
     while a < end:
         b = a + size
@@ -300,10 +311,12 @@ def _pages(ctx, path, since, to):
 @register(name="postings", title="Заказы по схемам FBO / FBS", group="orders", kind="history",
           schedule="daily", order=30, tables=["hist_posting", "hist_posting_item"])
 def run(ctx):
+    from .ads import mark_deep
     schemes = selected_schemes(ctx.settings)
-    n = 0
+    n, begun, froms = 0, config.now_utc(), []
     if "FBO" in schemes:
         since, to = _period(ctx, ["FBO"])
+        froms.append(since)
         for part in _load(ctx, "/v3/posting/fbo/list", since, to):
             n += _save(ctx, *parse(ctx.code, part, lambda p: "FBO", paid_known(ctx.code, part)))
         # отчёт ЛК мог загрузиться посреди сбора — проверить, что оплата покупателя у заказов из него
@@ -312,7 +325,10 @@ def run(ctx):
     fbs_kinds = [s for s in schemes if s == "FBS"]
     if fbs_kinds:
         since, to = _period(ctx, fbs_kinds)
+        froms.append(since)
         for part in _load(ctx, "/v4/posting/fbs/list", since, to):
             heads, items = parse(ctx.code, part, fbs_scheme)
             n += _save(ctx, [r for r in heads if r["scheme"] in fbs_kinds], [r for r in items if r["scheme"] in fbs_kinds])
+    if froms and max(froms) <= config.iso(begun - timedelta(days=REFETCH_DAYS)):
+        mark_deep(ctx.code, "postings_wide", config.iso(begun))
     return n

@@ -7,7 +7,7 @@ from unittest import mock
 
 from tests.base import DataTest
 from ozondata import config, db, events, mart, runner, scheduler, shops
-from ozondata.collectors import analytics, fbo_report, orders, util
+from ozondata.collectors import ads, analytics, fbo_report, orders, util
 from ozondata.collectors import supply as supply_col
 from ozondata.http import Stopped
 from ozondata.mock import MockOzon, supply_order
@@ -109,7 +109,7 @@ class HourlyTest(DataTest):
         return [c.args[1:3] for c in p.call_args_list]
 
     def test_old_cancel_reaches_mart(self):
-        """Отмена и выплата по заказу трёхнедельной давности попадают в витрину в тот же час — и только этим днём."""
+        """Отмену старше недели ежечасный сбор не видит, её приносит сбор за 30 дней — и в витрине меняется только этот день."""
         self.hourly()
         edge = (config.now_msk().date() - timedelta(days=int(config.settings()["history_days"]))).isoformat()
         r = db.rows("""SELECT * FROM hist_posting_item WHERE scheme='FBO' AND date_msk<? AND date_msk>=date(?,'-10 day')
@@ -120,9 +120,30 @@ class HourlyTest(DataTest):
                              (r["posting_number"], r["sku"]))
         mart.rebuild("M1", r["date_msk"], r["date_msk"])
         self.assertNotEqual(dump("mart_daily_sku"), good)
+        self.hourly("postings")
+        self.assertNotEqual(dump("mart_daily_sku"), good)
+        # утренний сбор не прошёл: 30 дней загрузит ближайший ежечасный
+        ads.mark_deep("M1", "postings_wide", config.iso(config.now_utc() - timedelta(hours=orders.WIDE_EVERY_H + 1)))
         spans = self.hourly("postings")
+        self.assertTrue(orders.wide_recent("M1"))
         self.assertIn((r["date_msk"], r["date_msk"]), [s for s in spans if s[0] < edge])
         self.assertEqual(dump("mart_daily_sku"), good)
+
+    def test_orders_period(self):
+        """Ежечасно — неделя четырьмя кусками; полный сбор и сбор перед выгрузкой — 30 дней."""
+        def asked(**kw):
+            seen = set()
+            with mock.patch.object(orders, "_pages", side_effect=lambda ctx, path, a, b: seen.add((a, b)) or iter(())):
+                runner.run("M1", "postings", opener=MockOzon(), sleep=lambda s: None, **kw)
+            days = (config.now_utc().date() - datetime.fromisoformat(min(seen)[0][:10]).date()).days
+            return days, len(seen)
+        self.assertEqual(asked(schedule="refresh"), (8, 4))
+        self.assertEqual(asked(schedule="daily"), (31, 4))
+        self.assertEqual(asked(trigger="export", extra={"export": True}), (31, 4))
+        with mock.patch.object(orders, "_pages", side_effect=RuntimeError("обрыв")):       # неудача полного не считается
+            ads.mark_deep("M1", "postings_wide", "2020-01-01T00:00:00Z")
+            runner.run("M1", "postings", schedule="daily", opener=MockOzon(), sleep=lambda s: None)
+        self.assertEqual(asked(schedule="refresh"), (31, 4))
 
     def test_changes_wait_for_next_mart(self):
         """Сбор без витрины (для «Цен», выгрузки или остановленный) не теряет изменившиеся дни: их досчитает следующий."""
