@@ -6,6 +6,9 @@
   (+ необязательный truststore). Parquet и XLSX — свои писатели (`ozondata/parquet.py`, `ozondata/xlsx.py`).
 - Интерфейс в стиле программ «Поставки»/rFBS: `static/` (одна страница без библиотек), сервер —
   `ozondata/server.py` (ThreadingHTTPServer), расписание — `ozondata/scheduler.py` (без cron).
+- Внешний экран iPhone Duo (466×678): справа система держит полосу 84 px (`env(safe-area-inset-right)`; вырез, часы, заряд — до ~250 px сверху).
+  `static/duo.js` + `static/duo.css` — одинаковые в пяти программах (правишь — копируй во все): `html.duo-in` — полоса есть, содержимое левее;
+  `html.duo` — в приложении с экрана «Домой» вкладки `.tabs [data-tab]` стоят кнопками в полосе. Новая вкладка — добавить значок в `ICON`. Всё с `position: fixed` — отступ `--duo-r`.
 - Мобильная версия (телефон и iPhone Duo: 382 / 669 / 951 px): `static/mobile.js` + `static/mobile.css` — общие для «Поставок», «Статистики» и «Характеристик» (правишь `mobile.js` — меняй во всех трёх). Пояснения под «?», настройки свёрнуты (`window.M_CFG` в index.html), вторичные поля строк — `tr[data-mk]` + `.m-row-btn`. Новые второстепенные поля и длинные тексты на телефоне не показывать сразу.
 - Ключи — только в `DATA_DIR/shops.json` (вводятся в «Настройках»). `data/`, `.env` в git не попадают.
 - Новая таблица = запись в `db.TABLES` (это и словарь данных: `python -m ozondata dictionary`).
