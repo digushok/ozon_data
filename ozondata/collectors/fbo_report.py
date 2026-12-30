@@ -60,10 +60,15 @@ def parse_csv(shop, data, seen_at=None):
     sample = text[:4096]
     delim = ";" if sample.count(";") >= sample.count(",") else ","
     out = {}
-    for row in csv.DictReader(io.StringIO(text), delimiter=delim):
-        r = {"shop": shop}
-        for col, f in COLS.items():
-            v = (row.get(col) or "").strip()
+    reader = csv.reader(io.StringIO(text), delimiter=delim)
+    positions = {col: i for i, col in enumerate(next(reader, []))}
+    fields = [(positions[col], f) for col, f in COLS.items() if col in positions]
+    template = dict.fromkeys(COLS.values())
+    template["shop"] = shop
+    for row in reader:
+        r = template.copy()
+        for i, f in fields:
+            v = row[i].strip() if i < len(row) else ""
             r[f] = _num(v) if f in NUM else (v or None)
         r["sku"] = intv(r["sku"])
         if not r["posting_number"] or not r["sku"]:

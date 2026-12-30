@@ -99,6 +99,7 @@ def msk(t):
     return datetime.fromtimestamp(t, MSK).strftime("%Y-%m-%d %H:%M")
 
 
+@lru_cache(maxsize=2048)
 def msk_to_ts(s):
     """'2026-12-01 10:30' / '2026-12-01T10:30' / '2026-12-01' по Москве → секунды."""
     s = str(s).replace("T", " ").strip()
@@ -330,7 +331,7 @@ def detect_actions(f):
         cur = {}
         for r in lst:
             cur.setdefault(r["sku"], set()).add(r["action_id"])
-        t = min(ts(r["collected_at"]) or msk_to_ts(d) for r in lst)
+        t = min(ts(s) or msk_to_ts(d) for s in {r["collected_at"] for r in lst})
         if prev is not None and len(cur) >= len(prev) * 0.3:
             for sku in set(cur) | set(prev):
                 for aid in cur.get(sku, set()) - prev.get(sku, set()):
@@ -416,13 +417,16 @@ def detect_ads(f):
                           a, b, scope="shop", precision="day", key_time=r["date_msk"])
         last[r["campaign_id"]] = r
     # ставки по товарам (снимок раз в день)
-    bids = db.stream("""SELECT * FROM snap_ad_bid WHERE shop=? ORDER BY snapshot_at""", (f.shop,))
+    bids = db.stream("""SELECT campaign_id, sku, snapshot_at, bid_changed_at, payment, bid, enabled, target_cir
+                        FROM snap_ad_bid WHERE shop=? ORDER BY snapshot_at""", (f.shop,))
     last = {}
     for r in bids:
         k = (r["campaign_id"], r["sku"])
         p = last.get(k)
         last[k] = r
         if p is None:
+            continue
+        if (p["bid"], p["enabled"], p["target_cir"]) == (r["bid"], r["enabled"], r["target_cir"]):
             continue
         t1, tp = ts(r["snapshot_at"]), ts(p["snapshot_at"])
         t = t1

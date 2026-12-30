@@ -4,6 +4,7 @@
 для upsert, фильтр периода при выгрузке и docs/03_data_dictionary.md.
 """
 from contextlib import contextmanager
+from operator import itemgetter
 import sqlite3
 import threading
 
@@ -383,7 +384,7 @@ TABLES = [
         ("returns_in", "INTEGER", "В процессе возврата от покупателей, шт"),
         ("not_sold", "INTEGER", "Снято с продажи, шт"), ("other", "INTEGER", "Прочее, шт"),
         ("raw_id", "INTEGER", "Сырой ответ (raw_responses.id)"),
-    ], period="at", note="snap_stock_cluster хранит один снимок в день, здесь — все, вместе со сборами по просьбе вкладки "
+    ], period="at", indexes=[("shop", "raw_id")], note="snap_stock_cluster хранит один снимок в день, здесь — все, вместе со сборами по просьбе вкладки "
                          "«Цены» «Поставок». Нет строки — Озон в этом ответе о товаре промолчал."),
     T("hist_local_sale", "Локальность продаж по товарам и кластерам доставки, по дням", "history",
       "/v1/analytics/local-sale/items-clusters/info", ["shop", "date_msk", "sku", "cluster_to_id"], [
@@ -1394,6 +1395,11 @@ def init(c):
         if t["period"] and "shop" in [x[0] for x in t["columns"]]:
             c.execute("CREATE INDEX IF NOT EXISTS ix_%s_period ON %s (shop, %s)"
                       % (t["name"], t["name"], t["period"]))
+    # Старые записи rFBS удаляются после сбора. Обычно эти индексы пусты.
+    c.execute("CREATE INDEX IF NOT EXISTS ix_rfbs_items ON hist_posting_item(shop,sku) WHERE scheme='rFBS'")
+    c.execute("CREATE INDEX IF NOT EXISTS ix_rfbs_heads ON hist_posting(shop) WHERE scheme='rFBS'")
+    c.execute("""CREATE INDEX IF NOT EXISTS ix_rfbs_returns ON hist_return(shop)
+                 WHERE UPPER(COALESCE(schema,''))='RFBS'""")
 
 
 KEEP_ON_UPDATE = ("first_seen_at",)
@@ -1408,23 +1414,30 @@ def upsert(table, rows, c=None):
     t = TABLE_BY_NAME[table]
     names = [x[0] for x in t["columns"]]
     stamp = config.iso(config.now_utc())
+    first_seen = "first_seen_at" in names
     for r in rows:
         r.setdefault("collected_at", stamp)
-        if "first_seen_at" in names:
+        if first_seen:
             r.setdefault("first_seen_at", stamp)
     cols = [n for n in names if any(n in r for r in rows)]
     upd = [n for n in cols if n not in t["key"] and n not in KEEP_ON_UPDATE]
-    sql = "INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO %s" % (
-        table, ", ".join(cols), ", ".join("?" * len(cols)), ", ".join(t["key"]),
+    sql = "INSERT INTO %s (%s) VALUES %%s ON CONFLICT (%s) DO %s" % (
+        table, ", ".join(cols), ", ".join(t["key"]),
         ("UPDATE SET " + ", ".join(("%s=COALESCE(%s.%s, excluded.%s)" % (n, table, n, n)) if n in KEEP_FIRST_SET
                                    else "%s=excluded.%s" % (n, n) for n in upd)) if upd else "NOTHING")
-    def values():
-        for i, r in enumerate(rows):
-            if i % 256 == 0:
-                checkpoint()
-            yield tuple(r.get(n) for n in cols)
+    # Один и тот же запрос на пачку. Ограничиваем размер и число параметров в кэше SQLite.
+    marks = "(" + ",".join("?" * len(cols)) + ")"
+    size = max(1, min(64, min(2048, c.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)) // len(cols)))
+    full = len(rows) // size * size
     with transaction(c):
-        c.executemany(sql, values())
+        if full:
+            batch = sql % ",".join([marks] * size)
+            for i in range(0, full, size):
+                checkpoint()
+                c.execute(batch, [r.get(n) for r in rows[i:i + size] for n in cols])
+        if full < len(rows):
+            checkpoint()
+            c.executemany(sql % marks, ([r.get(n) for n in cols] for r in rows[full:]))
     return len(rows)
 
 
@@ -1434,18 +1447,21 @@ def changed(table, rows, cols):
     if not rows:
         return []
     key = TABLE_BY_NAME[table]["key"]
+    fields = list(dict.fromkeys(key + list(cols)))
+    identity = itemgetter(*key)
+    positions = [(fields.index(n), n) for n in cols]
     old, ids = {}, sorted({r[key[1]] for r in rows})
     for i in range(0, len(ids), 500):
         part = ids[i:i + 500]
-        for o in stream("SELECT %s FROM %s WHERE shop=? AND %s IN (%s)" % (
-                ", ".join(dict.fromkeys(key + list(cols))), table, key[1], ",".join("?" * len(part))),
+        for o in tuples("SELECT %s FROM %s WHERE shop=? AND %s IN (%s)" % (
+                ", ".join(fields), table, key[1], ",".join("?" * len(part))),
                 [rows[0]["shop"]] + part):
-            old[tuple(o[k] for k in key)] = o
+            old[o[:len(key)]] = o
     out = []
     for r in rows:
-        o = old.get(tuple(r[k] for k in key))
-        if o is None or any(o[n] != r.get(n) for n in cols):
-            out.append((r, o))
+        o = old.get(identity(r))
+        if o is None or any(o[i] != r.get(n) for i, n in positions):
+            out.append((r, None if o is None else dict(zip(fields, o))))
     return out
 
 

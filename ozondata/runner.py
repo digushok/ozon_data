@@ -155,6 +155,7 @@ class Ctx:
     ozon_card: object = None
     io: object = None          # сеть в дополнительных потоках блока (util.ahead); None — всё в одном потоке
     wait: object = None        # wait(блок) — дождаться другого блока этого же сбора
+    public_cards: dict = field(default_factory=dict)  # только открытые карточки, общие для магазинов запуска
 
     def step(self, done=None, total=None, text=""):
         """Ход внутри сборщика для шкалы: done из total (дней, окон отчёта) и/или подпись.
@@ -250,6 +251,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
     report = {s["code"]: [] for s in targets}
     mart_from = {}
     ctxs = {}
+    public_cards = {}
     # «тот же сбор» — с теми же параметрами; перед выгрузкой блоки собираются так же полно, как обычно
     sig = json.dumps({k: v for k, v in extra.items() if k not in ("export", "mart")}, sort_keys=True, default=str)
     # В Windows monotonic() может дать одну отметку двум последовательным запускам.
@@ -453,7 +455,7 @@ def _run(shop_arg, what, trigger, slot, schedule, opener, sleep, extra, keys):
         code = shop["code"]
         pk = keys[code] = "%s#%s" % (code, run_id)
         ctx = Ctx(shop, code, run_id, None, None, slot, config.iso(config.now_utc()),
-                  now_msk.strftime("%Y-%m-%d"), cfg, dict(extra, short=short))
+                  now_msk.strftime("%Y-%m-%d"), cfg, dict(extra, short=short), public_cards=public_cards)
         if required is None or "supply" in required:
             ctx.extra["derive"] = True
         ctx.pkey = pk

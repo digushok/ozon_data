@@ -12,7 +12,7 @@ from .. import config, db
 from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
-from .util import chunks, dumps, intv, num
+from .util import chunks, dumps, intv, num, post_batches
 
 # рейтинги, которые запрашиваем в истории всегда (плюс всё, что пришло в summary)
 KNOWN = ["rating_on_time", "rating_review_avg_score_total", "rating_ssl", "rating_on_time_supply_delivery",
@@ -95,8 +95,8 @@ def _history(ctx, days, ratings):
 def run_rating(ctx):
     summary = ctx.seller.post("/v1/rating/summary", {})
     today = ctx.date_msk
-    names = [x["rating"] for x in parse_summary(ctx.code, summary, today)
-             if x["rating"].startswith("rating_")]
+    current = parse_summary(ctx.code, summary, today)
+    names = [x["rating"] for x in current if x["rating"].startswith("rating_")]
     have = db.rows("SELECT 1 FROM hist_seller_rating WHERE shop=? AND source='history' LIMIT 1", (ctx.code,))
     days = int(ctx.settings["history_days"]) if have else FIRST_DAYS
     n = 0
@@ -104,12 +104,12 @@ def run_rating(ctx):
     for hist in _history(ctx, days, sorted(set(KNOWN) | set(names))):
         rows += parse_history(ctx.code, hist)
     # названия и группы — из summary
-    meta = {x["rating"]: x for x in parse_summary(ctx.code, summary, today)}
+    meta = {x["rating"]: x for x in current}
     for x in rows:
         m = meta.get(x["rating"]) or {}
         x.update({k: m.get(k) for k in ("name", "group_name", "value_type", "good_direction") if m.get(k)})
     n += db.upsert("hist_seller_rating", rows)
-    n += db.upsert("hist_seller_rating", parse_summary(ctx.code, summary, today))   # сегодня — текущее значение
+    n += db.upsert("hist_seller_rating", current)   # сегодня — текущее значение
     return n
 
 
@@ -119,8 +119,7 @@ def run_content(ctx):
     from .. import rfbs
     skus = rfbs.live_skus(ctx.code, ctx.date_msk)
     n = 0
-    for part in chunks(skus, 100):
-        r = ctx.seller.post("/v1/product/rating-by-sku", {"skus": [str(s) for s in part]})
+    for r in post_batches(ctx, "/v1/product/rating-by-sku", chunks(skus, 100)):
         n += db.upsert("snap_content_rating", [
             {"shop": ctx.code, "date_msk": ctx.date_msk, "sku": intv(p.get("sku")), "rating": num(p.get("rating")),
              "groups_json": dumps([{k: g.get(k) for k in ("key", "name", "rating", "weight", "improve_at_least")}

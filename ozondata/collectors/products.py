@@ -5,7 +5,7 @@ import logging
 from .. import db
 from ..http import ApiError
 from . import register
-from .util import chunks, flag, intv, num
+from .util import chunks, flag, intv, num, post_batches
 
 log = logging.getLogger("ozondata.products")
 
@@ -98,12 +98,13 @@ def load_sold_archived(ctx):
     """Архивные карточки, по которым были заказы. /v3/product/list с visibility ALL архив не отдаёт («все, кроме
     архивных»), поэтому старые партии (например «1микро128») оставались без товара и без группы. /v3/product/info/list
     по SKU отдаёт и архивные — запрашиваем только SKU из заказов, которых нет в справочнике."""
-    miss = [r["sku"] for r in db.rows("""SELECT DISTINCT i.sku FROM hist_posting_item i WHERE i.shop=? AND i.sku IS NOT NULL
-                                        AND NOT EXISTS (SELECT 1 FROM dim_sku s WHERE s.shop=i.shop AND s.sku=i.sku)""",
-                                     (ctx.code,))]
+    # Проверка по одному разу на SKU, даже если у него тысячи заказов.
+    miss = [s for s, in db.tuples("""SELECT sku FROM (
+                       SELECT DISTINCT sku FROM hist_posting_item WHERE shop=? AND sku IS NOT NULL
+                   ) i WHERE NOT EXISTS (SELECT 1 FROM dim_sku s WHERE s.shop=? AND s.sku=i.sku)""",
+                                 (ctx.code, ctx.code))]
     n = 0
-    for part in chunks(miss, 1000):
-        r = ctx.seller.post("/v3/product/info/list", {"sku": [str(i) for i in part]})
+    for r in post_batches(ctx, "/v3/product/info/list", chunks(miss, 1000), "sku"):
         products, skus = parse_product_info(ctx.code, r.get("items") or [])
         n += db.upsert("dim_product", products)
         db.upsert("dim_sku", skus)
@@ -118,8 +119,7 @@ def run(ctx):
     ids = [intv(x.get("product_id")) for x in list_product_ids(ctx.seller)]
     ids = [i for i in ids if i]
     n = 0
-    for part in chunks(ids, 1000):
-        r = ctx.seller.post("/v3/product/info/list", {"product_id": [str(i) for i in part]})
+    for r in post_batches(ctx, "/v3/product/info/list", chunks(ids, 1000), "product_id"):
         products, skus = parse_product_info(ctx.code, r.get("items") or [])
         n += db.upsert("dim_product", products)
         db.upsert("dim_sku", skus)

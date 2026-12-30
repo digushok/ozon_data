@@ -5,7 +5,7 @@
 """
 from .. import db
 from . import register
-from .util import chunks, dumps, flag, intv, money, num
+from .util import chunks, dumps, flag, intv, money, num, post_batches
 
 
 def parse_prices(shop, items, slot, snapshot_at, date_msk, sku_by_product=None):
@@ -98,8 +98,7 @@ def _fill_new_products(ctx, items, skus):
         return
     from .products import parse_product_info
     from .. import groups
-    for part in chunks(new, 1000):
-        r = ctx.seller.post("/v3/product/info/list", {"product_id": [str(i) for i in part]})
+    for r in post_batches(ctx, "/v3/product/info/list", chunks(new, 1000), "product_id"):
         products, sku_rows = parse_product_info(ctx.code, r.get("items") or [])
         db.upsert("dim_product", products)
         db.upsert("dim_sku", sku_rows)
@@ -108,17 +107,15 @@ def _fill_new_products(ctx, items, skus):
     groups.refresh_auto(ctx.code)
 
 
-def _keep_first_seen(shop, slot, rows):
+def _keep_first_seen(old, rows):
     """Повторный снимок в том же слоте (просьба «Цен»): цена не изменилась — время остаётся прежним, чтобы оно
     означало, когда эту цену увидели впервые. Изменилась — новое время."""
     cols = ("price", "marketing_seller_price")
-    old = {r["product_id"]: r for r in db.rows(
-        "SELECT product_id, snapshot_at, price, marketing_seller_price FROM snap_price WHERE shop=? AND slot=?",
-        (shop, slot))}
     for r in rows:
         o = old.get(r["product_id"])
         if o and o["snapshot_at"] and all(o[c] == r[c] for c in cols):
             r["snapshot_at"] = o["snapshot_at"]
+        old[r["product_id"]] = {c: r[c] for c in ("snapshot_at", *cols)}
     return rows
 
 
@@ -127,6 +124,11 @@ def _keep_first_seen(shop, slot, rows):
 def run(ctx):
     from .. import rfbs
     skus = _sku_map(ctx.code)
+    old = None
+    if ctx.extra.get("fresh"):
+        old = {r["product_id"]: r for r in db.stream(
+            "SELECT product_id, snapshot_at, price, marketing_seller_price FROM snap_price WHERE shop=? AND slot=?",
+            (ctx.code, ctx.slot))}
     n, cursor = 0, ""
     while True:
         r = ctx.seller.post("/v5/product/info/prices",
@@ -135,7 +137,7 @@ def run(ctx):
         _fill_new_products(ctx, items, skus)
         rows = rfbs.keep(ctx.code, parse_prices(ctx.code, items, ctx.slot, ctx.snapshot_at, ctx.date_msk, skus),
                          "product_id")
-        n += db.upsert("snap_price", _keep_first_seen(ctx.code, ctx.slot, rows) if ctx.extra.get("fresh") else rows)
+        n += db.upsert("snap_price", _keep_first_seen(old, rows) if old is not None else rows)
         cursor = r.get("cursor") or ""
         if not items or not cursor:
             break
@@ -150,8 +152,7 @@ def run_details(ctx):
     if not skus:
         skus = rfbs.active_skus(ctx.code, "SELECT DISTINCT sku FROM snap_price WHERE shop=? AND sku IS NOT NULL")
     n = 0
-    for part in chunks(skus, 1000):
-        r = ctx.seller.post("/v1/product/prices/details", {"skus": [str(s) for s in part]})
+    for r in post_batches(ctx, "/v1/product/prices/details", chunks(skus, 1000)):
         n += db.upsert("snap_price_details",
                        parse_price_details(ctx.code, r.get("prices") or [], ctx.slot, ctx.snapshot_at, ctx.date_msk))
     return n

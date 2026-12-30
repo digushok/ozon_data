@@ -10,7 +10,7 @@ supply_arrival   — по поставке и SKU: когда началась �
 from datetime import date, datetime, timedelta
 
 from . import config, db
-from .discount import wquant
+from .discount import wquant, wquants
 from .perfreport import ru_date
 
 LEAD_DAYS = 60
@@ -56,8 +56,9 @@ def rebuild(shop):
     lead = []
     for (cid, name), days in by.items():
         pairs = [(d, 1) for d in days]
+        p25, median, p75 = wquants(pairs, (0.25, 0.5, 0.75))
         lead.append({"shop": shop, "cluster_id": cid, "cluster_name": name, "orders": len(days),
-                     "median_days": wquant(pairs, 0.5), "p25_days": wquant(pairs, 0.25), "p75_days": wquant(pairs, 0.75),
+                     "median_days": median, "p25_days": p25, "p75_days": p75,
                      "min_days": min(days), "max_days": max(days), "window_from": since,
                      "window_to": config.now_msk().date().isoformat(), "computed_at": stamp})
     arrival = arrivals(shop, stamp)
@@ -170,7 +171,7 @@ def arrivals(shop, stamp=None):
                    [shop] + list(NOT_ARRIVED))
     rows = [r for r in rows if r["order_id"] in start]
     stock = {}
-    cl_wh = _cluster_warehouses(shop)
+    cl_wh = None
     out = []
     for r in rows:
         db.checkpoint()
@@ -187,6 +188,8 @@ def arrivals(shop, stamp=None):
              "overlap_orders": None, "computed_at": stamp}
         out.append(x)
         wh, cid = r["storage_warehouse_id"], r["cluster_id"]
+        if not wh and cid and cl_wh is None:
+            cl_wh = _cluster_warehouses(shop)
         if wh:
             whs, where, arg = [wh], "warehouse_id=?", wh
         elif cid and cl_wh.get(cid):

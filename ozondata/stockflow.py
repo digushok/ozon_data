@@ -9,7 +9,9 @@ snap_stock_cluster хранит один снимок в день, а остат
 """
 import os
 import tempfile
+from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
+from operator import itemgetter
 
 from . import config, db, raw, xlsx
 from .collectors.util import intv
@@ -52,7 +54,9 @@ def sync(shop):
         for it in (d.get("response") or {}).get("items") or []:
             sku = intv(it.get("sku"))
             if sku:
-                r = by.setdefault(sku, dict.fromkeys((k for k, _ in FIELDS), 0))
+                if sku not in by:
+                    by[sku] = {k: 0 for k, _ in FIELDS}
+                r = by[sku]
                 for k, src in FIELDS:
                     r[k] += intv(it.get(src)) or 0
         n += db.upsert("stock_log", [dict(r, shop=shop, sku=s, at=d["at"], raw_id=f["id"]) for s, r in by.items()]) \
@@ -83,14 +87,14 @@ def find_group(group, shop=None):
 def _load(shop, skus, since):
     q = ",".join("?" * len(skus))
     logs, orders, back, sup = {}, {}, {}, {}
-    for r in db.rows("SELECT * FROM stock_log WHERE shop=? AND at>=? AND sku IN (%s) ORDER BY at, raw_id" % q,
+    for r in db.stream("SELECT * FROM stock_log WHERE shop=? AND at>=? AND sku IN (%s) ORDER BY at, raw_id" % q,
                      (shop, since, *skus)):
         logs.setdefault(r["sku"], []).append(r)
-    for r in db.rows("SELECT sku, created_at, quantity, status FROM hist_posting_item WHERE shop=? AND scheme='FBO' "
+    for r in db.stream("SELECT sku, created_at, quantity, status FROM hist_posting_item WHERE shop=? AND scheme='FBO' "
                      "AND created_at>=? AND sku IN (%s)" % q, (shop, _add(since, days=-1), *skus)):
         orders.setdefault(r["sku"], []).append((config.iso(_dt(r["created_at"])), r["quantity"] or 0,
                                                 "cancel" in (r["status"] or "")))
-    for r in db.rows("SELECT sku, type, quantity, final_moment FROM hist_return WHERE shop=? AND schema='FBO' "
+    for r in db.stream("SELECT sku, type, quantity, final_moment FROM hist_return WHERE shop=? AND schema='FBO' "
                      "AND final_moment>=? AND sku IN (%s)" % q, (shop, since[:10], *skus)):
         back.setdefault(r["sku"], []).append((config.iso(_dt(r["final_moment"])), r["quantity"] or 0, r["type"]))
     for r in db.rows("SELECT i.sku, i.qty_accepted, i.qty_declared, o.accepted_at, o.order_number, o.state, a.stocked_date "
@@ -98,12 +102,21 @@ def _load(shop, skus, since):
                      "AND o.supply_id=i.supply_id LEFT JOIN supply_arrival a ON a.shop=i.shop AND a.order_id=i.order_id AND "
                      "a.supply_id=i.supply_id AND a.sku=i.sku WHERE i.shop=? AND o.accepted_at>=? AND i.sku IN (%s)" % q,
                      (shop, _add(since, days=-5), *skus)):
+        r["accepted_at"] = config.iso(_dt(r["accepted_at"]))
         sup.setdefault(r["sku"], []).append(r)
+    # У ответов разные часовые пояса. Сортируем один раз после приведения к UTC.
+    for by_sku in (orders, back):
+        for rows in by_sku.values():
+            rows.sort(key=itemgetter(0))
     return logs, orders, back, sup
 
 
 def _between(rows, a, b):
-    return [r for r in rows or [] if a < r[0] <= b]
+    """Из отсортированных по времени строк берём (a, b]."""
+    if not rows:
+        return []
+    start = bisect_right(rows, a, key=itemgetter(0))
+    return rows[start:bisect_right(rows, b, lo=start, key=itemgetter(0))]
 
 
 def flow(a, b, orders, back, sup):
@@ -112,7 +125,7 @@ def flow(a, b, orders, back, sup):
     o = _between(orders, t0, t1)
     sold, cancelled = sum(q for _, q, c in o if not c), sum(q for _, q, c in o if c)
     came = sum((r["qty_accepted"] if r["qty_accepted"] is not None else r["qty_declared"]) or 0
-               for r in sup or [] if r["accepted_at"] and t0 < config.iso(_dt(r["accepted_at"])) <= t1)
+               for r in sup or [] if r["accepted_at"] and t0 < r["accepted_at"] <= t1)
     return {"t0": t0, "t1": t1, "hours": (_dt(t1) - _dt(t0)).total_seconds() / 3600, "start": a["available"],
             "sold": sold, "end": b["available"], "came": came, "cancelled": cancelled,
             "back": b["available"] - a["available"] + sold - came,

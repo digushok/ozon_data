@@ -23,19 +23,23 @@ def refresh(shop):
     skus_of = {}
     for r in db.rows("SELECT product_id, sku FROM dim_sku WHERE shop=?", (shop,)):
         skus_of.setdefault(r["product_id"], set()).add(r["sku"])
-    ozon = {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM hist_posting_item
-                                         WHERE shop=? AND scheme IN ('FBO','FBS')""", (shop,))}
-    ozon |= {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM snap_stock_cluster WHERE shop=? AND
-                                          COALESCE(available,0)+COALESCE(valid,0)+COALESCE(transit,0)
-                                          +COALESCE(requested,0)>0""", (shop,))}
     rfbs_sold = {r["sku"] for r in db.rows("""SELECT DISTINCT sku FROM hist_posting_item
                                               WHERE shop=? AND scheme='rFBS'""", (shop,))}
+
+    def has_history(sku):
+        # История нужна только кандидатам на исключение. Останавливаемся на первом доказательстве.
+        return db.connect().execute("""SELECT 1 FROM hist_posting_item WHERE shop=? AND sku=?
+                                      AND scheme IN ('FBO','FBS')
+                                      UNION ALL SELECT 1 FROM snap_stock_cluster WHERE shop=? AND sku=?
+                                      AND COALESCE(available,0)+COALESCE(valid,0)+COALESCE(transit,0)
+                                          +COALESCE(requested,0)>0 LIMIT 1""",
+                                    (shop, sku, shop, sku)).fetchone() is not None
     out, n = [], 0
     for p in prods:
         skus = set(skus_of.get(p["product_id"], set())) | ({p["sku"]} if p["sku"] else set())
         signal = (p["stock_rfbs"] or 0) > 0 or p["rfbs_only"] == 1 or bool(skus & rfbs_sold)
-        on_ozon = (p["stock_fbo"] or 0) > 0 or (p["stock_fbs"] or 0) > 0 or bool(skus & ozon)
-        flag = 1 if signal and not on_ozon else 0
+        on_ozon = (p["stock_fbo"] or 0) > 0 or (p["stock_fbs"] or 0) > 0
+        flag = int(signal and not on_ozon and not any(has_history(s) for s in skus))
         n += flag
         if flag != p["rfbs_only"]:
             out.append({"shop": shop, "product_id": p["product_id"], "rfbs_only": flag})

@@ -9,7 +9,7 @@
 """
 from .. import db
 from . import register
-from .util import flag, intv
+from .util import ahead, flag, intv
 
 # /v1/pricing-strategy/list: документация пишет «limit от 1 до 50», но Озон 10.12.2026 на 50 вернул 400
 # «invalid Limit: value must be inside range (0, 50)» — граница не включается. Берём 20 (пример Озона) и листаем.
@@ -48,16 +48,20 @@ def run(ctx):
     sku_by_product = {x["product_id"]: x["sku"] for x in db.rows(
         "SELECT product_id, sku FROM dim_product WHERE shop=?", (ctx.code,))}
     rows = {}
-    for st in strategies(ctx):
-        if not st.get("id"):
-            continue
+
+    def products(st):
         r = ctx.seller.post("/v1/pricing-strategy/products/list", {"strategy_id": st["id"]})
-        ids = (r.get("result") or {}).get("product_id") or []
+        yield st, (r.get("result") or {}).get("product_id") or []
+
+    sources = [lambda st=s: products(st) for s in strategies(ctx) if s.get("id")]
+    for st, ids in ahead(ctx, sources, width=3, ordered=True):
         for x in parse(ctx.code, ctx.date_msk, st, ids, sku_by_product):
             # товар может оказаться в двух стратегиях (одна выключена) — включённая важнее
             have = rows.get(x["product_id"])
             if have is None or (x["enabled"] and not have["enabled"]):
                 rows[x["product_id"]] = x
     # снимок за сегодня — целиком заново: товар убрали из стратегии днём — его строки быть не должно
-    db.connect().execute("DELETE FROM snap_pricing_strategy WHERE shop=? AND date_msk=?", (ctx.code, ctx.date_msk))
-    return db.upsert("snap_pricing_strategy", rfbs.keep(ctx.code, list(rows.values()), "product_id"))
+    c = db.connect()
+    with db.transaction(c):
+        c.execute("DELETE FROM snap_pricing_strategy WHERE shop=? AND date_msk=?", (ctx.code, ctx.date_msk))
+        return db.upsert("snap_pricing_strategy", rfbs.keep(ctx.code, list(rows.values()), "product_id"))

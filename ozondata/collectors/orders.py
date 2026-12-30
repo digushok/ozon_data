@@ -97,6 +97,7 @@ def parse(shop, postings, scheme_of, paid=None):
     for p in postings:
         scheme = scheme_of(p)
         created = p.get("created_at") or p.get("in_process_at")
+        day = order_day(created)
         an = p.get("analytics_data") or {}
         fd = p.get("financial_data") or {}
         cn = p.get("cancellation") or {}
@@ -130,9 +131,9 @@ def parse(shop, postings, scheme_of, paid=None):
                 payout += num(f.get("payout")) or 0
             out.append({"shop": shop, "scheme": scheme, "posting_number": p.get("posting_number"),
                         "order_number": p.get("order_number"), "sku": sku, "offer_id": it.get("offer_id"),
-                        "name": it.get("name"), "created_at": created, "date_msk": order_day(created),
+                        "name": it.get("name"), "created_at": created, "date_msk": day,
                         "status": p.get("status"), "quantity": it.get("quantity"), "price": price,
-                        "old_price": num(f.get("old_price")),
+                        "old_price": old,
                         "customer_price": cp, "price_source": price_src,
                         "customer_price_source": cp_src,
                         "ozon_discount_pct": _pct(price, cp), "buyer_discount_pct": _pct(old, cp),
@@ -146,7 +147,7 @@ def parse(shop, postings, scheme_of, paid=None):
         heads.append({
             "shop": shop, "posting_number": p.get("posting_number"), "scheme": scheme,
             "order_id": intv(p.get("order_id")), "order_number": p.get("order_number"),
-            "created_at": created, "in_process_at": p.get("in_process_at"), "date_msk": order_day(created),
+            "created_at": created, "in_process_at": p.get("in_process_at"), "date_msk": day,
             "status": p.get("status"), "substatus": p.get("substatus"),
             "payment_type": pay, "is_ozon_bank": is_ozon_bank(pay) if pay else None,
             "is_premium": flag(an.get("is_premium")), "is_legal": flag(an.get("is_legal")),
@@ -263,8 +264,9 @@ def _save(ctx, heads, items):
             first.append(r["date_msk"])       # по кластерам витрина смотрит на 28 дней назад — поменялись и следующие дни
     dirty(ctx, days)
     mart_from(ctx, min((d for d in first if d), default=None))
-    db.upsert("hist_posting", heads)
-    return db.upsert("hist_posting_item", items)
+    with db.transaction(db.connect()):
+        db.upsert("hist_posting", heads)
+        return db.upsert("hist_posting_item", items)
 
 
 def _pages(ctx, path, since, to):

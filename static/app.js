@@ -282,13 +282,13 @@ function renderProgress() {
     $("#runNow").innerHTML = col.map(([key, p]) => {
       const code = p.shop || key.split("#")[0];
       const what = p.what && (p.what !== "all" || many[code] > 1) ? ` <span class="muted">· ${esc(GROUP_TITLES[p.what] || p.what.split(",").map((w) => COLLECTOR_TITLES[w] || w).join(", "))}</span>` : "";
-      const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(готово ${p.i} из ${p.n})</span>` : ""}`;
+      const step = p.phase === "finish" ? esc(p.step) : `<span title="${esc((p.running || []).join(", "))}">${esc(p.step)}</span>${p.n ? ` <span class="muted">(блоков готово ${p.i} из ${p.n})</span>` : ""}`;
       const left = p.left != null ? ` · осталось ~${clock(p.left)}${p.known ? "" : " (оценка: этот шаг ещё не собирался)"}` : "";
       const stopping = (d.stopping || []).includes(p.run_id);
       const stop = p.run_id == null ? "" : stopping ? `<span class="pg-x">останавливаю…</span>` : `<span class="pg-x prog-stop" data-run="${p.run_id}" title="Прервать этот сбор. Записанные данные сохранятся. Пересчёт продолжится при следующем сборе">Остановить</span>`;
-      return `<div class="pg"><div class="pg-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю сбор…" : step}</span><b class="pg-pct">${Math.floor(p.pct)}%</b>${stop}</div>
+      return `<div class="pg"><div class="pg-h"><b>${esc(shopName(code))}${what}</b><span>${stopping ? "Останавливаю сбор…" : step}</span><b class="pg-pct" title="Доля общего времени сбора с учётом оставшихся расчётов">${Math.floor(p.pct)}%</b>${stop}</div>
         ${pbar(p.pct)}
-        <div class="pg-t">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов к Озону: ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
+        <div class="pg-t">${p.detail ? esc(p.detail) + " · " : ""}прошло ${clock(p.elapsed)}${left}${p.requests != null ? ` · запросов за весь сбор ${p.requests.toLocaleString("ru-RU")}` : ""}${p.slow ? " · шаг идёт дольше обычного" : ""}</div></div>`;
     }).join("");
   } else if (!S.busy) $("#runNow").innerHTML = "";
   const pr = Object.entries(d.probe || {});

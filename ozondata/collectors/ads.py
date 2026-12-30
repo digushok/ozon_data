@@ -125,7 +125,7 @@ def wait_report(ctx, uuid, timeout=1200):
 
 # ---------------- кампании и расход по дням ----------------
 
-def parse_campaigns(shop, date_msk, lst):
+def parse_campaigns(shop, date_msk, lst, *, control=False):
     out = []
     for c in lst:
         out.append({
@@ -137,7 +137,7 @@ def parse_campaigns(shop, date_msk, lst):
             "weekly_budget": _rub_micro(c.get("weeklyBudget")),
             "from_date": c.get("fromDate"), "to_date": c.get("toDate"),
             "is_autocreated": 1 if c.get("isAutocreated") else 0 if c.get("isAutocreated") is not None else None,
-            "raw_json": dumps(c),
+            "raw_json": None if control else dumps(c),
         })
     return out
 
@@ -188,14 +188,16 @@ def run_today(ctx):
                      {"dateFrom": (today - timedelta(days=1)).isoformat(), "dateTo": today.isoformat()})
     rows = parse_campaign_days(ctx.code, perfreport.iter_rows(r), ["title", "views", "clicks", "expense", "avg_bid",
                                                                    "orders", "orders_money"])
-    n = db.upsert("hist_ad_campaign_day", rows)
     # ход дня: сколько потрачено к этому часу (для сравнения «к этому часу» с прошлыми днями)
     now = config.now_msk()
     snap = config.iso(config.now_utc())
-    n += db.upsert("snap_ad_spend", [{"shop": ctx.code, "snapshot_at": snap, "date_msk": r_["date_msk"],
-                                      "minute": now.hour * 60 + now.minute, "campaign_id": r_["campaign_id"],
-                                      "expense": r_.get("expense") or 0}
-                                     for r_ in rows if r_["date_msk"] == now.date().isoformat()])
+    day, minute = now.date().isoformat(), now.hour * 60 + now.minute
+    spend = [{"shop": ctx.code, "snapshot_at": snap, "date_msk": day, "minute": minute,
+              "campaign_id": row["campaign_id"], "expense": row.get("expense") or 0}
+             for row in rows if row["date_msk"] == day]
+    with db.transaction(db.connect()):
+        n = db.upsert("hist_ad_campaign_day", rows)
+        n += db.upsert("snap_ad_spend", spend)
     return n
 
 
@@ -217,13 +219,14 @@ def parse_sku_rows(shop, pairs, source, campaign=None):
 
 def _cpc_campaign_ids(ctx, d_from):
     """Кампании «оплата за клик», по которым был расход за период (экономим лимиты отчётов)."""
-    ids = {r["campaign_id"] for r in db.rows(
+    # В ad_campaigns по снимку в день. Соединение по ID размножало расход на всю историю кампании.
+    ids = [cid for cid, in db.tuples(
         """SELECT DISTINCT c.campaign_id FROM hist_ad_campaign_day c
-           JOIN ad_campaigns a ON a.shop=c.shop AND a.campaign_id=c.campaign_id
            WHERE c.shop=? AND c.date_msk>=? AND COALESCE(c.expense,0)+COALESCE(c.views,0)>0
-             AND a.adv_object_type='SKU'""", (ctx.code, d_from))}
+             AND c.campaign_id IN (SELECT campaign_id FROM ad_campaigns WHERE shop=? AND adv_object_type='SKU')
+           ORDER BY c.campaign_id""", (ctx.code, d_from, ctx.code))]
     if ids:
-        return sorted(ids)
+        return ids
     return sorted({r["campaign_id"] for r in db.rows(
         """SELECT campaign_id FROM ad_campaigns WHERE shop=? AND adv_object_type='SKU'
            AND date_msk=(SELECT MAX(date_msk) FROM ad_campaigns WHERE shop=?)
@@ -257,7 +260,7 @@ def run_cpc_sku(ctx):
             r = ctx.perf.post("/api/client/statistics/json",
                               {"campaigns": part, "dateFrom": a, "dateTo": b, "groupBy": "DATE"})
             data = wait_report(ctx, r["UUID"])
-            pairs = perfreport.decode(data)
+            pairs = perfreport.iter_report(data)
             cnt[0] += db.upsert("hist_ad_sku_day", parse_sku_rows(
                 ctx.code, pairs, "report", campaign=part[0] if len(part) == 1 else None))
     each_window(ctx, "ads_cpc_sku", one)
@@ -333,7 +336,7 @@ def run_cpo(ctx):
             try:
                 r = call()
                 data = wait_report(ctx, r["UUID"])
-                st["n"] += db.upsert("hist_ad_cpo_order", parse_cpo(ctx.code, perfreport.decode(data), report))
+                st["n"] += db.upsert("hist_ad_cpo_order", parse_cpo(ctx.code, perfreport.iter_report(data), report))
                 st["ok"] += 1
                 win_ok += 1
             except ApiError as e:
@@ -401,10 +404,22 @@ def run_bids(ctx):
     """CPC — по каждой работающей кампании «оплата за клик», CPO — общий список «оплаты за заказ».
     Ставки в Озоне меняют без истории: по ежедневным снимкам журнал событий видит, когда ставка поменялась."""
     snap = config.iso(config.now_utc())
-    ids = [r["campaign_id"] for r in db.rows(
+    ids = [cid for cid, in db.tuples(
         """SELECT campaign_id FROM ad_campaigns WHERE shop=? AND date_msk=? AND adv_object_type='SKU'
            AND state='CAMPAIGN_STATE_RUNNING'""", (ctx.code, ctx.date_msk))]
-    return read_bids(ctx, ids, snap, lambda rows: db.upsert("snap_ad_bid", rows))
+    # У небольших кампаний одна-две ставки. Не открываем транзакцию на каждую кампанию.
+    batch = []
+
+    def save(rows):
+        if rows and batch and (batch[0]["payment"] != rows[0]["payment"] or len(batch) >= 500):
+            db.upsert("snap_ad_bid", batch)
+            batch.clear()
+        batch.extend(rows)
+        return len(rows)
+
+    n = read_bids(ctx, ids, snap, save)
+    db.upsert("snap_ad_bid", batch)
+    return n
 
 
 @register(name="ad_control", title="Реклама: история настроек вместе с ценами", group="ads",
@@ -419,10 +434,11 @@ def run_control(ctx):
     if saved:
         return saved  # повтор после успешного слота не смешивает два состава кампании
     snap = config.iso(config.now_utc())
-    data = parse_campaigns(ctx.code, ctx.date_msk, campaigns(ctx))
-    ids = [r["campaign_id"] for r in data if r["adv_object_type"] == "SKU"
+    rows = parse_campaigns(ctx.code, ctx.date_msk, campaigns(ctx), control=True)
+    ids = [r["campaign_id"] for r in rows if r["adv_object_type"] == "SKU"
            and r["state"] == "CAMPAIGN_STATE_RUNNING"]
-    rows = [dict(r, sku=0, payment=r["payment_type"]) for r in data]
+    for r in rows:
+        r.update(sku=0, payment=r["payment_type"])
 
     def append(batch):
         rows.extend(batch)
