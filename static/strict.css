@@ -72,6 +72,26 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .grid th:first-child { border-left: 1px solid var(--line); border-radius: 6px 0 0 6px; }
 .grid th:last-child { border-right: 1px solid var(--line); border-radius: 0 6px 6px 0; }
 .grid thead + tbody tr:first-child td { border-top: 0; }
+/* «Финансы → По группам и товарам»: все столбцы на ширину страницы — заголовки в две строки, отступы меньше */
+#fnItems th { white-space: normal; vertical-align: bottom; letter-spacing: 0; line-height: 1.25; }
+#fnItems th, #fnItems td { padding-left: 5px; padding-right: 5px; }
+#fnItems td { font-size: 13px; }
+#fnItems td:first-child { overflow-wrap: anywhere; }
+@media (min-width: 701px) { #fnItems td:first-child { min-width: 130px; } }
+@media (min-width: 701px) and (max-width: 1040px) { #fnItems th, #fnItems td { padding-left: 3px; padding-right: 3px; font-size: 12px; } #fnItems th { font-size: 10.5px; } }
+@media (max-width: 700px) {
+  #fnItems .fn-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #fnItems { table-layout: fixed; }
+  #fnItems th { padding: 6px 2px; text-transform: none; font-weight: 600; font-size: 11.5px; }
+  #fnItems th:last-child, #fnItems td:last-child { padding-right: 2px; }
+  #fnItems td { font-size: 12.5px; }
+  #fnItems .fn-h td { padding-bottom: 0; }
+  #fnItems .fn-h td > b, #fnItems .fn-h td { font-weight: 600; }
+  #fnItems .fn-h .muted { font-weight: 400; }
+  #fnItems .fn-v td { border-top: 0; padding: 3px 2px 8px; line-height: 1.5; }
+  #fnItems .fn-v td > div:nth-child(2) { color: var(--ink2); }
+  #fnItems .fn-v td > div.neg:nth-child(2) { color: var(--err); }
+}
 .grid td { padding: 6px 8px; border-top-color: #eeeff2; }
 .grid tbody tr:hover td:not(.hm) { background: #f9f9fb; }
 

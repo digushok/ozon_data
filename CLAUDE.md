@@ -27,6 +27,8 @@
   поднять номер в `finance_precompute.signature` и `server.MART_LOGIC`. Ответ Озона по списаниям вживую не проверен.
   Отчёт во время сбора не прячем (2.13.2): `updating` в `api_finance`, день до витрины — по прошлой загрузке
   (`finance_precompute.read/not_in_mart`), `fin_days.revision` — отпечаток строк дня (не изменился — не переписывать).
+  Таблица товаров (2.16.1, `renderFnItems`): столбцы — `FN_FULL`/`FN_SHORT`, телефон — пары `FN_PAIRS`; на компьютере должна влезать
+  без прокрутки (новый столбец — проверить на 1280 px).
 - Конкуренты WB — список `dim_competitor` (ручной, карточка группы), сбор `collectors/competitors.py` через `clients.WbClient`
   (открытая карточка card.wb.ru, адрес в `config.WB_CARD_URL`, цены в копейках), расчёт по группе — `ozondata/competitors.py`.
 - Новые партии из «Характеристик Ozon» (1.23.0): `groups.apply_chars_requests` в начале `refresh_auto` читает чужой
