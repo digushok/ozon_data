@@ -80,12 +80,13 @@ class SellerClient:
 
         def keep(status, parsed, _raw, _h):
             if self.save_raw:
-                raw.save(self.code, self.api, path, body, parsed, status, self.run_id)
+                raw.save(self.code, self.api, path, body, parsed, status, self.run_id, json_bytes=_raw)
 
         _, parsed, _, _ = http.request(
             config.SELLER_BASE + path, verb,
             {"Client-Id": str(self.shop["client_id"]), "Api-Key": self.shop["api_key"]},
-            body, opener=self.opener, on_response=keep, label=path, retries=retries, sleep=self.sleep)
+            body, opener=self.opener, on_response=keep, label=path, retries=retries, sleep=self.sleep,
+            retry_429=path != "/v1/supply-order/act/product/get")  # при лимите сборщик откладывает акты
         return parsed if parsed is not None else {}
 
     def post(self, path, body=None, retries=6):
@@ -153,10 +154,8 @@ class PerformanceClient:
         http.check_stop(self.sleep)
         self.limiter.wait(path, self.sleep)
         self.counter.add()
-        captured = {}
 
         def keep(status, parsed, rawb, _h):
-            captured["raw"] = rawb
             if self.save_raw:
                 if parsed is not None and "_text" not in (parsed or {}):
                     saved = parsed
@@ -164,7 +163,8 @@ class PerformanceClient:
                     saved = {"_base64": base64.b64encode(rawb).decode()}
                 else:
                     saved = {"_text": rawb.decode("utf-8", "replace")}
-                raw.save(self.code, self.api, path, {"params": params, "body": body}, saved, status, self.run_id)
+                raw.save(self.code, self.api, path, {"params": params, "body": body}, saved, status, self.run_id,
+                         json_bytes=rawb if saved is parsed else None)
 
         _, parsed, rawb, _ = http.request(url, verb, {"Authorization": "Bearer " + self._token()}, body,
                                           opener=self.opener, on_response=keep, label=path, sleep=self.sleep)
@@ -214,7 +214,7 @@ class WbClient:
 
             def keep(status, parsed, _raw, _h, path=path):
                 if self.save_raw:
-                    raw.save(self.code, self.api, path, {"nm": list(nms)}, parsed, status, self.run_id)
+                    raw.save(self.code, self.api, path, {"nm": list(nms)}, parsed, status, self.run_id, json_bytes=_raw)
             try:
                 _, parsed, _, _ = http.request(self.url(base, nms), "GET", self.HEADERS, None, opener=self.opener,
                                                on_response=keep, label="WB " + path, retries=retries,

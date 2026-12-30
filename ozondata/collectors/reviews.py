@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from .. import config, db
 from ..perfreport import ru_date
 from . import register
-from .util import intv, mart_from
+from .util import intv, save_feedback
 
 log = logging.getLogger("ozondata.reviews")
 
@@ -82,23 +82,8 @@ def _fetch(ctx, since):
 @register(name="reviews", title="Отзывы на товары", group="reviews", kind="history", schedule="daily",
           needs="reviews", order=72, tables=["hist_review"])
 def run(ctx):
-    from .. import rfbs
     since = _since(ctx)
-    ex = rfbs.skus(ctx.code)
-    n, first = 0, None
-    for part in _fetch(ctx, since):
-        rows = rfbs.keep(ctx.code, parse(ctx.code, part), excluded=ex)
-        # счётчики накопительные: поменялась запись прошлых недель — пересчитать витрину с её дня
-        mart_from(ctx, min((x["date_msk"] for pair in db.changed("hist_review", rows, ("sku", "date_msk", "rating", "is_rating_participant"))
-                            for x in pair if x and x["date_msk"]), default=None) if since else None)
-        n += db.upsert("hist_review", rows)
-        days = [x["date_msk"] for x in rows if x["date_msk"]]
-        if days and (first is None or min(days) < first):
-            first = min(days)
-    # первая загрузка приносит отзывы за всё время — пересчитать витрину за все дни, где она уже есть
-    if since is None and first:
-        start = db.rows("SELECT MIN(date_msk) d FROM mart_daily_sku WHERE shop=?", (ctx.code,))[0]["d"]
-        start = max(first, start) if start else first
-        ctx.extra["mart_from"] = min(start, ctx.extra.get("mart_from") or start)
+    n = save_feedback(ctx, "hist_review", _fetch(ctx, since), parse,
+                      ("sku", "date_msk", "rating", "is_rating_participant"), since)
     log.info("%s: отзывов записано %d (%s)", ctx.code, n, "все" if since is None else "с " + config.iso(since))
     return n

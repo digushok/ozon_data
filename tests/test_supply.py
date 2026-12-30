@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 
 from tests.base import DataTest
-from ozondata import db, runner, supply
+from ozondata import db, progress, runner, supply
 from ozondata.mock import MockOzon, supply_order
 
 NOSLEEP = lambda s: None  # noqa: E731
@@ -153,6 +153,95 @@ class SupplyTest(DataTest):
         used = {p for p, _ in self.oz.bodies if "supply" in p}
         self.assertEqual(used, {"/v3/supply-order/list", "/v3/supply-order/get", "/v1/supply-order/bundle",
                                 "/v1/supply-order/act/product/get"})
+
+    def hourly(self):
+        self.oz.bodies.clear()
+        r = runner.run("M1", "supply_orders", schedule="refresh", opener=self.oz, sleep=NOSLEEP)
+        self.assertEqual(r["status"], "ok", r["summary"])
+        return self.oz.bodies
+
+    def test_hourly_skips_archive_and_checks_transitions(self):
+        self.assertIn("COMPLETED", self.hourly()[0][1]["filter"]["states"])  # первая загрузка полная
+        calls = self.hourly()
+        self.assertNotIn("COMPLETED", calls[0][1]["filter"]["states"])
+        self.assertEqual([p for p, _ in calls], ["/v3/supply-order/list", "/v3/supply-order/get"])
+        self.assertEqual(calls[-1][1]["order_ids"], ["1"])
+        self.assertEqual(db.rows("SELECT qty_declared FROM hist_supply_order WHERE order_id=1")[0]["qty_declared"], 60)
+        self.oz.supply_orders[1]["state"] = "COMPLETED"
+        self.oz.supply_acts[10] = self.oz.supply_acts[20]
+        self.oz.supply_orders[4] = supply_order(4, "DATA_FILLING", iso(T), 154, 501, "Склад")
+        self.hourly()
+        self.assertEqual(list(db.tuples("SELECT state,qty_accepted,is_closed FROM hist_supply_order WHERE order_id=1")),
+                         [("COMPLETED", 29, 1)])
+        self.assertEqual(self.hourly()[1][1]["order_ids"], ["4"])
+
+    def test_hourly_bundle_change_and_missing_items(self):
+        self.run_()
+        self.oz.supply_bundles["new"] = [{"sku": 9002, "quantity": 17}]
+        self.oz.supply_orders[1]["supplies"][0]["bundle_id"] = "new"
+        for _ in range(2):
+            self.assertIn("/v1/supply-order/bundle", [p for p, _ in self.hourly()])
+            self.assertEqual(list(db.tuples("SELECT sku,qty_declared FROM hist_supply_order_item WHERE order_id=1")),
+                             [(9002, 17)])
+            db.connect().execute("DELETE FROM hist_supply_order_item WHERE order_id=1")
+
+    def test_429_only_once_and_retry_next_hour(self):
+        self.oz.fail["/v1/supply-order/act/product/get"] = 429
+        self.run_()
+        self.assertEqual(self.oz.calls.count("/v1/supply-order/act/product/get"), 1)
+        del self.oz.fail["/v1/supply-order/act/product/get"]
+        self.assertIn("/v1/supply-order/act/product/get", [p for p, _ in self.hourly()])
+        self.assertEqual(list(db.tuples("SELECT qty_accepted FROM hist_supply_order WHERE order_id=2")), [(29,)])
+
+    def test_partial_act_does_not_close_order(self):
+        self.oz.supply_orders[2]["supplies"].append({"supply_id": 21, "bundle_id": "b-1-0"})
+        self.run_()
+        self.assertEqual(list(db.tuples("SELECT DISTINCT is_closed FROM hist_supply_order WHERE order_id=2")), [(0,)])
+        self.oz.supply_acts[21] = self.oz.supply_acts[20]
+        self.oz.bodies.clear()
+        self.run_()
+        self.assertEqual([b["supply_id"] for p, b in self.oz.bodies if p.endswith("/act/product/get")], [21])
+        self.assertEqual(list(db.tuples("SELECT DISTINCT is_closed FROM hist_supply_order WHERE order_id=2")), [(1,)])
+
+    def test_accepted_before_completion_needs_final_act(self):
+        order = self.oz.supply_orders[2]
+        order["state"] = "REPORTS_CONFIRMATION_AWAITING"
+        self.run_()
+        order["state"] = "COMPLETED"
+        self.oz.fail["/v1/supply-order/act/product/get"] = 429
+        self.hourly()
+        read = "SELECT qty_accepted, is_closed FROM hist_supply_order WHERE order_id=2"
+        self.assertEqual(list(db.tuples(read)), [(29, 0)])
+        self.oz.fail.clear()
+        self.oz.supply_acts[20][0]["items"][0]["fact_quantity"] = 30
+        self.hourly()
+        self.assertEqual(list(db.tuples(read)), [(30, 1)])
+
+    def test_old_empty_act_waits_for_next_check(self):
+        self.oz.supply_acts = {}
+        self.run_()
+        self.assertEqual(self.hourly()[1][1]["order_ids"], ["1"])
+        db.connect().execute("UPDATE hist_supply_order SET act_checked_at=? WHERE order_id=2",
+                             (iso(T - timedelta(days=2)),))
+        self.assertIn("/v1/supply-order/act/product/get", [p for p, _ in self.hourly()])
+
+    def test_supply_progress(self):
+        details = []
+
+        def opener(req, timeout=None):
+            details.extend(p["detail"] for p in progress.snapshot().values())
+            return self.oz(req, timeout)
+        runner.run("M1", "supply_orders", opener=opener, sleep=NOSLEEP)
+        self.assertTrue(any("Заявка 2 из 3" in d and "акт" in d for d in details), details)
+
+    def test_repeated_cursor_fails_without_replacing_items(self):
+        self.run_()
+        before = list(db.tuples("SELECT * FROM hist_supply_order_item"))
+        self.oz.supply_orders[1]["supplies"][0]["bundle_id"] = "changed"
+        self.oz._v1_supply_order_bundle = lambda *args: {"has_next": True, "last_id": "x", "items": []}
+        result = runner.run("M1", "supply_orders", opener=self.oz, sleep=NOSLEEP)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(before, list(db.tuples("SELECT * FROM hist_supply_order_item")))
 
     def test_probe_chain(self):
         """Проверка доступа проходит цепочкой: список → заявка → состав → акт (по первой заявке)."""

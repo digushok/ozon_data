@@ -12,10 +12,13 @@ import json
 import re
 import zipfile
 from datetime import datetime
+from functools import lru_cache
+from itertools import chain, islice
 
 from . import config
 
 
+@lru_cache(maxsize=1024)
 def norm_key(k):
     k = str(k).strip().lower().replace("ё", "е").replace("₽", "rub").replace("%", "pct")
     return re.sub(r"[^0-9a-zа-я]", "", k)
@@ -159,45 +162,58 @@ def iter_rows(obj, campaign=None):
                 yield from iter_rows(v, cid)
 
 
-def parse_csv(text):
+def _csv_rows(text):
     """CSV Озона: иногда перед заголовком строка с названием отчёта, в конце — «Всего»."""
     text = text.lstrip("﻿")
-    lines = text.splitlines()
-    delim = ";" if sum(l.count(";") for l in lines[:5]) >= sum(l.count(",") for l in lines[:5]) else ","
-    rows = list(csv.reader(lines, delimiter=delim))
+    lines = io.StringIO(text, newline=None)
+    sample = list(islice(lines, 5))
+    delim = ";" if sum(l.count(";") for l in sample) >= sum(l.count(",") for l in sample) else ","
+    lines.seek(0)
+    reader = csv.reader((line.rstrip("\n") for line in lines), delimiter=delim)
+    rows = list(islice(reader, 10))
     hi = 0
     for i, r in enumerate(rows[:10]):
         if len([c for c in r if c.strip()]) >= 3:
             hi = i
             break
     header = [h.strip() for h in rows[hi]] if rows else []
-    out = []
-    for r in rows[hi + 1:]:
+    for r in chain(rows[hi + 1:], reader):
         if not any(c.strip() for c in r):
             continue
         first = (r[0] if r else "").strip().lower()
         if first.startswith(("всего", "итого", "total")):
             continue
-        out.append(dict(zip(header, r)))
-    return out
+        yield dict(zip(header, r))
+
+
+def parse_csv(text):
+    return list(_csv_rows(text))
+
+
+def iter_report(data):
+    """Поток строк отчёта. Для ZIP в памяти только один вложенный файл."""
+    if not data:
+        return
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for name in z.namelist():
+                cid = re.match(r"(\d+)", name.rsplit("/", 1)[-1])
+                for c, r in iter_report(z.read(name)):
+                    yield c or (cid.group(1) if cid else None), r
+        return
+    text = data.decode("utf-8-sig", "replace").strip()
+    if text[:1] in "{[":
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            pass
+        else:
+            yield from iter_rows(obj)
+            return
+    for row in _csv_rows(text):
+        yield None, row
 
 
 def decode(data):
     """Байты отчёта → список (id кампании, строка)."""
-    if not data:
-        return []
-    if data[:2] == b"PK":
-        res = []
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            for name in z.namelist():
-                cid = re.match(r"(\d+)", name.rsplit("/", 1)[-1])
-                part = decode(z.read(name))
-                res += [(c or (cid.group(1) if cid else None), r) for c, r in part]
-        return res
-    text = data.decode("utf-8-sig", "replace").strip()
-    if text[:1] in "{[":
-        try:
-            return list(iter_rows(json.loads(text)))
-        except ValueError:
-            pass
-    return [(None, r) for r in parse_csv(text)]
+    return list(iter_report(data))

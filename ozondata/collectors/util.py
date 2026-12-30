@@ -67,17 +67,40 @@ def dirty(ctx, days):
     ctx.extra.setdefault("mart_days", set()).update(d for d in days if d)
 
 
+def save_feedback(ctx, table, pages, parse, cols, since):
+    """Отзывы и вопросы. При первом сборе нужен первый день, при повторном — изменения счётчиков."""
+    from .. import db, rfbs
+    excluded = rfbs.skus(ctx.code)
+    n, first = 0, None
+    for page in pages:
+        rows = rfbs.keep(ctx.code, parse(ctx.code, page), excluded=excluded)
+        if since is None:
+            day = min((r["date_msk"] for r in rows if r["date_msk"]), default=None)
+            if day and (not first or day < first):
+                first = day
+        else:
+            changed = db.changed(table, rows, cols)
+            mart_from(ctx, min((x["date_msk"] for pair in changed for x in pair if x and x["date_msk"]),
+                               default=None))
+        n += db.upsert(table, rows)
+    if first:
+        start = db.rows("SELECT MIN(date_msk) d FROM mart_daily_sku WHERE shop=?", (ctx.code,))[0]["d"]
+        mart_from(ctx, max(first, start) if start else first)
+    return n
+
+
 def mart_from(ctx, day):
     """Витрину пересчитать с этого дня и до сегодня."""
     if day:
         ctx.extra["mart_from"] = min(day, ctx.extra.get("mart_from") or day)
 
 
-def ahead(ctx, sources, width=4):
+def ahead(ctx, sources, width=4, *, ordered=False):
     """Ответы Озона по нескольким кускам периода сразу: sources — функции-генераторы, каждая идёт по своим страницам.
 
     Запросы — в width потоках (лимит запросов общий на ключ), а разбор и запись в базу остаются в потоке сборщика.
-    Очередь короткая: если база не успевает, загрузка ждёт. Порядок кусков не гарантируется.
+    Очередь короткая: если база не успевает, загрузка ждёт. ordered — отдать куски в исходном порядке
+    (важно для начислений и когда один товар может встретиться в нескольких ответах).
     Без ctx.io (проба, тесты метода) — по очереди в этом же потоке."""
     io = getattr(ctx, "io", None)
     if io is None or len(sources) < 2:
@@ -85,16 +108,24 @@ def ahead(ctx, sources, width=4):
             yield from s()
         return
     from .. import db
-    todo, out, stop = deque(sources), queue.Queue(maxsize=width * 2), threading.Event()
+    width = min(width, len(sources))
+    stop = threading.Event()
+    if ordered:
+        # Каждый поток имеет место для следующей страницы, даже если прочие уже заполнили свои очереди.
+        worklists = [deque(sources[i::width]) for i in range(width)]
+        queues = [queue.Queue(maxsize=1) for _ in range(width)]
+    else:
+        worklists = [deque(sources)] * width
+        queues = [queue.Queue(maxsize=width * 2)] * width
 
-    def put(kind, value):
+    def put(out, kind, value):
         while not stop.is_set():
             try:
                 return out.put((kind, value), timeout=.1)
             except queue.Full:
                 pass
 
-    def work():
+    def work(todo, out):
         try:
             with io():
                 while todo and not stop.is_set():
@@ -103,33 +134,45 @@ def ahead(ctx, sources, width=4):
                     except IndexError:
                         break
                     for x in s():
-                        put("item", x)
+                        put(out, "item", x)
                         if stop.is_set():
                             break
-            put("end", None)
+                    if ordered and todo:
+                        put(out, "next", None)
+            put(out, "end", None)
         except BaseException as e:             # и «Остановить» тоже: решает поток сборщика
-            put("error", e)
+            put(out, "error", e)
         finally:
             db.close_all()
-    threads = [threading.Thread(target=work, daemon=True, name=threading.current_thread().name)
-               for _ in range(min(width, len(sources)))]
+    threads = [threading.Thread(target=work, args=pair, daemon=True, name=threading.current_thread().name)
+               for pair in zip(worklists, queues)]
     for t in threads:
         t.start()
-    left = len(threads)
+    left, lane = len(threads), 0
     try:
         while left:
             db.checkpoint()
             try:
-                kind, x = out.get(timeout=.1)
+                kind, x = queues[lane].get(timeout=.1)
             except queue.Empty:
                 continue
             if kind == "error":
                 raise x
-            if kind == "end":
-                left -= 1
+            if kind in ("next", "end"):
+                lane = (lane + 1) % width
+                if kind == "end":
+                    left -= 1
             else:
                 yield x
     finally:
         stop.set()
         for t in threads:
             t.join()
+
+
+def post_batches(ctx, path, parts, field="skus"):
+    """Независимые пачки SKU/товаров. Строки пишутся в порядке исходного списка."""
+    def fetch(part):
+        yield ctx.seller.post(path, {field: [str(s) for s in part]})
+
+    return ahead(ctx, [lambda part=p: fetch(part) for p in parts], width=3, ordered=True)

@@ -8,7 +8,7 @@
 import logging
 import threading
 
-from .. import competitors, config, db
+from .. import competitors, db
 from ..http import ApiError
 from . import register
 from .util import chunks, step
@@ -16,24 +16,33 @@ from .util import chunks, step
 log = logging.getLogger(__name__)
 BATCH = 20
 
-_cache = {}               # (база, run_id) → {nm_id: товар | None (нет карточки) | ApiError}
 _cache_lock = threading.Lock()
+_ozon_lock = threading.Lock()
 
 
-def fetch(wb, run_id, nms, prefetch=()):
+def fetch(ctx, nms):
     """Карточки WB по nm_id с общим на запуск кэшем. → {nm: товар | None | ApiError}."""
-    run_id = (config.DB_PATH, run_id)       # номер запуска — в пределах своей базы
     with db.heavy(_cache_lock):       # магазины собираются параллельно — один запрос за раз и без повторов
-        for old in [k for k in _cache if k != run_id]:
-            _cache.pop(old, None)
-        got = _cache.setdefault(run_id, {})
-        need = [n for n in dict.fromkeys(list(nms) + list(prefetch)) if n not in got]
+        cache = getattr(ctx, "public_cards", {})
+        got = cache.get("wb")
+        need = list(nms)
+        if got is None:
+            got = cache["wb"] = {}
+            # Весь список соседних магазинов читаем один раз на запуск.
+            run = db.rows("SELECT shops FROM runs WHERE run_id=?", (ctx.run_id,))
+            codes = (run[0]["shops"] or "").split(",") if run else []
+            others = [s for s in codes if s and s != ctx.code]
+            for shops in chunks(others, 500):
+                need.extend(n for n, in db.tuples(
+                    """SELECT DISTINCT article FROM dim_competitor WHERE shop IN (%s)
+                       AND marketplace='wb' AND COALESCE(active,1)=1""" % ",".join("?" * len(shops)), shops))
+        need = [n for n in dict.fromkeys(need) if n not in got]
         for part in chunks(need, BATCH):
             try:
                 found = {}
-                for p in wb.detail(part):
+                for p in ctx.wb.detail(part):
                     if p.get("id") is not None:
-                        found[str(p["id"])] = p
+                        found[str(p["id"])] = competitors.parse_wb(p)
                 for n in part:
                     got[n] = found.get(n)
             except ApiError as e:
@@ -49,11 +58,7 @@ def run_competitors(ctx):
     lst = competitors.active_wb(ctx.code)
     if not lst:
         return 0
-    # сразу и артикулы других магазинов этого запуска: общие nm_id — в одной пачке, каждый один раз
-    run = db.rows("SELECT shops FROM runs WHERE run_id=?", (ctx.run_id,))
-    others = [r["article"] for code in ((run[0]["shops"] or "").split(",") if run else [])
-              if code and code != ctx.code for r in competitors.active_wb(code)]
-    res = fetch(ctx.wb, ctx.run_id, [r["article"] for r in lst], others)
+    res = fetch(ctx, [r["article"] for r in lst])
     rows, errors = [], []
     for c in lst:
         p = res.get(c["article"])
@@ -65,7 +70,7 @@ def run_competitors(ctx):
         elif p is None:
             row["status"] = "not_found"
         else:
-            row.update(competitors.parse_wb(p))
+            row.update(p)
         rows.append(row)
     n = db.upsert("snap_competitor_price", rows)
     if errors:
@@ -91,7 +96,13 @@ def run_ozon(ctx):
         if sku in cards:
             continue
         step(ctx, len(cards), total, "Карточки Ozon")
-        card = {"status": stop_reason} if stop_reason else ctx.ozon_card.detail(sku)
+        with db.heavy(_ozon_lock):
+            cache = getattr(ctx, "public_cards", {}).setdefault("ozon", {})
+            card = cache.get(sku)
+            if card is None:
+                card = {"status": stop_reason} if stop_reason else ctx.ozon_card.detail(sku)
+                if card["status"] in ("ok", "not_found", "out_of_stock"):
+                    cache[sku] = card
         if card["status"] in ("blocked", "limited"):
             stop_reason = card["status"]
         cards[sku] = card

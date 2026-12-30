@@ -6,7 +6,7 @@
 """
 from .. import db
 from . import register
-from .util import flag, intv, money, num
+from .util import ahead, flag, intv, money, num
 
 
 def _price(v):
@@ -54,17 +54,21 @@ def run(ctx):
     ex = rfbs.product_ids(ctx.code)
     sku_by_product = {x["product_id"]: x["sku"] for x in db.rows(
         "SELECT product_id, sku FROM dim_product WHERE shop=?", (ctx.code,))}
-    for a in acts:
-        if not (a["is_participating"] or a["participating_products_count"]):
-            continue
+
+    def pages(action_id):
         last = ""
         while True:
-            p = ctx.seller.post("/v2/actions/products", {"action_id": a["action_id"], "limit": 100, "last_id": last})
+            p = ctx.seller.post("/v2/actions/products", {"action_id": action_id, "limit": 100, "last_id": last})
             items = p.get("products") or []
-            n += db.upsert("snap_action_product", rfbs.keep(
-                ctx.code, parse_action_products(ctx.code, a["action_id"], items, ctx.date_msk, sku_by_product),
-                "product_id", excluded=ex))
+            yield action_id, items
             last = p.get("last_id") or ""
             if not items or not last:
                 break
+
+    sources = [lambda aid=a["action_id"]: pages(aid) for a in acts
+               if a["is_participating"] or a["participating_products_count"]]
+    for aid, items in ahead(ctx, sources, width=3, ordered=True):
+        n += db.upsert("snap_action_product", rfbs.keep(
+            ctx.code, parse_action_products(ctx.code, aid, items, ctx.date_msk, sku_by_product),
+            "product_id", excluded=ex))
     return n

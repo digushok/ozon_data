@@ -181,9 +181,9 @@ def rebuild(shop):
     manual = cfg.get("launch_dates") or {}
     rule = cfg.get("start_rule") or "action"
     snap = {}                     # SKU → дни участия в акциях Озона по снимкам
-    for r in db.rows("""SELECT DISTINCT sku, date_msk FROM snap_action_product WHERE shop=? AND sku IS NOT NULL""",
-                     (shop,)):
-        snap.setdefault(r["sku"], set()).add(r["date_msk"])
+    for sku, day in db.tuples("SELECT DISTINCT sku, date_msk FROM snap_action_product WHERE shop=? AND sku IS NOT NULL",
+                              (shop,)):
+        snap.setdefault(sku, set()).add(day)
     snap_first = db.rows("SELECT MIN(date_msk) d FROM snap_action WHERE shop=?", (shop,))[0]["d"]
     # Сортировка в SQLite. В Python хранится одна партия, а не все строки заказов.
     sql = """SELECT g.group_key, i.sku, i.created_at, i.date_msk, i.quantity q, i.price, i.actions,
@@ -228,7 +228,8 @@ def rebuild(shop):
                 continue
             it = (float(r["q"] or 1), r["price"], r["cp"])
             per_day.setdefault((n, r["date_msk"]), []).append(it)
-            per_sku.setdefault((r["sku"], n, r["date_msk"]), []).append(it)
+            if len(skus) > 1:
+                per_sku.setdefault((r["sku"], n, r["date_msk"]), []).append(it)
             if n >= 0:
                 shop_days.setdefault(n, {}).setdefault(g, []).append(it)
         for (n, d), items in per_day.items():
@@ -236,6 +237,8 @@ def rebuild(shop):
             if a and a["units"]:
                 curve.append(dict(a, shop=shop, level="group", item=g, group_key=g, day_n=n, date_msk=d,
                                   batches=1, collected_at=stamp))
+                if len(skus) == 1:
+                    curve.append(dict(curve[-1], level="sku", item=str(skus[0])))
         for (sku, n, d), items in per_sku.items():
             a = _agg(items)
             if a and a["units"]:
@@ -271,9 +274,10 @@ def rebuild(shop):
     for (t, h), lst in eff.items():
         ch = [(x["ozon_disc_change"], 1) for x in lst]
         oc = [x["orders_change_pct"] for x in lst if x["orders_change_pct"] is not None]
+        p25, mid, p75 = wquants(ch, (0.25, 0.5, 0.75))
         effects.append({"shop": shop, "type": t, "hours": h, "events": len(lst),
-                        "disc_change_median": round(wquant(ch, 0.5), 2), "disc_change_p25": round(wquant(ch, 0.25), 2),
-                        "disc_change_p75": round(wquant(ch, 0.75), 2),
+                        "disc_change_median": round(mid, 2), "disc_change_p25": round(p25, 2),
+                        "disc_change_p75": round(p75, 2),
                         "orders_change_median": round(median(oc), 1) if oc else None, "collected_at": stamp})
     c = db.connect()
     with db.transaction(c):

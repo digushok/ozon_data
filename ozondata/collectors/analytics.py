@@ -26,7 +26,7 @@ PREMIUM = BASIC + ["hits_view_search", "hits_view_pdp", "hits_view", "hits_tocar
 PAGE = 1000
 
 
-def parse(shop, data, metrics):
+def parse(shop, data, metrics, excluded=()):
     out = []
     for row in data:
         dims = row.get("dimensions") or []
@@ -36,6 +36,8 @@ def parse(shop, data, metrics):
         try:
             sku = int(dims[0].get("id"))
         except (TypeError, ValueError):
+            continue
+        if sku in excluded:
             continue
         r = {"shop": shop, "sku": sku, "date_msk": str(dims[1].get("id"))[:10], "name": dims[0].get("name")}
         for m, v in zip(metrics, vals):
@@ -86,7 +88,7 @@ def _load(ctx, metrics, d_from, d_to):
             "metrics": metrics, "limit": PAGE, "offset": offset,
             "sort": [{"key": "revenue", "order": "DESC"}]})
         data = (r.get("result") or {}).get("data") or []
-        n += db.upsert("hist_analytics_sku_day", rfbs.keep(ctx.code, parse(ctx.code, data, metrics), excluded=ex))
+        n += db.upsert("hist_analytics_sku_day", parse(ctx.code, data, metrics, ex))
         if len(data) < PAGE:
             break
         offset += PAGE

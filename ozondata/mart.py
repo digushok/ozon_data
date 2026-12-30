@@ -3,9 +3,11 @@
 Пересчитывается после каждого сбора за затронутые дни (по умолчанию — последние history_days).
 Снимки: «на конец дня» = последний снимок этой даты по Москве.
 """
+import bisect
 from collections import defaultdict
 from itertools import groupby
 from datetime import date, datetime, timedelta
+from operator import itemgetter
 
 from . import competitors, config, db
 from .discount import is_real_action
@@ -279,8 +281,10 @@ def _period(shop, date_from, date_to, history):
 
     del seller_at
     # ---- аналитика продаж ----
-    for r in db.rows("""SELECT * FROM hist_analytics_sku_day WHERE shop=? AND date_msk BETWEEN ? AND ?""",
-                     (shop, date_from, date_to)):
+    for r in db.stream("""SELECT sku, date_msk, name, revenue, ordered_units, hits_view, hits_tocart, session_view,
+                                 conv_tocart, position_category
+                          FROM hist_analytics_sku_day WHERE shop=? AND date_msk BETWEEN ? AND ?""",
+                       (shop, date_from, date_to)):
         rows[(r["sku"], r["date_msk"])].update(
             {k: r[k] for k in ("revenue", "ordered_units", "hits_view", "hits_tocart", "session_view",
                                "conv_tocart", "position_category")})
@@ -404,14 +408,14 @@ def _period(shop, date_from, date_to, history):
                       ("rating_price_green", "shop_price_green")):
         hist = db.rows("""SELECT date_msk, value FROM hist_seller_rating WHERE shop=? AND rating=? AND date_msk<=?
                           AND value IS NOT NULL ORDER BY date_msk""", (shop, name, date_to))
-        shop_vals[col] = [(h["date_msk"], h["value"]) for h in hist]
-    if any(shop_vals.values()):
-        import bisect
-        for (sku, d), r in rows.items():
-            for col, hist in shop_vals.items():
-                i = bisect.bisect_right([h[0] for h in hist], d) - 1
-                if i >= 0:
-                    r[col] = hist[i][1]
+        dates = [h["date_msk"] for h in hist]
+        for d in _days(date_from, date_to):
+            i = bisect.bisect_right(dates, d) - 1
+            if i >= 0:
+                shop_vals.setdefault(d, {})[col] = hist[i]["value"]
+    if shop_vals:
+        for (_, d), r in rows.items():
+            r.update(shop_vals.get(d, {}))
 
     has_ads = bool(ads) or bool(db.rows("SELECT 1 FROM ad_campaigns WHERE shop=? LIMIT 1", (shop,)))
     keys = set(rows) | set(ads)
@@ -524,7 +528,6 @@ def _reviews(shop, date_to, rows, history):
     в рейтинге (is_rating_participant; неизвестно — считается участвующим). Отзывы не собираются (нет подписки) —
     колонки пустые; собираются, но у товара их нет — product_reviews = 0.
     """
-    import bisect
     if "_reviews" not in history:
         history["_reviews"] = _reviews_history(shop, date_to)
     if history["_reviews"] is None:
@@ -612,7 +615,6 @@ def _cpc_search(shop, date_from, date_to, ads):
     if not camps:
         return
     dates = {k: [x[0] for x in lst] for k, lst in camps.items()}
-    import bisect
     for r in db.rows("""SELECT sku, date_msk, campaign_id, SUM(expense) e FROM hist_ad_sku_day
                         WHERE shop=? AND date_msk BETWEEN ? AND ? GROUP BY sku, date_msk, campaign_id""",
                      (shop, date_from, date_to)):
@@ -642,7 +644,6 @@ def _questions_history(shop, date_to):
 
 def _questions(shop, date_to, rows, history):
     """Вопросы покупателей на конец дня и новые за день — накопительно по дате публикации (как отзывы)."""
-    import bisect
     if "_questions" not in history:
         history["_questions"] = _questions_history(shop, date_to)
     if history["_questions"] is None:
@@ -663,7 +664,7 @@ def _orders_extra(shop, date_from, date_to, rows, schemes):
     акции и кластер известны в момент заказа, а отмена — позже."""
     ph = ",".join("?" * len(schemes))
     since = (date.fromisoformat(date_from) - timedelta(days=28)).isoformat()
-    items = db.stream("""SELECT i.sku, i.date_msk, i.posting_number, i.quantity q, i.actions, i.customer_price cp,
+    items = db.tuples("""SELECT i.sku, i.date_msk, i.posting_number, i.quantity q, i.actions, i.customer_price cp,
                               COALESCE(i.status,'') LIKE 'cancelled%%' AS c,
                               COALESCE(h.order_number, i.order_number, i.posting_number) AS ord, h.items, h.cluster_to
                        FROM hist_posting_item i
@@ -673,33 +674,38 @@ def _orders_extra(shop, date_from, date_to, rows, schemes):
     day = defaultdict(lambda: defaultdict(float))
     clusters = defaultdict(lambda: defaultdict(float))
     # Считаем все отправления одного заказа вместе. В памяти только этот заказ.
-    for _, group in groupby(items, lambda r: r["ord"]):
+    for _, group in groupby(items, itemgetter(7)):
         order = list(group)
-        heads = {r["posting_number"]: float(r["items"] or 0) for r in order}
-        multi = max(sum(float(r["q"] or 1) for r in order), sum(heads.values())) > 1
-        for it in order:
-            q = float(it["q"] or 1)
-            k = (it["sku"], it["date_msk"])
-            if it["cluster_to"]:
-                clusters[k][it["cluster_to"]] += q
-            if it["date_msk"] < date_from:
+        multi = None
+        for sku, d, _posting, qty, actions, cp, cancelled, _, count, cluster in order:
+            q = float(qty or 1)
+            k = (sku, d)
+            if cluster:
+                clusters[k][cluster] += q
+            if d < date_from:
                 continue
+            # От предыдущих 28 дней нужны только кластеры. У смешанного заказа учитываем все отправления.
+            if multi is None:
+                if len(order) == 1:
+                    multi = q > 1 or float(count or 0) > 1
+                else:
+                    heads = {r[2]: float(r[8] or 0) for r in order}
+                    multi = sum(float(r[3] or 1) for r in order) > 1 or sum(heads.values()) > 1
             a = day[k]
             a["all"] += q
-            if is_real_action(it["actions"]):
+            if is_real_action(actions):
                 a["act"] += q
             if multi:
                 a["multi"] += q
-            if not it["c"]:
+            if not cancelled:
                 a["live"] += q
-                if it["cp"] and it["cp"] > 0:
+                if cp and cp > 0:
                     a["paid"] += q
     hist = defaultdict(list)                                  # sku → дни с кластерами (для окна 28 дней)
     for (sku, d) in clusters:
         hist[sku].append(d)
     for lst in hist.values():
         lst.sort()
-    import bisect
     for k, a in day.items():
         sku, d = k
         x = rows[k]
@@ -950,19 +956,19 @@ def overview(shop, metrics, date_from, date_to, keys=None, schemes=None):
     # показатель → день → [сумма, сумма знаменателя, сколько значений]
     acc = {m: {} for m in metrics}
     seen = set()
-    for r in db.stream(q + fsql, args + fargs):
-        day = r["date_msk"]
+    positions = {col: i for i, col in enumerate(cols, 1)}
+    fields = [(acc[m], positions[agg[1]], positions[agg[2]]) if isinstance(agg, tuple)
+              else (acc[m], positions[m], None) for m, agg in defs]
+    for r in db.tuples(q + fsql, args + fargs):
+        day = r[0]
         seen.add(day)
-        for m, agg in defs:
-            if isinstance(agg, tuple):
-                num, den = r[agg[1]], r[agg[2]]
-                if num is None and den is None:
-                    continue
-            else:
-                num, den = r[m], 0
-                if num is None:
-                    continue
-            a = acc[m].setdefault(day, [0, 0, 0])
+        for by_day, i, j in fields:
+            num, den = r[i], r[j] if j else None
+            if num is None and den is None:
+                continue
+            a = by_day.get(day)
+            if a is None:
+                a = by_day[day] = [0, 0, 0]
             a[0] += num or 0
             a[1] += den or 0
             a[2] += 1

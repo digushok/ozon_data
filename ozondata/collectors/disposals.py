@@ -10,6 +10,7 @@
 import logging
 from collections import Counter
 from datetime import date, timedelta
+from operator import itemgetter
 
 from .. import config, db
 from ..http import ApiError
@@ -77,10 +78,9 @@ def _pages(ctx, schema, a, b):
 def _replace(shop, a, b, rows):
     """Заменить период. → самый ранний день, где что-то поменялось (с него пересчитать витрину)."""
     a, b = a.isoformat(), b.isoformat()
-    cols = ("sku", "posting_number", "quantity")
-    key = lambda r: (r["date_msk"], r["row_key"], tuple(r[c] for c in cols))  # noqa: E731
-    old = {key(r) for r in db.rows("SELECT * FROM hist_disposal WHERE shop=? AND date_msk BETWEEN ? AND ?",
-                                   (shop, a, b))}
+    key = itemgetter("date_msk", "row_key", "sku", "posting_number", "quantity")
+    old = set(db.tuples("""SELECT date_msk, row_key, sku, posting_number, quantity FROM hist_disposal
+                           WHERE shop=? AND date_msk BETWEEN ? AND ?""", (shop, a, b)))
     c = db.connect()
     with db.transaction(c):
         c.execute("DELETE FROM hist_disposal WHERE shop=? AND date_msk BETWEEN ? AND ?", (shop, a, b))

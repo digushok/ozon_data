@@ -279,7 +279,7 @@ def _message(body):
 
 
 def request(url, method="POST", headers=None, body=None, timeout=90, retries=6,
-            sleep=time.sleep, opener=None, on_response=None, label=""):
+            sleep=time.sleep, opener=None, on_response=None, label="", retry_429=True):
     """Запрос с повторами. Возвращает (status, parsed_body, raw_bytes, headers)."""
     data = None
     hdrs = {"Accept": "application/json", "User-Agent": "ozon-data-collector"}
@@ -314,7 +314,7 @@ def request(url, method="POST", headers=None, body=None, timeout=90, retries=6,
         if status is not None and status < 400:
             return status, parsed, raw, rh
         if status in (429, 500, 502, 503, 504) or err is not None:
-            if attempt > retries:
+            if attempt > retries or (status == 429 and not retry_429):
                 if err is not None:
                     raise ApiError(0, "нет связи: %s" % err, label)
                 raise ApiError(status, _message(parsed), label, parsed)

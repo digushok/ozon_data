@@ -9,12 +9,14 @@ import hashlib
 import json
 import logging
 import re
+from contextlib import closing
 from datetime import date, timedelta
+from functools import lru_cache
 
 from .. import config, db
 from ..http import ApiError
 from . import register
-from .util import step
+from .util import ahead, step
 
 log = logging.getLogger("ozondata.finance")
 
@@ -35,6 +37,7 @@ BUCKETS = [  # статья отчёта о прибыли по описанию
 ]
 
 
+@lru_cache(maxsize=1024)
 def bucket_of(name, description=None):
     n = " ".join(x for x in (description, name) if x).lower().strip()
     for b, rx in BUCKETS:
@@ -105,21 +108,47 @@ def load_types(ctx):
     return db.upsert("dim_accrual_type", rows)
 
 
-def _load_day(ctx, day, excluded):
+def _day_pages(ctx, day):
+    """Один курсор на день. Последний ответ или ошибка отмечают конец дня для потока записи."""
+    path = "/v1/finance/accrual/by-day"
+    body, seen = {"date": day}, set()
+    for _ in range(1000):
+        db.checkpoint()
+        try:
+            result = ctx.seller.post(path, body)
+        except ApiError as e:
+            yield day, e
+            return
+        last = result.get("last_id") or ""
+        if not last or not result.get("accruals"):
+            yield day, result
+            return
+        if last in seen:
+            yield day, ApiError(0, "Повтор страницы начислений", path)
+            return
+        seen.add(last)
+        yield day, result
+        body = {"date": day, "last_id": last}
+    yield day, ApiError(0, "Слишком много страниц начислений", path)
+
+
+def _load_day(ctx, day, excluded, pages=None):
     """Не держать в памяти все страницы дня и не занимать запись в БД в ожидании сети.
 
     Версия дня (fin_days.revision) — отпечаток его строк: Озон прислал то же самое — день не переписывается и
     отчёт за него не пересчитывается (при ежечасном сборе это почти все дни)."""
     import tempfile
     from .. import rfbs
-    last, seen, count, size, mark = "", set(), 0, 0, 0
+    count, size, mark = 0, 0, 0
+    if pages is None:
+        pages = _day_pages(ctx, day)
     with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as tmp:
-        for _ in range(1000):
+        for page_day, result in pages:
             db.checkpoint()
-            body = {"date": day}
-            if last:
-                body["last_id"] = last
-            result = ctx.seller.post("/v1/finance/accrual/by-day", body)
+            if day != page_day:
+                raise RuntimeError("Нарушен порядок страниц начислений за " + day)
+            if isinstance(result, ApiError):
+                raise result
             acc = result.get("accruals") or []
             count += len(acc)
             last = result.get("last_id") or ""
@@ -129,13 +158,10 @@ def _load_day(ctx, day, excluded):
                 mark += int.from_bytes(hashlib.sha256(json.dumps(r, sort_keys=True).encode()).digest()[:16], "big")
             if not last or not acc:
                 break
-            if last in seen:
-                raise ApiError(0, "Повтор страницы начислений", "/v1/finance/accrual/by-day")
-            seen.add(last)
             tmp.write(json.dumps(rows, ensure_ascii=False).encode("utf-8") + b"\n")
             del rows, acc, result
         else:
-            raise ApiError(0, "Слишком много страниц начислений", "/v1/finance/accrual/by-day")
+            raise RuntimeError("Оборвался поток начислений за " + day)
 
         c = db.connect()
         revision = "%x-%d-%d" % (mark % (1 << 128), size, count)
@@ -182,19 +208,22 @@ def run(ctx):
     n, earliest, errors = 0, None, []
     from .. import rfbs
     ex = rfbs.skus(ctx.code)
-    for k, day in enumerate(days):
-        step(ctx, k, len(days), "день %s (%d из %d)" % (day, k + 1, len(days)))
-        try:
-            n += _load_day(ctx, day, ex)
-        except ApiError as e:
-            if e.no_access:
-                raise
-            errors.append("%s: %s" % (day, e))
-            log.warning("%s: начисления за %s: %s", ctx.code, day, e)
-            if len(errors) >= 5 and not n:
-                break
-            continue
-        earliest = day
+    # Дни независимы. Все страницы одного дня идут подряд, свежие дни записываются первыми.
+    sources = [lambda day=d: _day_pages(ctx, day) for d in days]
+    with closing(ahead(ctx, sources, width=3, ordered=True)) as pages:
+        for k, day in enumerate(days):
+            step(ctx, k, len(days), "день %s (%d из %d)" % (day, k + 1, len(days)))
+            try:
+                n += _load_day(ctx, day, ex, pages)
+            except ApiError as e:
+                if e.no_access:
+                    raise
+                errors.append("%s: %s" % (day, e))
+                log.warning("%s: начисления за %s: %s", ctx.code, day, e)
+                if len(errors) >= 5 and not n:
+                    break
+                continue
+            earliest = day
     # После остановки не пропустить ранее записанные дни за пределами обычного окна.
     pending = db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=? AND mart_pending=1", (ctx.code,))[0]["d"]
     if pending:

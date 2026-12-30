@@ -16,7 +16,7 @@ from .. import config, db
 from ..http import ApiError
 from ..perfreport import ru_date
 from . import register
-from .util import dirty, intv, mart_from, num, step
+from .util import chunks, dirty, intv, mart_from, num, step
 
 log = logging.getLogger("ozondata.returns")
 
@@ -115,7 +115,7 @@ def run(ctx):
         start = end
     # возврат меняет заказы того дня, когда заказ сделан, — витрину пересчитать с самого раннего такого дня
     days = set()
-    for chunk in [list(postings)[i:i + 500] for i in range(0, len(postings), 500)]:
+    for chunk in chunks(postings, 500):
         days |= {r["d"] for r in db.rows("SELECT DISTINCT date_msk d FROM hist_posting_item WHERE shop=? AND "
                                          "posting_number IN (%s)" % ",".join("?" * len(chunk)), [ctx.code] + chunk)}
     days.discard(None)

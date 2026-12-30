@@ -10,7 +10,7 @@ from datetime import date, timedelta
 
 from .. import config, db, rfbs, stockflow
 from . import register
-from .util import chunks, intv, num, step
+from .util import ahead, chunks, intv, num, step
 
 LOCAL_FIRST_DAYS = 14
 _asked = {}              # (база, магазин, SKU) → когда последний раз спросили остаток, UTC (fresh.stocks_at)
@@ -92,7 +92,8 @@ def run_stocks(ctx):
         r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
         rows += parse_stocks(ctx.code, r.get("items") or [], ctx.date_msk, at)
     got = {x["sku"] for x in rows}
-    miss = sorted((expected_skus(ctx.code, ctx.date_msk) & set(skus)) - got)
+    expected = expected_skus(ctx.code, ctx.date_msk)
+    miss = sorted((expected & set(skus)) - got)
     if miss:
         for part in chunks(miss, RECHECK_CHUNK):
             r = ctx.seller.post("/v1/analytics/stocks", {"skus": [str(s) for s in part]})
@@ -102,7 +103,7 @@ def run_stocks(ctx):
                     ctx.code, len(miss), len(still), (": " + ", ".join(map(str, still[:20]))) if still else "")
     # просьба по отдельным товарам: меняются только те, по которым Озон ответил; молчит о товаре с остатком или
     # заказами — прежние строки остаются
-    drop = sorted((got | {x["sku"] for x in rows}) | (set(only) - expected_skus(ctx.code, ctx.date_msk))) if only else None
+    drop = sorted({x["sku"] for x in rows} | (set(only) - expected)) if only else None
     asked = {(config.DB_PATH, ctx.code, s): at
              for s in set(skus) | {intv(x) for x in ctx.extra.get("skus") or []}}
     if not rows and not drop:
@@ -150,18 +151,24 @@ def run_local(ctx):
     today = date.fromisoformat(ctx.date_msk)
     days = 3 if have else LOCAL_FIRST_DAYS       # Озон досчитывает доставку несколько дней
     n = 0
-    for k in range(days, 0, -1):
-        day = (today - timedelta(days=k)).isoformat()
-        step(ctx, days - k, days, "продажи по кластерам за %s" % day)
-        for part in chunks(skus, 100):
+    batches = [[str(s) for s in part] for part in chunks(skus, 100)]
+
+    def pages(k, day):
+        for part in batches:
             offset = 0
             while True:
                 r = ctx.seller.post("/v1/analytics/local-sale/items-clusters/info", {
-                    "filter": {"period": {"from": day, "to": day}, "skus": [str(s) for s in part],
+                    "filter": {"period": {"from": day, "to": day}, "skus": part,
                                "delivery_schema": "ALL"}, "limit": 1000, "offset": offset})
                 items = r.get("items") or []
-                n += db.upsert("hist_local_sale", parse_local(ctx.code, items, day))
+                yield k, day, items
                 offset += len(items)
                 if not items or offset >= int(r.get("total") or 0):
                     break
+
+    dates = [(today - timedelta(days=k)).isoformat() for k in range(days, 0, -1)]
+    sources = [lambda k=k, day=d: pages(k, day) for k, d in enumerate(dates)]
+    for k, day, items in ahead(ctx, sources, width=3, ordered=True):
+        step(ctx, k, days, "продажи по кластерам за %s" % day)
+        n += db.upsert("hist_local_sale", parse_local(ctx.code, items, day))
     return n
