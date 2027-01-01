@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from tests.base import DataTest
 
-from ozondata import config, db, finance, mart, runner, shops
+from ozondata import config, db, finance, mart, rfbs, runner, shops
 from ozondata.collectors import finance as fcol
 from ozondata.mock import MockOzon
 
@@ -89,7 +89,7 @@ class FinanceParseTest(DataTest):
 
     def test_buckets_by_description(self):
         """Озон отдаёт в name английский код, статья — по русскому описанию; реклама не уходит в «прочее»."""
-        cases = {("PayPerClick", "Оплата за клик"): "ads", ("Promotion", "Продвижение товара"): "ads",
+        cases = {("PayPerClick", "Оплата за клик"): "ads", ("X", "Продвижение с оплатой за заказ"): "ads", ("Promotion", "Продвижение товара"): "ads",
                  ("Logistic", "Логистика"): "logistics", ("ReturnFlowLogistic", "Обратная логистика"): "logistics",
                  ("Placement", "Размещение товаров на складах Ozon"): "storage",
                  ("BrandCommission", "Продвижение бренда"): "services", ("Acquiring", "Эквайринг"): "services",
@@ -398,6 +398,47 @@ class ProfitAuditTest(DataTest):
         db.connect().execute("DELETE FROM hist_accrual")
         mart.rebuild("M1", self.D, self.D)
         self.assertIsNone(self.one()["profit"])
+
+    # ---- rFBS не учитывается целиком: вместе с продажей уходит и итог начисления (2.17.2) ----
+    def api(self):
+        rf = dict(posting(2, self.SALE, None, 400), unit_number="R-1")
+        rf["posting"] = dict(rf["posting"], delivery_schema="rFBS")                 # обычный товар, но продан по rFBS
+        only = posting(3, self.SALE, None, 400)
+        only["posting"]["products"][0]["sku"] = 7009                                # товар «только rFBS»
+        mixed = {"accrual_id": 4, "accrued_category": "ITEM", "date": self.D, "item_fees": {"fees": [
+            {"sku": s, "quantity": 1, "fees": [{"type_id": 46, "accrued": R(-v)}]} for s, v in ((7001, 5), (7009, 7))]},
+            "total_amount": R(-12)}
+        return [posting(1, self.SALE, -50, 350), rf, only, mixed]
+
+    def test_total_goes_with_the_sale(self):
+        rows = rfbs.keep_accruals("M1", fcol.parse_day("M1", self.D, self.api()), {7009})
+        self.assertEqual({r["accrual_id"]: r["amount"] for r in rows if r["line"] == "total"}, {1: 350, 4: -5})
+        self.assertEqual({r["sku"] for r in rows}, {None, 7001})
+        self.assertEqual(len(rfbs.keep_accruals("M1", rows, set())), len(rows))
+
+    def test_profit_and_purge(self):
+        self.goods()
+        self.goods(sku=7009, cost=None)
+        self.load([a for a in self.api() if a["accrual_id"] != 2])
+        db.connect().execute("UPDATE dim_product SET rfbs_only=1 WHERE product_id=7009")
+        rfbs.purge("M1")                                                            # товар стал «только rFBS»
+        mart.rebuild("M1", self.D, self.D)
+        s, _, _ = self.check_sum()
+        self.assertEqual((s["payout"], s["net"]), (345, 245))                       # 350 − 5 − себестоимость 100
+        rev = db.rows("SELECT revision FROM fin_days")[0]["revision"]
+        rfbs.purge("M1")
+        self.assertEqual(db.rows("SELECT revision FROM fin_days")[0]["revision"], rev)   # убирать больше нечего
+
+    def test_old_rows_are_reloaded(self):
+        """До 2.17.2 от товара «только rFBS» оставался итог — такие дни сбор берёт заново, остальные нет."""
+        for d in (self.D, "2026-10-01", "2026-10-02"):
+            self.load([dict(a, accrual_id=int(d[8:]) * 1000 + int(d[5:7]) * 10 + i, date=d) for i, a in
+                       enumerate([self.api()[0]] + ([self.api()[2]] if d == "2026-10-01" else []))], d)
+        db.connect().execute("DELETE FROM hist_accrual WHERE date_msk='2026-10-01' AND sku=7009")
+        self.assertEqual(rfbs.recheck_accruals("M1"), 1)
+        todo = fcol.days_to_load("M1", date(2027, 1, 1), {})
+        self.assertIn("2026-10-01", todo)
+        self.assertNotIn("2026-10-02", todo)
 
 
 class DisposalCollectTest(DataTest):

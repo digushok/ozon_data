@@ -27,7 +27,7 @@ MAX_DAYS_PER_RUN = 400
 BUCKETS = [  # статья отчёта о прибыли по описанию типа начисления (первое совпадение).
     # Озон отдаёт в name английский код (PayPerClick, Logistic…), русское название — в description: смотрим оба.
     ("disposal", r"утилиз|dispos|utiliz"),
-    ("ads", r"реклам|оплата за клик|оплата за заказ|продвижение товара|продвижение в поиске|трафарет|вывод в топ|"
+    ("ads", r"реклам|оплат\w* за (?:клик|заказ)|продвижени\w* товар|продвижение в поиске|трафарет|вывод в топ|"
             r"внешнее продвижение|подключение продвижения|бренд-?полк|брендовая полка|payperclick|^promotion$"),
     ("storage", r"хранен|размещен"),
     ("bonus", r"балл|бонус|соинвест|партн[её]рск"),
@@ -152,7 +152,7 @@ def _load_day(ctx, day, excluded, pages=None):
             acc = result.get("accruals") or []
             count += len(acc)
             last = result.get("last_id") or ""
-            rows = rfbs.keep(ctx.code, parse_day(ctx.code, day, acc), excluded=excluded)
+            rows = rfbs.keep_accruals(ctx.code, parse_day(ctx.code, day, acc), excluded)
             size += len(rows)
             for r in rows:         # сумма, а не цепочка: порядок строк в ответе Озона не важен
                 mark += int.from_bytes(hashlib.sha256(json.dumps(r, sort_keys=True).encode()).digest()[:16], "big")
@@ -185,7 +185,9 @@ def days_to_load(shop, today, settings, date_from=None):
     first = date_from and date.fromisoformat(date_from[:10])
     start = first or (today - timedelta(days=FIRST_DAYS))
     start = max(start, date(2022, 1, 1))
-    have = {r["date_msk"] for r in db.rows("SELECT date_msk FROM fin_days WHERE shop=?", (shop,))}
+    from .. import rfbs
+    have = {r["date_msk"] for r in db.rows("SELECT date_msk FROM fin_days WHERE shop=? AND COALESCE(revision,'')<>?",
+                                           (shop, rfbs.RELOAD))}
     refetch = max(REFETCH_DAYS, int(settings.get("history_days") or 0))
     out, d = [], today - timedelta(days=1)
     while d >= start:
