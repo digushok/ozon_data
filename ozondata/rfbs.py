@@ -72,6 +72,74 @@ def keep(shop, rows, field="sku", excluded=None):
     return [r for r in rows if r.get(field) not in excluded]
 
 
+def keep_accruals(shop, rows, excluded=None):
+    """Начисления (строки hist_accrual) без rFBS: продажи по схеме rFBS и товары «только rFBS».
+
+    Начисление убирается целиком, вместе с итогом (line=total): итог — строка без SKU, и без этого деньги за такой
+    товар оставались в прибыли магазина «прочими услугами», без себестоимости и налога. Если в начислении есть и
+    другие товары, из итога вычитается только часть исключённых."""
+    if excluded is None:
+        excluded = skus(shop)
+    by = {}
+    for r in rows:
+        by.setdefault(r["accrual_id"], []).append(r)
+    out = []
+    for lines in by.values():
+        own = {r["sku"] for r in lines if r["sku"] is not None}
+        if any("RFBS" in (r["delivery_schema"] or "").upper() for r in lines) or (own and own <= excluded):
+            continue
+        if own & excluded:
+            from . import finance
+            minus = sum(a for s, _, a in finance.decompose(lines, {})[0] if s in excluded)
+            lines = [dict(r, amount=round(r["amount"] - minus, 2)) if r["line"] == "total" else r
+                     for r in lines if r["sku"] not in excluded]
+        out += lines
+    return out
+
+
+RELOAD = "reload"        # fin_days.revision: день надо загрузить у Озона заново
+
+
+def recheck_accruals(shop):
+    """Дни, где до 2.17.2 остались деньги rFBS, загрузить заново при следующем сборе финансов. → сколько дней.
+
+    У товаров «только rFBS» строки удалялись, а итог начисления оставался — теперь это начисление по отправлению или
+    товару из одного итога. Чьё оно, по базе уже не узнать, поэтому день запрашивается у Озона ещё раз."""
+    days = [r["d"] for r in db.rows(
+        """SELECT DISTINCT t.date_msk d FROM hist_accrual t WHERE t.shop=? AND t.line='total' AND (
+             UPPER(COALESCE(t.delivery_schema,'')) LIKE '%RFBS%' OR (t.category IN ('POSTING','ITEM') AND NOT EXISTS (
+               SELECT 1 FROM hist_accrual x WHERE x.shop=t.shop AND x.accrual_id=t.accrual_id AND x.line<>'total')))""",
+        (shop,))]
+    if days:
+        c = db.connect()
+        with db.transaction(c):
+            c.executemany("UPDATE fin_days SET revision=? WHERE shop=? AND date_msk=?",
+                          [(RELOAD, shop, d) for d in days])
+        log.info("%s: начисления за %d дн. загрузятся заново — без rFBS", shop, len(days))
+    return len(days)
+
+
+def _purge_accruals(shop, ex):
+    """Товар стал «только rFBS»: его начисления убрать вместе с деньгами в итоге. → сколько строк убрано."""
+    c, n = db.connect(), 0
+    for i in range(0, len(ex), 500):
+        part = ex[i:i + 500]
+        ids = [r["accrual_id"] for r in db.rows("SELECT DISTINCT accrual_id FROM hist_accrual WHERE shop=? AND sku IN (%s)"
+                                                % ",".join("?" * len(part)), [shop] + part)]
+        for k in range(0, len(ids), 500):
+            some = ids[k:k + 500]
+            where = "shop=? AND accrual_id IN (%s)" % ",".join("?" * len(some))
+            rows = db.rows("SELECT * FROM hist_accrual WHERE " + where, [shop] + some)
+            kept = keep_accruals(shop, rows, set(ex))
+            with db.transaction(c):
+                c.execute("DELETE FROM hist_accrual WHERE " + where, [shop] + some)
+                db.upsert("hist_accrual", kept, c)
+                c.executemany("UPDATE fin_days SET revision=lower(hex(randomblob(16))) WHERE shop=? AND date_msk=?",
+                              [(shop, d) for d in {r["date_msk"] for r in rows}])
+            n += len(rows) - len(kept)
+    return n
+
+
 def active_skus(shop, sql="SELECT DISTINCT sku FROM dim_sku WHERE shop=?"):
     """SKU магазина для запросов к Озону — без товаров «только rFBS»."""
     ex = skus(shop)
@@ -117,10 +185,7 @@ def purge(shop, tables=None):
     def run(sql, args):
         nonlocal n
         with db.transaction(c):
-            removed = c.execute(sql, args).rowcount
-            n += removed
-            if removed and sql.startswith("DELETE FROM hist_accrual "):
-                c.execute("UPDATE fin_days SET revision=lower(hex(randomblob(16))) WHERE shop=?", (shop,))
+            n += c.execute(sql, args).rowcount
     if tables is None:
         run("DELETE FROM hist_posting_item WHERE shop=? AND scheme='rFBS'", (shop,))
         run("DELETE FROM hist_posting WHERE shop=? AND scheme='rFBS'", (shop,))
@@ -133,6 +198,9 @@ def purge(shop, tables=None):
                 continue
             cols = [x[0] for x in t["columns"]]
             if t["name"] in PURGE_KEEP or "shop" not in cols:
+                continue
+            if t["name"] == "hist_accrual":
+                n += _purge_accruals(shop, ex)
                 continue
             extra = " AND source='auto'" if t["name"] == "events" else ""
             for field, ids in (("sku", ex), ("product_id", pids)):
