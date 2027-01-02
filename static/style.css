@@ -153,7 +153,10 @@ details.card[open] > summary { margin-bottom: 12px; }
 .shop-row .acts { margin-left: auto; display: flex; gap: 14px; }
 
 /* ---------- версия ---------- */
-.foot-bar { position: fixed; left: 0; right: 0; bottom: 0; height: 26px; z-index: 16; display: flex; gap: 14px; align-items: center; justify-content: center; font-size: 12px; color: var(--muted); background: rgba(245, 246, 250, .92); backdrop-filter: blur(8px); border-top: 1px solid var(--line); }
+/* строка с версией — в конце страницы, не «fixed»: Safari на iOS оставлял прибитую строку посреди экрана после прокрутки; на короткой странице она у нижнего края */
+body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+main { width: 100%; flex: 1 0 auto; }
+.foot-bar { flex: none; min-height: 26px; padding: 0 10px env(safe-area-inset-bottom); display: flex; gap: 14px; align-items: center; justify-content: center; font-size: 12px; color: var(--muted); background: rgba(245, 246, 250, .92); border-top: 1px solid var(--line); }
 .foot-bar .link { font-size: 12px; }
 .actionbar { bottom: 26px; }
 .toast { bottom: 110px; }
@@ -229,7 +232,6 @@ details.card[open] > summary { margin-bottom: 12px; }
 .preview th, .preview td { padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; text-align: left; }
 .preview th { position: sticky; top: 0; background: var(--field); font-weight: 600; }
 .summary-pre { white-space: pre-wrap; font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; font-size: 12.5px; background: #f8f8fb; padding: 10px 12px; border-radius: var(--r-sm); margin: 8px 0 0; }
-.foot-bar { bottom: 0; }
 main { padding-bottom: 60px; }
 .grid td.status { white-space: nowrap; }
 .grid tr.clickable { cursor: pointer; }
