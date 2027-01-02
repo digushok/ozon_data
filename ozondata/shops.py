@@ -5,6 +5,7 @@
 не меняется — это внутренний ключ в колонке shop всех таблиц; людям показывается только название.
 Соответствие «код → название» (без ключей API) пишется в таблицу dim_shop — её читают соседние программы.
 """
+from datetime import date
 import logging
 import os
 import re
@@ -161,9 +162,7 @@ def set_caps(code, caps):
         config.write_json(config.SHOPS_PATH, d)
 
 
-def set_tax(code, tax):
-    """Налог магазина: mode none/income/profit, rate %, min_rate % (минимальный налог с выручки), vat % (НДС),
-    base all/paid — выручка для налога с баллами Озона или без них."""
+def _tax_fields(tax):
     mode = (tax or {}).get("mode") or "none"
     if mode not in ("none", "income", "profit"):
         raise ValueError("Налог: none, income или profit")
@@ -177,12 +176,46 @@ def set_tax(code, tax):
         if not 0 <= v <= hi:
             raise ValueError("Ставка вне диапазона 0–%s %%" % hi)
         return v
-    t = {"mode": mode, "rate": num("rate", 6, 100), "min_rate": num("min_rate", 1, 100), "vat": num("vat", 0, 50),
-         "base": base}
+    return {"mode": mode, "rate": num("rate", 6, 100), "min_rate": num("min_rate", 1, 100), "vat": num("vat", 0, 50),
+            "base": base}
+
+
+def _day(v):
+    if not v:
+        return ""
+    try:
+        return date.fromisoformat(str(v)).isoformat()
+    except ValueError:
+        raise ValueError("Дата «действует с» — в виде ГГГГ-ММ-ДД")
+
+
+def set_tax(code, tax):
+    """Налог магазина: mode none/income/profit, rate %, min_rate % (минимальный налог с выручки), vat % (НДС),
+    base all/paid — выручка для налога с баллами Озона или без них.
+
+    Ставки по датам: без from меняются начальные (действуют с самого начала), с from — действующие с этого дня
+    (periods). was — прежняя дата, если её переносят; delete — убрать ставки с этой даты."""
+    tax = tax or {}
+    since, was, drop = _day(tax.get("from")), _day(tax.get("was")), _day(tax.get("delete"))
+    fields = None if drop else _tax_fields(tax)
     with _lock:
         d = _load()
         for s in d["shops"]:
             if s["code"] == code:
+                old = dict(s.get("tax") or _tax_fields({}))
+                periods = {p["from"]: p for p in old.pop("periods", None) or []}
+                if drop:
+                    periods.pop(drop, None)
+                    t = old
+                elif since:
+                    if was and was != since:
+                        periods.pop(was, None)
+                    periods[since] = dict(fields, **{"from": since})
+                    t = old
+                else:
+                    t = fields
+                if periods:
+                    t["periods"] = [periods[k] for k in sorted(periods)]
                 s["tax"] = t
                 break
         else:

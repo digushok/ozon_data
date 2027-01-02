@@ -441,6 +441,51 @@ class ProfitAuditTest(DataTest):
         self.assertNotIn("2026-10-02", todo)
 
 
+class DatedTest(ProfitAuditTest):
+    """Ставки налога «действует с»: прошлые дни считаются по прежним (2.18.0)."""
+    D2 = "2026-12-02"
+
+    def two_days(self):
+        self.goods()
+        for i, d in enumerate((self.D, self.D2)):
+            self.load([dict(posting(i + 1, self.SALE, -50, 350), date=d)], d)
+
+    def profits(self):
+        return [self.one(day=d)["profit"] for d in (self.D, self.D2)]
+
+    def report(self):
+        s = finance.summary("M1", self.D, self.D2)
+        items = finance.by_items("M1", self.D, self.D2, "sku")
+        self.assertAlmostEqual(sum(r["profit"] for r in items) + finance.outside(s, items)["profit"], s["net"], places=1)
+        return s
+
+    def test_tax_from_date(self):
+        self.two_days()
+        shops.set_tax("M1", {"mode": "income", "rate": 6})
+        shops.set_tax("M1", {"mode": "income", "rate": 10, "vat": 5, "from": self.D2})
+        mart.rebuild("M1", self.D, self.D2)
+        s = self.report()
+        self.assertEqual([self.one()["tax"], self.one(day=self.D2)["tax"]], [30, round((500 - 500 * 5 / 105) * .1, 2)])
+        self.assertEqual((s["tax"], s["vat"]), (round(30 + self.one(day=self.D2)["tax"], 2), round(500 * 5 / 105, 2)))
+        self.assertEqual([x["from"] for x in s["taxes"]], [self.D, self.D2])
+        self.assertAlmostEqual(s["net"], sum(self.profits()), places=1)
+        # начальные ставки меняются отдельно, новые с даты остаются; перенос даты и удаление
+        shops.set_tax("M1", {"mode": "income", "rate": 1})
+        t = shops.set_tax("M1", {"mode": "income", "rate": 10, "from": "2027-01-01", "was": self.D2})
+        self.assertEqual((t["rate"], [p["from"] for p in t["periods"]]), (1, ["2027-01-01"]))
+        self.assertNotIn("periods", shops.set_tax("M1", {"delete": "2027-01-01"}))
+        with self.assertRaises(ValueError):
+            shops.set_tax("M1", {"mode": "income", "from": "1 января"})
+
+    def test_minimal_tax_by_periods(self):
+        self.two_days()
+        finance.set_costs("M1", [{"sku": 7001, "cost": 1000}])
+        shops.set_tax("M1", {"mode": "profit", "rate": 15, "min_rate": 1})
+        shops.set_tax("M1", {"mode": "profit", "rate": 15, "min_rate": 3, "from": self.D2})
+        mart.rebuild("M1", self.D, self.D2)
+        self.assertEqual(self.report()["tax"], 5 + 15)
+
+
 class DisposalCollectTest(DataTest):
     def test_collect_and_replace(self):
         self.add_shops(1)
