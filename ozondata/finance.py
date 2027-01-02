@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from itertools import groupby
 import threading
 
-from . import config, db, shops
+from . import config, db, lots, shops
 
 log = logging.getLogger("ozondata.finance")
 
@@ -351,6 +351,35 @@ def clear_stale(shop, date_from, date_to, values):
                           % ", ".join(k + "=NULL" for k in MART_COLUMNS), old)
 
 
+def lot_costs(shop, date_to, base, lossy):
+    """Себестоимость по очереди поставок: (sku, день) → (всего, возвраты-потери, списанное) или None — цена неизвестна.
+    Только товары с ценой в поставке и дни с начала их очереди; очередь всегда считается с этого начала."""
+    queues = lots.lots(shop, base)
+    queues = {s: v for s, v in queues.items() if v[0] <= date_to}
+    if not queues:
+        return {}, {}
+    start = min(v[0] for v in queues.values())
+    tp = types()
+    moves = defaultdict(lambda: [0.0, 0.0, 0.0])          # продано, вернули, списано
+    skus = sorted(queues)
+    rows = db.rows("""SELECT accrual_id, date_msk, sku, quantity, kind, type_id, amount FROM hist_accrual
+                      WHERE shop=? AND sku IN (%s) AND date_msk BETWEEN ? AND ? ORDER BY date_msk, accrual_id, rowid"""
+                   % ",".join("?" * len(skus)), (shop, *skus, start, date_to))
+    for _, lines in groupby(rows, key=lambda r: (r["date_msk"], r["accrual_id"])):
+        lines = list(lines)
+        for sku, q in decompose(lines, tp)[1].items():
+            moves[(sku, lines[0]["date_msk"])][0 if q > 0 else 1] += abs(q)
+    for (sku, d), q in disposed(shop, start, date_to, lossy)[1].items():
+        if sku in queues:
+            moves[(sku, d)][2] += q
+    out = {}
+    for sku, (since, queue) in queues.items():
+        days = [(d, *moves[(s, d)]) for s, d in sorted(k for k in moves if k[0] == sku and k[1] >= since)]
+        for d, value in lots.walk(queue, days, sku in lossy).items():
+            out[(sku, d)] = value
+    return out, {s: v[0] for s, v in queues.items()}
+
+
 def mart_values(shop, date_from, date_to, ads_by_key):
     """Колонки финансов для mart_daily_sku. ads_by_key: (sku, дата) → расход на рекламу (рекламный кабинет).
 
@@ -370,6 +399,7 @@ def mart_values(shop, date_from, date_to, ads_by_key):
     cost = costs(shop)
     periods = tax_periods(shop)
     cabinet_from = _cabinet_from(shop)
+    by_lot, lot_from = lot_costs(shop, date_to, cost, lossy)
     out = {}
     for (sku, d), b in days.items():
         rev = b["revenue"]
@@ -383,6 +413,12 @@ def mart_values(shop, date_from, date_to, ads_by_key):
         lost = gone_cost.get((sku, d), 0)
         units = q + kept + lost
         cogs = units * c if c is not None else 0.0
+        back_cost, gone_money = kept * (c or 0), lost * (c or 0)
+        known = c is not None
+        if sku in lot_from and d >= lot_from[sku]:
+            value = by_lot.get((sku, d), (0.0, 0.0, 0.0))
+            known = value is not None
+            cogs, back_cost, gone_money = value or (0.0, 0.0, 0.0)
         ads = ads_by_key.get((sku, d)) or 0.0
         if not ads and (cabinet_from is None or d < cabinet_from):
             ads = -b["ads"]
@@ -397,9 +433,9 @@ def mart_values(shop, date_from, date_to, ads_by_key):
             "fin_revenue": round(rev, 2), "fin_qty": round(q, 2), "fin_commission": round(b["commission"], 2),
             "fin_logistics": round(b["logistics"], 2),
             "fin_services": round(b["bonus"] + b["storage"] + b["disposal"] + b["services"], 2), "fin_payout": round(payout, 2),
-            "cogs": round(cogs, 2), "cogs_missing_qty": round(units, 2) if c is None and units else 0,
+            "cogs": round(cogs, 2), "cogs_missing_qty": round(units, 2) if not known and units else 0,
             "fin_returned_qty": round(b["returned"], 2), "disposed_qty": round(gone.get((sku, d), 0), 2),
-            "cogs_returns": round(kept * (c or 0), 2), "cogs_disposed": round(lost * (c or 0), 2),
+            "cogs_returns": round(back_cost, 2), "cogs_disposed": round(gone_money, 2),
             "vat": round(vat, 2), "tax": round(tax, 2), "profit": round(payout - cogs - ads - vat - tax, 2)}
         out[(sku, d)]["profit_margin"] = round(out[(sku, d)]["profit"] / rev * 100, 2) if rev else None
     return out

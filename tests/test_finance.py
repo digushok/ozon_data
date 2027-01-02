@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from tests.base import DataTest
 
-from ozondata import config, db, finance, mart, rfbs, runner, shops
+from ozondata import config, db, finance, lots, mart, rfbs, runner, shops
 from ozondata.collectors import finance as fcol
 from ozondata.mock import MockOzon
 
@@ -484,6 +484,58 @@ class DatedTest(ProfitAuditTest):
         shops.set_tax("M1", {"mode": "profit", "rate": 15, "min_rate": 3, "from": self.D2})
         mart.rebuild("M1", self.D, self.D2)
         self.assertEqual(self.report()["tax"], 5 + 15)
+
+
+class SupplyCostTest(ProfitAuditTest):
+    """Себестоимость по поставкам: проданное списывается по очереди (2.19.0)."""
+    D2, D3 = "2026-12-02", "2026-12-03"
+
+    def supply(self, oid, day, qty, cost=None, state="COMPLETED"):
+        db.upsert("hist_supply_order", [{"shop": "M1", "order_id": oid, "supply_id": 1, "order_number": str(oid),
+                                         "state": state, "accepted_date": day}])
+        db.upsert("hist_supply_order_item", [{"shop": "M1", "order_id": oid, "supply_id": 1, "sku": 7001,
+                                              "qty_declared": qty, "qty_accepted": qty}])
+        if cost is not None:
+            lots.save("M1", [{"order_id": oid, "sku": 7001, "cost": cost}])
+
+    def sell(self, day, aid, back=False):
+        self.load([dict(posting(aid, self.BACK if back else self.SALE, None, -400 if back else 400), date=day,
+                        unit_number="P-%d" % aid)], day)
+
+    def cogs(self, *days):
+        mart.rebuild("M1", self.D, self.D3)
+        return [self.one(day=d)["cogs"] for d in days]
+
+    def test_queue(self):
+        self.goods(cost=100)
+        db.upsert("snap_stock_cluster", [{"shop": "M1", "date_msk": "2026-11-30", "sku": 7001, "cluster_id": 1,
+                                          "warehouse_id": 1, "available": 1}])
+        for d, aid in ((self.D, 1), (self.D2, 2), (self.D3, 3)):
+            self.sell(d, aid)
+        self.assertEqual(self.cogs(self.D, self.D2, self.D3), [100, 100, 100])     # цен в поставках нет
+        self.supply(5, self.D, 1, 200)
+        self.supply(6, self.D2, 5, 300)
+        # старый остаток (1 шт по обычной) → поставка по 200 → поставка по 300
+        self.assertEqual(self.cogs(self.D, self.D2, self.D3), [100, 200, 300])
+        finance.rebuild_mart("M1")
+        self.assertEqual(self.one(day=self.D3)["cogs"], 300)
+        o = lots.listing("M1", finance.costs("M1"))
+        self.assertEqual([(x["order_id"], x["items"][0]["used"]) for x in o], [(6, 300), (5, 200)])
+        lots.save("M1", [{"order_id": 6, "sku": 7001, "cost": ""}])               # без своей цены — как у прошлой
+        self.assertEqual(self.cogs(self.D3), [200])
+
+    def test_return_and_waiting_supply(self):
+        self.goods(cost=100)
+        self.supply(5, self.D, 1, 200)
+        self.supply(6, self.D3, 5, 300)
+        self.supply(7, self.D, 5, 900, state="IN_TRANSIT")                           # ещё не доехала
+        self.sell(self.D, 1)
+        self.sell(self.D2, 2, back=True)
+        self.sell(self.D3, 3)
+        self.assertEqual(self.cogs(self.D, self.D2, self.D3), [200, -200, 200])     # вернулась и продана снова
+        db.connect().execute("UPDATE sku_groups SET group_key='12микро'")           # у карт возврат — потеря
+        self.assertEqual(self.cogs(self.D, self.D2, self.D3), [200, 0, 300])
+        self.assertEqual(self.one(day=self.D2)["cogs_returns"], 200)
 
 
 class DisposalCollectTest(DataTest):

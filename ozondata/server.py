@@ -681,6 +681,18 @@ def api_finance_costs_save(b):
     return {"ok": True, "n": n}
 
 
+def api_finance_supplies(b):
+    from . import finance, lots
+    return {"orders": lots.listing(b["shop"], finance.costs(b["shop"]))}
+
+
+def api_finance_supplies_save(b):
+    from . import lots
+    n = lots.save(b["shop"], b.get("items") or [])
+    _fin_rebuild(b["shop"])
+    return {"ok": True, "n": n}
+
+
 def api_shop_tax(b):
     t = shops.set_tax(b["code"], b.get("tax") or {})
     _fin_rebuild(b["code"])
@@ -710,7 +722,8 @@ ROUTES = {
     "/api/discount": api_discount, "/api/discount/launch": api_discount_launch,
     "/api/derived/rebuild": api_derived_rebuild,
     "/api/finance": api_finance, "/api/finance/costs": api_finance_costs,
-    "/api/finance/costs/save": api_finance_costs_save, "/api/shop/tax": api_shop_tax,
+    "/api/finance/costs/save": api_finance_costs_save,
+    "/api/finance/supplies": api_finance_supplies, "/api/finance/supplies/save": api_finance_supplies_save, "/api/shop/tax": api_shop_tax,
     "/api/backup/info": api_backup_info, "/api/backup/start": api_backup_start,
     "/api/backup/status": api_backup_status, "/api/progress": api_progress,
     "/api/alerts": api_alerts, "/api/alerts/dismiss": api_alerts_dismiss,
