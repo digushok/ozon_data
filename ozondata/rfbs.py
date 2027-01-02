@@ -171,7 +171,7 @@ def live_skus(shop, today):
 
 # таблицы, из которых убираются строки товаров «только rFBS» (справочники товаров остаются — в них отметка;
 # себестоимость и ручные события — ввод пользователя, их не трогаем)
-PURGE_KEEP = {"dim_product", "dim_sku", "dim_cost"}
+PURGE_KEEP = {"dim_product", "dim_sku", "dim_cost", "dim_cost_supply"}
 
 
 def purge(shop, tables=None):

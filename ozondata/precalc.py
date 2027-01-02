@@ -26,7 +26,7 @@ PATHS = ["/api/analytics/meta", "/api/analytics/overview", "/api/analytics", "/a
 CHANGES = {"/api/shop/save", "/api/shop/delete", "/api/settings", "/api/groups/mode", "/api/group/set",
            "/api/group/rename", "/api/competitor/save", "/api/competitor/active", "/api/competitor/note",
            "/api/competitor/delete", "/api/event/save", "/api/event/delete", "/api/discount/launch",
-           "/api/derived/rebuild", "/api/finance/costs/save", "/api/shop/tax"}
+           "/api/derived/rebuild", "/api/finance/costs/save", "/api/finance/supplies/save", "/api/shop/tax"}
 KEEP_DAYS = 7          # запрос, который столько дней не спрашивали, больше не пересчитывается
 LIMIT = 60             # сколько разных запросов помним
 QUIET = 15             # секунд без записей в базу, прежде чем пересчитывать

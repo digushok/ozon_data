@@ -855,6 +855,15 @@ TABLES = [
         COLLECTED,
     ]),
 
+    T("dim_cost_supply", "Себестоимость по поставкам на Озон (вносится вручную во вкладке «Финансы»)", "manual",
+      "пользователь", ["shop", "order_id", "sku"], [
+        SHOP,
+        ("order_id", "INTEGER", "ID заявки на поставку (hist_supply_order.order_id)"),
+        ("sku", "INTEGER", "SKU"),
+        ("cost", "REAL", "Себестоимость одной штуки в этой поставке, ₽"),
+        COLLECTED,
+    ], note="Проданное списывается по очереди поставок (ozondata/lots.py)."),
+
     T("dim_cost_cabinet", "Себестоимость из личного кабинета Озона (net_price в ценах)", "derived",
       "программа (из snap_price.net_price, /v5/product/info/prices)", ["shop", "sku"], [
         SHOP,

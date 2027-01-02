@@ -69,6 +69,7 @@ async function loadFinance(again) {
   fnMonthOptions(FN.loadedFrom?.[code]);
   $$("#fnPeriod [data-p]").forEach(b => b.classList.toggle("on", fnRange(b.dataset.p).join() === [from, to].join()));
   if (!FN.costs && FN.costShop !== code) loadCosts();
+  if (!again && (FS.shop !== code || !FS.orders)) loadSupplies();
   if (!from || !to || from > to) {
     $("#fnPL").textContent = "Укажите период, в котором начало не позже конца.";
     return;
@@ -300,6 +301,81 @@ $("#fnPasteApply").addEventListener("click", () => {
   });
   $("#fnPasteNote").textContent = `подставлено ${ok}` + (bad.length ? `; не найдено: ${bad.slice(0, 5).join(", ")}${bad.length > 5 ? "…" : ""}` : "") + " — проверьте и нажмите «Сохранить»";
   renderCosts();
+});
+
+// ---------------- себестоимость по поставкам ----------------
+const FS = { shop: null, orders: null, edited: new Map(), limit: 15 };
+
+async function loadSupplies() {
+  const shop = FN.shop;
+  if (FS.shop !== shop) Object.assign(FS, { shop, orders: null, limit: 15 }), FS.edited.clear();
+  FS.request?.abort();
+  const request = new AbortController();
+  FS.request = request;
+  try {
+    const d = await pgWait(FS.orders ? null : "#fnSup", "Загружаем поставки", api("/api/finance/supplies", { shop }, request.signal), shopName(shop));
+    if (FN.shop !== shop || request.signal.aborted) return;
+    FS.orders = d.orders;
+    renderSupplies();
+  } catch (err) {
+    if (request.signal.aborted || FN.shop !== shop) return;
+    $("#fnSup").innerHTML = '<tbody><tr><td>Поставки не загрузились. <button class="btn soft">Повторить</button></td></tr></tbody>';
+    $("#fnSup button").onclick = loadSupplies;
+  }
+}
+
+function renderSupplies() {
+  if (!FS.orders) return;
+  const q = $("#fnSupQ").value.trim().toLowerCase();
+  const list = FS.orders.map((o) => {
+    const all = !q || String(o.number || o.order_id).toLowerCase().includes(q);
+    return { ...o, items: all ? o.items : o.items.filter((i) => [i.offer_id, i.name, String(i.sku)].some((v) => (v || "").toLowerCase().includes(q))) };
+  }).filter((o) => o.items.length);
+  $("#fnSupMore").classList.toggle("hidden", list.length <= FS.limit);
+  const key = (o, i) => `${o.order_id}:${i.sku}`;
+  const row = (o, i) => {
+    const k = key(o, i), v = FS.edited.has(k) ? FS.edited.get(k) : i.cost ?? "";
+    return `<tr><td><b>${esc(i.offer_id || i.sku)}</b> <span class="muted small">${esc(i.name || "")}</span></td><td class="r">${fmtN(i.qty)}</td>
+      <td class="r"><input class="cc sc${FS.edited.has(k) ? " ed" : ""}" data-k="${k}" inputmode="decimal" value="${esc(v)}" placeholder="${i.used != null ? fmtN(i.used) : "нет"}"></td></tr>`;
+  };
+  $("#fnSup").innerHTML = !list.length
+    ? `<tbody><tr class="empty"><td>${q ? "Ничего не найдено" : "Поставок ещё нет: «Обзор → Собрать сейчас → Заявки на поставку»"}</td></tr></tbody>`
+    : `<thead><tr><th>Товар</th><th class="r">Штук</th><th class="r">₽ за шт</th></tr></thead><tbody>` +
+      list.slice(0, FS.limit).map((o) => `<tr class="gh"><td colspan="2"><b>${o.date ? fmtDate(o.date) : "без даты"}</b> <span class="muted small">№ ${esc(o.number || o.order_id)}${o.arrived ? "" : " · ещё в пути"}</span></td>
+        <td class="r">${o.items.length > 1 ? `<input class="cg sg" data-o="${o.order_id}" inputmode="decimal" placeholder="всем">` : ""}</td></tr>` + o.items.map((i) => row(o, i)).join("")).join("") + "</tbody>";
+  suppliesButton();
+}
+
+function suppliesButton() {
+  $("#fnSupSave").disabled = !FS.edited.size;
+  $("#fnSupSave").textContent = FS.edited.size ? `Сохранить (${FS.edited.size})` : "Сохранить";
+}
+
+$("#fnSup").addEventListener("input", (e) => {
+  if (!e.target.classList.contains("sc")) return;
+  FS.edited.set(e.target.dataset.k, e.target.value.trim());
+  e.target.classList.add("ed");
+  suppliesButton();
+});
+$("#fnSup").addEventListener("change", (e) => {
+  if (!e.target.classList.contains("sg") || !e.target.value.trim()) return;
+  const o = FS.orders.find((x) => String(x.order_id) === e.target.dataset.o);
+  o.items.forEach((i) => FS.edited.set(`${o.order_id}:${i.sku}`, e.target.value.trim()));
+  renderSupplies();
+});
+$("#fnSupQ").addEventListener("input", renderSupplies);
+$("#fnSupMore").addEventListener("click", () => { FS.limit += 30; renderSupplies(); });
+$("#fnSupSave").addEventListener("click", async () => {
+  try {
+    const items = [...FS.edited.entries()].map(([k, cost]) => { const [order_id, sku] = k.split(":"); return { order_id, sku, cost }; });
+    const shop = FS.shop;
+    await api("/api/finance/supplies/save", { shop, items });
+    if (FN.shop !== shop) return;
+    FS.edited.clear();
+    toast("Цены поставок сохранены — прибыль пересчитывается");
+    await Promise.all([loadSupplies(), loadFinance()]);
+    setTimeout(() => { if (!$("#tab-finance").classList.contains("hidden")) loadFinance(); }, 4000);
+  } catch (e) { toast(e.message, true); }
 });
 
 // ---------------- период, уровень ----------------
