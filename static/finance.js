@@ -137,10 +137,11 @@ function renderFinance() {
   $("#fnKpi").innerHTML = [
     ["Продажи минус возвраты", rub(rev), `${fmtN(s.qty)} шт`],
     ["Перечислил Озон", rub(s.payout), rev ? `${fmtN(s.payout / rev * 100, 1)}% от продаж` : ""],
-    ...(t.vat ? [["Налоги за период", rub(s.vat + s.tax), `НДС ${rub(s.vat)} · УСН ${rub(s.tax)}`]] : []),
+    ...(t.vat || s.vat ? [["Налоги за период", rub(s.vat + s.tax), `НДС ${rub(s.vat)} · УСН ${rub(s.tax)}`]] : []),
     ["Чистая прибыль", rub(s.net), s.margin == null ? "" : `рентабельность ${fmtN(s.margin, 1)}%`],
   ].map(([a, b, c]) => `<div class="kpi"><span>${a}</span><b class="${sgn(b === rub(s.net) ? s.net : 0)}">${b}</b><small>${c}</small></div>`).join("");
-  const taxName = t.mode === "income" ? `УСН ${fmtN(t.rate, 1)}% от выручки без НДС` : t.mode === "profit" ? `УСН ${fmtN(t.rate, 1)}% от прибыли (не меньше ${fmtN(t.min_rate, 1)}% от выручки без НДС)` : "УСН не учитывается";
+  const many = (s.taxes || []).length > 1;      // ставки менялись внутри периода
+  const taxName = many ? "УСН (ставки менялись внутри периода)" : t.mode === "income" ? `УСН ${fmtN(t.rate, 1)}% от выручки без НДС` : t.mode === "profit" ? `УСН ${fmtN(t.rate, 1)}% от прибыли (не меньше ${fmtN(t.min_rate, 1)}% от выручки без НДС)` : "УСН не учитывается";
   const row = (title, v, cls = "", note = "") => `<tr class="${cls}"><td>${title}${note ? `<div class="muted small">${note}</div>` : ""}</td><td class="r ${sgn(v)}">${rub(v)}</td><td class="r muted small">${rev && v != null ? fmtN(v / rev * 100, 1) + "%" : ""}</td></tr>`;
   const lineNote = (l) => l.key === "ads" && s.ads_in_accruals && s.cabinet_ads ? `Списано с баланса продавца. По рекламному кабинету — ${rub(s.cabinet_ads)}` : "";
   let h = s.lines.filter((l) => l.key !== "disposal" || l.amount).map((l) => row(l.title, l.amount, l.key === "revenue" ? "b" : "", lineNote(l))).join("");
@@ -150,8 +151,8 @@ function renderFinance() {
   const lost = [s.cogs_returns ? `возвраты карт и флешек ${rub(s.cogs_returns)}` : "", s.disposed_qty ? `списано Озоном ${fmtN(s.disposed_qty)} шт (утилизация, брак, потери) ${rub(s.cogs_disposed)}` : ""].filter(Boolean).join(", ");
   h += row("Себестоимость", -s.cogs, "", (lost ? `В том числе ${lost}${missN ? "<br>" : ""}` : "") + (missN ? `<span class="warn-t">не задана у ${fmtN(missN)} ${missN % 10 === 1 && missN % 100 !== 11 ? "товара" : "товаров"} (за период ими продано ${fmtN(s.cogs_missing_qty)} шт, без себестоимости прибыль завышена)</span> <span class="link small" id="fnMissShow">показать их</span>` : ""));
   const baseNote = t.base === "paid" && s.points && (t.vat || t.mode !== "none") ? `Для налога из продаж вычтены баллы Озона ${rub(s.points)}` : "";
-  if (t.vat) h += row(`НДС ${fmtN(t.vat, 1)}%`, -s.vat, "", `${baseNote ? baseNote + ". " : ""}Выручка без НДС — ${rub(s.tax_base - s.vat)}`);
-  h += row(taxName, -s.tax, "", t.vat ? "" : baseNote);
+  if (t.vat || s.vat) h += row(many ? "НДС" : `НДС ${fmtN(t.vat, 1)}%`, -s.vat, "", `${baseNote ? baseNote + ". " : ""}Выручка без НДС — ${rub(s.tax_base - s.vat)}`);
+  h += row(taxName, -s.tax, "", t.vat || s.vat ? "" : baseNote);
   h += row("Чистая прибыль", s.net, "sum big");
   $("#fnPL").innerHTML = `<table class="grid pl-t"><tbody>${h}</tbody></table>` +
     (Math.abs(s.no_sku) >= 1 ? `<p class="muted small">Из них без привязки к товару (подписки, реклама и услуги по магазину): ${rub(s.no_sku)}.</p>` : "");
@@ -375,6 +376,22 @@ function previewTax(tr) {
   }
 }
 
+function taxRow(s, t, from, isNew) {
+  const key = taxMode(t);
+  const options = Object.entries(TAX_MODES).map(([k, label]) =>
+    `<option value="${k}"${key === k ? " selected" : ""}>${label}</option>`).join("");
+  const first = from === "" && !isNew;
+  return `<tr data-code="${esc(s.code)}" data-from="${esc(from)}"${isNew ? ' data-new="1" data-dirty="1"' : ""}><td><b>${esc(s.name)}</b>
+    ${first ? ((s.tax || {}).periods ? '<div class="muted small">с начала</div>' : "") : `<div class="muted small">с <input type="date" class="td" aria-label="Действует с" value="${esc(from)}"></div>`}</td>
+    <td><select class="tm" aria-label="Режим">${options}</select>
+      <select class="tb" aria-label="Выручка для налога"><option value="all">выручка с баллами Озона</option><option value="paid"${t.base === "paid" ? " selected" : ""}>выручка без баллов Озона</option></select><div class="tax-note muted small" aria-live="polite"></div></td>
+    <td><input class="tr" aria-label="УСН, %" inputmode="decimal" value="${esc(t.rate ?? 6)}"></td>
+    <td><input class="tn" aria-label="Минимальный налог, %" inputmode="decimal" value="${esc(t.min_rate ?? 1)}"></td>
+    <td><input class="tv" aria-label="НДС, %" inputmode="decimal" list="taxVatRates" value="${esc(t.vat || "")}" placeholder="—"></td>
+    <td><button class="btn primary sm ts">Сохранить</button>
+      ${first ? '<div><span class="link small ta">+ ставки с новой даты</span></div>' : '<div><span class="link small tx">убрать</span></div>'}</td></tr>`;
+}
+
 function renderTaxes() {
   const table = $("#taxTable");
   if (!S || table.contains(document.activeElement) || table.querySelector("[data-dirty]")) return;
@@ -383,27 +400,26 @@ function renderTaxes() {
   table.dataset.state = state;
   if (!S.shops.length) { table.innerHTML = '<tbody><tr><td>Нет магазинов</td></tr></tbody>'; return; }
   table.innerHTML = `<thead><tr><th>Магазин</th><th>Система налогообложения</th><th>УСН, %</th><th>Мин. налог, %</th><th>НДС, %</th><th></th></tr></thead><tbody>` +
-    S.shops.map(s => {
-      const t = s.tax || {};
-      const key = taxMode(t);
-      const options = Object.entries(TAX_MODES).map(([k, label]) =>
-        `<option value="${k}"${key === k ? " selected" : ""}>${label}</option>`).join("");
-      return `<tr data-code="${esc(s.code)}"><td><b>${esc(s.name)}</b></td>
-        <td><select class="tm" aria-label="Режим">${options}</select>
-          <select class="tb" aria-label="Выручка для налога"><option value="all">выручка с баллами Озона</option><option value="paid"${t.base === "paid" ? " selected" : ""}>выручка без баллов Озона</option></select><div class="tax-note muted small" aria-live="polite"></div></td>
-        <td><input class="tr" aria-label="УСН, %" inputmode="decimal" value="${esc(t.rate ?? 6)}"></td>
-        <td><input class="tn" aria-label="Минимальный налог, %" inputmode="decimal" value="${esc(t.min_rate ?? 1)}"></td>
-        <td><input class="tv" aria-label="НДС, %" inputmode="decimal" list="taxVatRates" value="${esc(t.vat || "")}" placeholder="—"></td>
-        <td><button class="btn primary sm ts">Сохранить</button></td></tr>`;
-    }).join("") + "</tbody>";
+    S.shops.map(s => taxRow(s, s.tax || {}, "") + ((s.tax || {}).periods || []).map(p => taxRow(s, p, p.from)).join("")).join("") + "</tbody>";
   $$("tr[data-code]", table).forEach(previewTax);
+}
+
+async function saveTax(code, tax, message) {
+  await api("/api/shop/tax", { code, tax });
+  toast(message);
+  await refresh();
+  $$("#taxTable tr").forEach(r => { delete r.dataset.dirty; });
+  delete $("#taxTable").dataset.state;
+  document.activeElement?.blur();
+  renderTaxes();
 }
 
 $("#taxTable").addEventListener("input", e => {
   const tr = e.target.closest("tr");
   tr.dataset.dirty = "1";
   if (e.target.matches(".tm") && !tr.dataset.rateEdited) {
-    const saved = S.shops.find(s => s.code === tr.dataset.code)?.tax;
+    const shopTax = S.shops.find(s => s.code === tr.dataset.code)?.tax || {};
+    const saved = (shopTax.periods || []).find(p => p.from === tr.dataset.from) || shopTax;
     const mode = e.target.value.split("_")[0];
     $(".tr", tr).value = saved?.mode === mode ? saved.rate : mode === "profit" ? 15 : 6;
   }
@@ -411,22 +427,35 @@ $("#taxTable").addEventListener("input", e => {
   previewTax(tr);
 });
 $("#taxTable").addEventListener("click", async e => {
-  if (!e.target.matches(".ts")) return;
   const tr = e.target.closest("tr");
+  if (e.target.matches(".ta")) {                 // новая строка — копия последних ставок этого магазина
+    const shop = S.shops.find(s => s.code === tr.dataset.code), periods = shop.tax?.periods || [];
+    const rows = $$(`#taxTable tr[data-code="${CSS.escape(shop.code)}"]`);
+    if (rows.some(r => r.dataset.new)) return;
+    rows.at(-1).insertAdjacentHTML("afterend", taxRow(shop, periods.at(-1) || shop.tax || {}, "", true));
+    previewTax(rows.at(-1).nextElementSibling);
+    return;
+  }
+  if (e.target.matches(".tx")) {
+    if (tr.dataset.new) { tr.remove(); return; }
+    try { await saveTax(tr.dataset.code, { delete: tr.dataset.from }, "Ставки убраны — прибыль пересчитывается"); }
+    catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (!e.target.matches(".ts")) return;
   try {
     const tax = taxValues(tr);
+    const date = $(".td", tr);
+    if (date) {
+      if (!date.value) throw new Error("Укажите, с какого дня действуют ставки");
+      tax.from = date.value;
+      tax.was = tr.dataset.from;
+    }
     $$("input, select, button", tr).forEach(el => { el.disabled = true; });
-    await api("/api/shop/tax", { code: tr.dataset.code, tax });
-    toast("Налог сохранён — прибыль пересчитывается");
-    await refresh();
-    delete tr.dataset.dirty;
-    delete tr.dataset.rateEdited;
-    delete $("#taxTable").dataset.state;
-    renderTaxes();
+    await saveTax(tr.dataset.code, tax, "Налог сохранён — прибыль пересчитывается");
   } catch (err) {
     toast(err.message, true);
-  } finally {
-    $(".tm", tr).disabled = false;
+    $$("input, select, button", tr).forEach(el => { el.disabled = false; });
     previewTax(tr);
   }
 });

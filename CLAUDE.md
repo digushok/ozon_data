@@ -23,7 +23,7 @@
 - Журнал событий — `ozondata/events.py` (новый детектор = функция detect_* в `rebuild`), скидка Озона —
   `ozondata/discount.py`; оба пересчитываются после сбора (`runner.derived`), пороги — в `config.DEFAULT_SETTINGS`.
 - Финансы — сбор `collectors/finance.py` (начисления по дням), расчёт `ozondata/finance.py` (статьи, себестоимость
-  `dim_cost`, налог из `shops.json` → `tax`); прибыль по товарам — колонки витрины через `finance.mart_values`.
+  `dim_cost`, налог из `shops.json` → `tax`, ставки с датой — `tax.periods`, `finance.tax_spans`); прибыль по товарам — колонки витрины через `finance.mart_values`.
   С 2.13.0: возврат карт и флешек — потеря (`return_is_loss`, решение владельца), списанное Озоном — сбор
   `collectors/disposals.py` → `hist_disposal`, себестоимость один раз (`finance.disposed`), плата — только из начислений;
   таблица товаров + `finance.outside` = чистая прибыль; база налога — `tax.base` all/paid. Правки разбора начислений —

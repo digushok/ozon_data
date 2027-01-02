@@ -620,7 +620,8 @@ def api_finance(b):
             return {"waiting": "Готовим отчёт. Осталось дней — %d" % pending,
                     "done": info["n"] - pending, "total": info["n"]}
         days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
-        summary = finance.summary(*args, prepared=amounts)
+        summary = finance.summary(*args, prepared=amounts,
+                                  sums=lambda lo, hi: finance_precompute.read(shop, lo, hi, skip=skip)[0])
         items = finance.by_items(*args, b.get("level") or "group")
         out = {"summary": summary, "items": items, "outside": finance.outside(summary, items),
                "missing": max(0, days - info["n"]), "tax_modes": finance.TAX_MODES}

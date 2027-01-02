@@ -11,10 +11,13 @@
   расходы», с минимальным налогом min_rate % от выручки); vat — ставка НДС, % (выделяется из выручки);
   base: all — выручка для налога вместе с баллами Озона, paid — без баллов за скидки (письмо ФНС от 02.09.2026
   № СД-35-3/11693@: доход — цена со скидкой, баллы не доход). На саму прибыль до налога base не влияет.
+
+Ставки налога бывают с датой «действует с» (tax.periods): день считается по тем, что действовали в этот день.
 """
 import logging
 import re
 from collections import OrderedDict, defaultdict
+from datetime import date, timedelta
 from itertools import groupby
 import threading
 
@@ -43,11 +46,30 @@ TAX_MODES = {"none": "не считать", "income": "% от выручки (У
              "profit": "% от прибыли (УСН «доходы минус расходы»)"}
 
 
-def tax_of(shop_code):
-    s = shops.get(shop_code) or {}
-    t = dict(TAX_DEFAULT)
-    t.update(s.get("tax") or {})
-    return t
+def tax_periods(shop_code):
+    """[(с какого дня, настройки)] по порядку; первые — с "" (с самого начала)."""
+    base = dict(TAX_DEFAULT)
+    base.update((shops.get(shop_code) or {}).get("tax") or {})
+    later = base.pop("periods", None) or []
+    return [("", base)] + [(p["from"], dict(TAX_DEFAULT, **{k: v for k, v in p.items() if k != "from"}))
+                           for p in sorted(later, key=lambda p: p["from"])]
+
+
+def tax_at(periods, day):
+    return next(t for since, t in reversed(periods) if since <= day)
+
+
+def tax_spans(periods, date_from, date_to):
+    """Период отчёта по кускам с одними ставками: [(с, по, настройки)]."""
+    out = []
+    for i, (since, t) in enumerate(periods):
+        lo = max(since, date_from)
+        hi = date_to
+        if i + 1 < len(periods):
+            hi = min(hi, (date.fromisoformat(periods[i + 1][0]) - timedelta(days=1)).isoformat())
+        if lo <= hi:
+            out.append((lo, hi, t))
+    return out
 
 
 def taxable(revenue, points, tax):
@@ -346,12 +368,13 @@ def mart_values(shop, date_from, date_to, ads_by_key):
     if not days:
         return {}
     cost = costs(shop)
-    t = tax_of(shop)
-    vat_k = t["vat"] / (100 + t["vat"]) if t["vat"] else 0
+    periods = tax_periods(shop)
     cabinet_from = _cabinet_from(shop)
     out = {}
     for (sku, d), b in days.items():
         rev = b["revenue"]
+        t = tax_at(periods, d)
+        vat_k = t["vat"] / (100 + t["vat"]) if t["vat"] else 0
         base = taxable(rev, b["points"], t)
         payout = sum(v for k, v in b.items() if k not in ("qty", "returned", "ads", "points"))   # реклама — из рекламного кабинета
         q = b["qty"]
@@ -382,12 +405,40 @@ def mart_values(shop, date_from, date_to, ads_by_key):
     return out
 
 
-def summary(shop, date_from, date_to, prepared=None):
-    """Отчёт о прибыли магазина за период (по датам начислений)."""
+def _sums(shop, date_from, date_to):
+    with _summary_lock:
+        return _totals(shop, date_from, date_to, types())
+
+
+def summary(shop, date_from, date_to, prepared=None, sums=None):
+    """Отчёт о прибыли магазина за период (по датам начислений).
+
+    Если внутри периода менялись налоговые ставки, каждый кусок считается по своим, затем куски складываются;
+    sums(с, по) — готовые суммы начислений за кусок."""
     b = prepared
     if b is None:
-        with _summary_lock:
-            b = _totals(shop,date_from,date_to,types())
+        b = _sums(shop, date_from, date_to)
+    ads_in_acc = abs(b["ads"]) >= 0.01             # по всему периоду: иначе рекламу кабинета добавило бы куску без неё
+    spans = tax_spans(tax_periods(shop), date_from, date_to)
+    if len(spans) < 2:
+        t = spans[0][2] if spans else tax_periods(shop)[-1][1]
+        return _span(shop, date_from, date_to, b, t, ads_in_acc)
+    parts = [_span(shop, lo, hi, (sums or (lambda x, y: _sums(shop, x, y)))(lo, hi), t, ads_in_acc)
+             for lo, hi, t in spans]
+    out = dict(parts[-1], **{"from": date_from, "to": date_to})
+    for k in ("payout", "no_sku", "perf_ads", "cabinet_ads", "points", "tax_base", "qty", "cogs", "cogs_missing_qty",
+              "cogs_returns", "cogs_disposed", "disposed_qty", "vat", "tax", "profit_before_tax", "net"):
+        out[k] = round(sum(p[k] for p in parts), 2)
+    out["lines"] = [dict(line, amount=round(sum(p["lines"][i]["amount"] for p in parts), 2))
+                    for i, line in enumerate(parts[0]["lines"])]
+    out["cogs_missing_skus"] = sorted({s for p in parts for s in p["cogs_missing_skus"]})
+    rev = out["lines"][0]["amount"]
+    out["margin"] = round(out["net"] / rev * 100, 2) if rev else None
+    out["taxes"] = [{"from": lo, "to": hi, "settings": t} for lo, hi, t in spans]
+    return out
+
+
+def _span(shop, date_from, date_to, b, t, ads_in_acc):
     total, no_sku = b["_total"], b["_no_sku"]
     m = db.rows("""SELECT SUM(cogs) cogs, SUM(cogs_missing_qty) miss, SUM(fin_qty) q,
                           SUM(cogs_returns) back, SUM(cogs_disposed) gone, SUM(disposed_qty) gone_q
@@ -400,10 +451,8 @@ def summary(shop, date_from, date_to, prepared=None):
     miss_skus = [r["sku"] for r in db.rows("""SELECT sku FROM mart_daily_sku WHERE shop=? AND date_msk BETWEEN ? AND ?
                                                GROUP BY sku HAVING SUM(cogs_missing_qty) > 0 ORDER BY sku""",
                                             (shop, date_from, date_to))]
-    ads_in_acc = abs(b["ads"]) >= 0.01
     perf_ads = 0.0 if ads_in_acc else cabinet
     cogs = m["cogs"] or 0.0
-    t = tax_of(shop)
     rev = b["revenue"]
     base = taxable(rev, b["_points"], t)
     vat = base * t["vat"] / (100 + t["vat"]) if t["vat"] else 0.0
@@ -423,7 +472,7 @@ def summary(shop, date_from, date_to, prepared=None):
             "cogs_missing_skus": miss_skus, "cogs_returns": round(m["back"] or 0, 2),
             "cogs_disposed": round(m["gone"] or 0, 2), "disposed_qty": round(m["gone_q"] or 0, 2),
             "vat": round(vat, 2), "tax": round(tax, 2), "profit_before_tax": round(pbt, 2), "net": round(net, 2),
-            "margin": round(net / rev * 100, 2) if rev else None, "tax_settings": t,
+            "margin": round(net / rev * 100, 2) if rev else None, "tax_settings": t, "taxes": [],
             "loaded_from": (db.rows("SELECT MIN(date_msk) d FROM fin_days WHERE shop=?", (shop,))[0]["d"]),
             "loaded_to": (db.rows("SELECT MAX(date_msk) d FROM fin_days WHERE shop=?", (shop,))[0]["d"])}
 

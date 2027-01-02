@@ -32,7 +32,7 @@ html.m .m-fold.m-open > .card-h h2::after { content: " ⌄"; }
   #fnPeriod { gap: 6px; }
   #fnPeriod .btn.sm { padding: 6px 9px; }
   #fnLoaded { display: none; }
-  .foot-bar { position: static; height: auto; padding: 4px 10px 8px; background: none; border: 0; }
+  .foot-bar { padding: 4px 10px max(8px, env(safe-area-inset-bottom)); background: none; border: 0; }
 }
 @media (min-width: 600px) and (max-width: 700px) {
   html.m, html.m body { font-size: 14px; }
